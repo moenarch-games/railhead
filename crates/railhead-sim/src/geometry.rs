@@ -132,7 +132,7 @@ impl Path {
             }
             chord.length_squared() / ahead
         } else {
-            let root = (across * across + 2.0 * spread * chord.length_squared()).sqrt();
+            let root = (across * across + spread * chord.length_squared()).sqrt();
             (root - across) / spread
         };
         let joint = (start + end + (leave - arrive) * reach) * 0.5;
