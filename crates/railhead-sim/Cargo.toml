@@ -1,0 +1,19 @@
+[package]
+name = "railhead-sim"
+description = "Railhead's deterministic simulation: the land, the track graph, trains, the economy and the scenario"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+worldgen-core.workspace = true
+hash-kernels.workspace = true
+libm.workspace = true
+glam = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
