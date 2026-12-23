@@ -1,6 +1,22 @@
 //! Railhead's simulation: what is true about the land, the railway and the company. It draws
 //! nothing and reads no input.
+//!
+//! [`world::World`] is the whole state of a session. It changes in two ways only: a tick passes
+//! ([`world::World::tick`]), or a player's [`command::Command`] is applied. The same seed and the
+//! same commands at the same ticks give the same state, which is what saves, replays and tests
+//! rest on ([`replay::Session`]).
 
+pub mod autoplay;
+pub mod cargo;
+pub mod command;
+pub mod dispatch;
 pub mod geometry;
 pub mod hash;
+pub mod places;
+pub mod replay;
+pub mod scenario;
+pub mod survey;
 pub mod terrain;
+pub mod track;
+pub mod train;
+pub mod world;

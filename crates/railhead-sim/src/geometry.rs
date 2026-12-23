@@ -141,6 +141,18 @@ impl Path {
         Some(Self::new(vec![first, second]))
     }
 
+    /// The paths of `parts` as one; each begins where the one before ends.
+    #[must_use]
+    pub fn joined(parts: impl IntoIterator<Item = Self>) -> Self {
+        Self::new(parts.into_iter().flat_map(|part| part.pieces).collect())
+    }
+
+    /// The same way travelled from its end.
+    #[must_use]
+    pub fn reversed(&self) -> Self {
+        Self::new(self.pieces.iter().rev().map(Piece::reversed).collect())
+    }
+
     #[must_use]
     pub fn length(&self) -> f64 {
         self.length
@@ -275,7 +287,7 @@ impl Path {
             .min_by(|a, b| off(*a).total_cmp(&off(*b)))
             .unwrap_or(0.0);
         let (mut low, mut high) = ((best - step).max(0.0), (best + step).min(self.length));
-        for _ in 0..24 {
+        for _ in 0..56 {
             let third = (high - low) / 3.0;
             if off(low + third) < off(high - third) {
                 high -= third

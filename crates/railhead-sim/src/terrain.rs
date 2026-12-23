@@ -8,6 +8,8 @@
 use glam::DVec2;
 use worldgen_core::{RegionSettings, TerrainSurface, WorldConfig};
 
+use crate::hash::Hasher;
+
 /// The map's side in metres; the map's centre is the origin.
 pub const MAP_SIZE: f64 = 4096.0;
 /// Spacing of the height samples in metres.
@@ -16,8 +18,8 @@ pub const CELL: f64 = 8.0;
 pub const SIDE: usize = (MAP_SIZE / CELL) as usize + 1;
 /// The share of the map the lakes cover.
 const WATER_SHARE: f64 = 0.10;
-/// Heights are whole steps of this many metres, so a rounding difference between two builds'
-/// `sin` cannot reach the simulation.
+/// Heights are whole steps of this many metres. That hides most of the difference between two
+/// builds' `sin` in worldgen, not all of it (worldgen#298).
 const STEP: f32 = 1.0 / 64.0;
 
 /// The relief a railway map wants: hills a line has to find its way around, a kilometre apart.
@@ -25,7 +27,7 @@ const RELIEF: RegionSettings = RegionSettings {
     cell: 32.0,
     tile_cells: 64,
     ridge_wavelength: 1_500.0,
-    ridge_height: 210.0,
+    ridge_height: 165.0,
     basin_wavelength: 2_800.0,
     basin_depth: 40.0,
     uplift_wavelength: 4_500.0,
@@ -97,6 +99,17 @@ impl Terrain {
     #[must_use]
     pub fn sample(&self, column: usize, row: usize) -> f64 {
         f64::from(self.heights[row * SIDE + column])
+    }
+
+    /// The hash of every height and the water level.
+    #[must_use]
+    pub fn hash(&self) -> u64 {
+        let mut hasher = Hasher::default();
+        hasher.real(self.water_level);
+        self.heights
+            .iter()
+            .for_each(|height| hasher.real(f64::from(*height)));
+        hasher.finish()
     }
 
     /// The level every lake stands at.

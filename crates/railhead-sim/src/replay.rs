@@ -1,0 +1,111 @@
+//! A session as its seed and the commands given, which is what a save is.
+
+use serde::{Deserialize, Serialize};
+
+use crate::command::Command;
+use crate::scenario::Scenario;
+use crate::survey::Refusal;
+use crate::world::World;
+
+/// Raised whenever the same commands no longer give the same session.
+pub const VERSION: u32 = 1;
+
+/// Everything needed to play a session again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub version: u32,
+    pub seed: u64,
+    /// The hash of the land the session was played on. Two builds' land may differ for the same
+    /// seed (worldgen#298), and the commands only make sense on their own.
+    pub land: u64,
+    pub scenario: Scenario,
+    /// The ticks played.
+    pub ticks: u64,
+    /// Every command that was accepted and the tick it was given at.
+    pub commands: Vec<(u64, Command)>,
+}
+
+/// A world and the record of how it came about.
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub world: World,
+    commands: Vec<(u64, Command)>,
+}
+
+impl Session {
+    #[must_use]
+    pub fn new(seed: u64, scenario: Scenario) -> Self {
+        Self::of(World::new(seed, scenario))
+    }
+
+    /// A session that begins with `world`. Its record can be played again only if the world is
+    /// the one [`World::new`] makes.
+    #[must_use]
+    pub fn of(world: World) -> Self {
+        Self {
+            world,
+            commands: Vec::new(),
+        }
+    }
+
+    /// Applies `command` and records it.
+    ///
+    /// # Errors
+    ///
+    /// Why it is refused.
+    pub fn apply(&mut self, command: Command) -> Result<(), Refusal> {
+        self.world.apply(&command)?;
+        self.commands.push((self.world.tick, command));
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn record(&self) -> Record {
+        Record {
+            version: VERSION,
+            seed: self.world.seed,
+            land: self.world.land.hash(),
+            scenario: self.world.scenario,
+            ticks: self.world.tick,
+            commands: self.commands.clone(),
+        }
+    }
+
+    /// Plays `record` again up to where it was taken.
+    ///
+    /// # Errors
+    ///
+    /// Why the record does not belong to this version of the game.
+    pub fn resume(record: Record) -> Result<Self, String> {
+        if record.version != VERSION {
+            return Err("the save is from another version of the game".into());
+        }
+        let mut session = Self::new(record.seed, record.scenario);
+        if session.world.land.hash() != record.land {
+            return Err(
+                "the save was made on a different kind of machine, whose land differs".into(),
+            );
+        }
+        for (tick, command) in record.commands {
+            while session.world.tick < tick {
+                session.step()?;
+            }
+            session
+                .apply(command)
+                .map_err(|refusal| format!("the save is damaged: {refusal}"))?;
+        }
+        while session.world.tick < record.ticks {
+            session.step()?;
+        }
+        session.world.take_events();
+        Ok(session)
+    }
+
+    fn step(&mut self) -> Result<(), String> {
+        if !self.world.outcome.is_playing() {
+            return Err("the save goes on after the game's end".into());
+        }
+        self.world.tick();
+        Ok(())
+    }
+}
