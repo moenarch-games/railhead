@@ -21,4 +21,31 @@ What works today is described in the [README](../../README.md).
 
 ## Questions
 
-None recorded yet.
+- **Q1** How is track laid? *Interim:* free track from click to click. The game finds the arc or pair
+  of arcs that leaves the last piece in its direction and reaches the next point; the profile between
+  them follows the ground as closely as the chosen gradient limit allows, and earthworks are priced.
+  Refused where the curve is under 110 m, the gradient over 4 % or the earthwork over 12 m.
+  *Recommendation:* keep it; finding a line through the hills is the game.
+- **Q2** Which era and look? *Interim:* early steam, the calendar starting in 1838, small tank engines
+  with up to eight wagons, plain low-detail shapes in muted colours. *Recommendation:* early steam;
+  it suits short lines, low speeds and little capital. The look is the owner's to pick once the
+  railway kit asked for on asset-tooling can be seen in the game.
+- **Q3** Which cargo chains? *Interim:* logs from a forest to a sawmill whose lumber sells in towns, ore
+  from a mine to an ironworks whose iron sells in towns, and passengers between towns.
+  *Recommendation:* keep these for the first scenario; next coal, which the ironworks and the engines
+  themselves need.
+- **Q4** How are collisions prevented? *Interim:* automatically. A train is given the whole way to its
+  next station or passing loop at once, and only if every other train can still reach its own place
+  afterwards; otherwise it waits. The player places loops, not signals. *Recommendation:* keep it as
+  the default, and offer signals the player places when lines get double track and dense traffic.
+- **Q5** How large is the stock against the land? *Interim:* real metres for track, land and speeds, with
+  an engine 22 m and a wagon 14 m long so that a train can be seen from above. *Recommendation:* keep.
+- **Q6** How does time run? *Interim:* a month of the calendar is a minute at normal speed, while trains
+  run at real speeds; pause, 3x and 8x. *Recommendation:* keep; a line shows whether it pays within
+  minutes.
+- **Q7** What wins? *Interim:* £150,000 of operating profit within five years from £250,000 of capital;
+  three months in debt end the company. A scripted player that surveys every pair of places needs one
+  to two years. *Recommendation:* tune it after the owner has played.
+- **Q8** Should water and deep valleys be crossable? *Interim:* no bridges or tunnels; water refuses
+  track. *Recommendation:* bridges in the next milestone, as the first thing money buys that changes
+  the map.

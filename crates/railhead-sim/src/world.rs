@@ -1,0 +1,794 @@
+//! The state of a session and how it passes from one tick to the next.
+
+use std::collections::BTreeMap;
+
+use glam::DVec2;
+
+use crate::cargo::{Cargo, PerCargo, Wagon};
+use crate::dispatch::{self, Answer, Seat};
+use crate::hash::Hasher;
+use crate::places::{Site, SiteKind, settle};
+use crate::scenario::{FIRST_YEAR, Outcome, PATIENCE, Scenario};
+use crate::survey::{Money, POUND, Refusal};
+use crate::terrain::Terrain;
+use crate::track::{Leg, Network, SegmentId, StationId, TrainId};
+use crate::train::{Account, Doing, Hold, Load, Stop, TICKS_PER_SECOND, Train, price_of};
+
+/// How far a station serves the land around it.
+pub const REACH: f64 = 330.0;
+/// The most of one cargo that waits at a station.
+pub const ROOM: f64 = 240.0;
+/// Ticks in a month on the calendar: a minute at normal speed.
+pub const MONTH: u64 = 60 * TICKS_PER_SECOND as u64;
+/// The share of what waits that gives up every month.
+const SPOILS: f64 = 0.12;
+/// Units a train loads in a second.
+const LOADING: u32 = 6;
+/// The least time a train stands in a station, in seconds.
+const DWELL: u64 = 8;
+/// How long a train waits before the player is told, in seconds.
+const PATIENT: u64 = 90;
+
+/// Upkeep a month: for a metre of track, a station, a train, and the office.
+const TRACK_UPKEEP: f64 = 0.22 * POUND as f64;
+const STATION_UPKEEP: Money = 90 * POUND;
+const TRAIN_UPKEEP: Money = 160 * POUND;
+const OFFICE: Money = 250 * POUND;
+/// Debt beyond which no bank waits.
+const DEBT_LIMIT: Money = -60_000 * POUND;
+
+#[derive(Clone, Debug)]
+pub struct Station {
+    pub name: String,
+    pub segment: SegmentId,
+    pub at: DVec2,
+    /// The way its track runs.
+    pub heading: DVec2,
+    /// The sites it serves and what share of each.
+    pub serves: Vec<(usize, f64)>,
+    /// What waits here.
+    pub waiting: PerCargo,
+}
+
+/// A year's money.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Year {
+    pub earned: [Money; Cargo::ALL.len()],
+    /// Steam and upkeep.
+    pub steam: Money,
+    pub upkeep: Money,
+    /// Track, stations and trains bought, less what was sold.
+    pub built: Money,
+}
+
+impl Year {
+    #[must_use]
+    pub fn income(&self) -> Money {
+        self.earned.iter().sum()
+    }
+
+    /// What operating the railway made.
+    #[must_use]
+    pub fn profit(&self) -> Money {
+        self.income() - self.steam - self.upkeep
+    }
+}
+
+/// Something the player wants to hear about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Paid {
+        train: TrainId,
+        station: StationId,
+        cargo: Cargo,
+        units: u32,
+        money: Money,
+    },
+    Departed {
+        train: TrainId,
+        station: StationId,
+    },
+    /// The train has waited long for the line.
+    Stuck {
+        train: TrainId,
+        hold: Hold,
+    },
+    InDebt {
+        months_left: u32,
+    },
+    NewYear {
+        year: u32,
+        profit: Money,
+    },
+    Ended(Outcome),
+}
+
+/// A session.
+#[derive(Clone, Debug)]
+pub struct World {
+    pub seed: u64,
+    pub scenario: Scenario,
+    pub tick: u64,
+    pub land: Terrain,
+    pub sites: Vec<Site>,
+    pub network: Network,
+    pub stations: BTreeMap<StationId, Station>,
+    pub trains: BTreeMap<TrainId, Train>,
+    pub cash: Money,
+    /// Every year's money, the open one last.
+    pub books: Vec<Year>,
+    pub outcome: Outcome,
+    months_in_debt: u32,
+    /// Steam not yet charged, a fraction of the smallest coin for each train.
+    steam: BTreeMap<TrainId, f64>,
+    next: u32,
+    events: Vec<Event>,
+}
+
+impl World {
+    /// The map of `seed`, untouched.
+    #[must_use]
+    pub fn new(seed: u64, scenario: Scenario) -> Self {
+        let land = Terrain::generate(seed);
+        let sites = settle(seed, &land);
+        Self::with(seed, scenario, land, sites)
+    }
+
+    /// A session on the given land, for tests and scenarios.
+    #[must_use]
+    pub fn with(seed: u64, scenario: Scenario, land: Terrain, sites: Vec<Site>) -> Self {
+        Self {
+            seed,
+            scenario,
+            tick: 0,
+            land,
+            sites,
+            network: Network::default(),
+            stations: BTreeMap::new(),
+            trains: BTreeMap::new(),
+            cash: scenario.cash,
+            books: vec![Year::default()],
+            outcome: Outcome::Open,
+            months_in_debt: 0,
+            steam: BTreeMap::new(),
+            next: 0,
+            events: Vec::new(),
+        }
+    }
+
+    /// The year and the month, from 1, on the calendar.
+    #[must_use]
+    pub fn date(&self) -> (u32, u32) {
+        let months = (self.tick / MONTH) as u32;
+        (FIRST_YEAR + months / 12, months % 12 + 1)
+    }
+
+    /// The operating profit of all years.
+    #[must_use]
+    pub fn profit(&self) -> Money {
+        self.books.iter().map(Year::profit).sum()
+    }
+
+    /// What has happened since this was last asked.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// What the station's surroundings make a month, and what they take.
+    #[must_use]
+    pub fn trade(&self, station: &Station) -> (PerCargo, Vec<Cargo>) {
+        let mut makes = PerCargo::default();
+        let mut takes = Vec::new();
+        for (index, share) in &station.serves {
+            let site = &self.sites[*index];
+            if let Some((cargo, amount)) = site.makes() {
+                makes[cargo.index()] += amount * share / self.rivals(*index);
+            }
+            takes.extend(site.kind.accepts().iter().map(|(cargo, _)| *cargo));
+        }
+        takes.sort_unstable();
+        takes.dedup();
+        (makes, takes)
+    }
+
+    /// Whether the station takes `cargo` that came from `origin`: some place it serves takes it
+    /// that the origin does not serve itself.
+    fn takes(&self, station: &Station, cargo: Cargo, origin: Option<&Station>) -> bool {
+        station.serves.iter().any(|(index, _)| {
+            self.sites[*index].accepts(cargo)
+                && origin.is_none_or(|origin| {
+                    cargo != Cargo::Passengers
+                        || origin.serves.iter().all(|(other, _)| other != index)
+                })
+        })
+    }
+
+    /// Between how many stations a site's goods are shared.
+    fn rivals(&self, site: usize) -> f64 {
+        let serving = self
+            .stations
+            .values()
+            .filter(|station| station.serves.iter().any(|(index, _)| *index == site))
+            .count();
+        serving.max(1) as f64
+    }
+
+    pub(crate) fn check_route(&self, train: &Train, stops: &[Stop]) -> Result<(), Refusal> {
+        if stops.is_empty() {
+            return Ok(());
+        }
+        let mut stations = Vec::new();
+        for stop in stops {
+            stations.push(
+                self.stations
+                    .get(&stop.station)
+                    .ok_or(Refusal::UnknownStation)?,
+            );
+        }
+        let next = stations.iter().cycle().skip(1);
+        if stations
+            .iter()
+            .zip(next)
+            .any(|(a, b)| a.segment == b.segment)
+        {
+            return Err(Refusal::ShortRoute);
+        }
+        let both = |segment| [true, false].map(|forward| Leg { segment, forward });
+        let no_way = |from: &str, to: &str| Refusal::NoWay {
+            from: from.into(),
+            to: to.into(),
+        };
+        if let Some(at) = train.standing_at() {
+            let here = &self.stations[&at];
+            let known = stations
+                .iter()
+                .any(|station| station.segment == here.segment);
+            if !known
+                && !dispatch::is_reachable(&self.network, &both(here.segment), stations[0].segment)
+            {
+                return Err(no_way(&here.name, &stations[0].name));
+            }
+        }
+        for (from, to) in stations.iter().zip(stations.iter().cycle().skip(1)) {
+            if !dispatch::is_reachable(&self.network, &both(from.segment), to.segment) {
+                return Err(no_way(&from.name, &to.name));
+            }
+        }
+        Ok(())
+    }
+
+    fn fresh(&mut self) -> u32 {
+        self.next += 1;
+        self.next
+    }
+
+    pub(crate) fn open_station(&mut self, segment: SegmentId) {
+        let id = StationId(self.fresh());
+        let track = self
+            .network
+            .segments
+            .get_mut(&segment)
+            .expect("known segment");
+        track.station = Some(id);
+        let (at, heading) = track.path.at(track.length() / 2.0);
+        self.network.epoch += 1;
+        let serves: Vec<(usize, f64)> = self
+            .sites
+            .iter()
+            .enumerate()
+            .map(|(index, site)| (index, site.share_within(at, REACH)))
+            .filter(|(_, share)| *share > 0.0)
+            .collect();
+        let name = self.name_station(at, &serves);
+        let station = Station {
+            name,
+            segment,
+            at,
+            heading,
+            serves,
+            waiting: PerCargo::default(),
+        };
+        self.stations.insert(id, station);
+    }
+
+    fn name_station(&self, at: DVec2, serves: &[(usize, f64)]) -> String {
+        let nearest = |a: &&Site, b: &&Site| a.at.distance(at).total_cmp(&b.at.distance(at));
+        let served = serves
+            .iter()
+            .map(|(index, _)| &self.sites[*index])
+            .min_by(nearest);
+        let base = match (served, self.sites.iter().min_by(nearest)) {
+            (Some(site), _) => site.name.clone(),
+            (None, Some(site)) => format!("{} Road", site.name),
+            (None, None) => "Halt".to_owned(),
+        };
+        let taken = |name: &str| self.stations.values().any(|station| station.name == name);
+        [
+            String::new(),
+            " North".into(),
+            " South".into(),
+            " Junction".into(),
+        ]
+        .into_iter()
+        .chain((2..).map(|i| format!(" No. {i}")))
+        .map(|suffix| format!("{base}{suffix}"))
+        .find(|name| !taken(name))
+        .expect("numbers do not run out")
+    }
+
+    pub(crate) fn remove_track(&mut self, id: SegmentId) {
+        let segment = self.network.remove(id).expect("checked");
+        let Some(station) = segment.station else {
+            return;
+        };
+        self.stations.remove(&station);
+        for train in self.trains.values_mut() {
+            if !train.route.iter().any(|stop| stop.station == station) {
+                continue;
+            }
+            train.route.retain(|stop| stop.station != station);
+            train.next = 0;
+            train.asked = None;
+            if train.route.len() < 2 {
+                train.running = false;
+            }
+        }
+    }
+
+    pub(crate) fn add_train(&mut self, station: StationId, wagons: &[Wagon]) {
+        let id = TrainId(self.fresh());
+        let segment = self.stations[&station].segment;
+        let track = self
+            .network
+            .segments
+            .get_mut(&segment)
+            .expect("known segment");
+        track.holder = Some(id);
+        let length = track.length();
+        self.network.epoch += 1;
+        let mut train = Train {
+            name: format!("No. {}", self.trains.len() + 1),
+            wagons: wagons.to_vec(),
+            loads: vec![None; wagons.len()],
+            route: Vec::new(),
+            next: 0,
+            running: false,
+            doing: Doing::Standing {
+                station,
+                since: self.tick,
+            },
+            hold: None,
+            held_since: self.tick,
+            trail: vec![Leg {
+                segment,
+                forward: true,
+            }],
+            front: 0.0,
+            speed: 0.0,
+            year: Account::default(),
+            total: Account::default(),
+            asked: None,
+        };
+        train.front = (length + train.length()) / 2.0;
+        let mut number = self.trains.len() + 1;
+        while self
+            .trains
+            .values()
+            .any(|other| other.name == format!("No. {number}"))
+        {
+            number += 1;
+        }
+        train.name = format!("No. {number}");
+        self.trains.insert(id, train);
+    }
+
+    /// One step of [`TICKS_PER_SECOND`].
+    pub fn tick(&mut self) {
+        if !self.outcome.is_playing() {
+            return;
+        }
+        self.tick += 1;
+        let ids: Vec<TrainId> = self.trains.keys().copied().collect();
+        for id in ids {
+            self.step_train(id);
+        }
+        if self.tick.is_multiple_of(u64::from(TICKS_PER_SECOND)) {
+            self.trade_second();
+        }
+        if self.tick.is_multiple_of(MONTH) {
+            self.close_month();
+        }
+    }
+
+    fn step_train(&mut self, id: TrainId) {
+        let mut train = self.trains.remove(&id).expect("known train");
+        match train.doing {
+            Doing::Standing { station, since } => {
+                let waited = self.tick - since;
+                if waited.is_multiple_of(u64::from(TICKS_PER_SECOND)) && train.route.len() > 1 {
+                    let loaded = self.load(&mut train, station);
+                    let ready = waited >= DWELL * u64::from(TICKS_PER_SECOND) && !loaded;
+                    if train.running && ready && !self.should_fill(&train, station) {
+                        self.go_on(&mut train, id);
+                    }
+                }
+            }
+            Doing::Travelling => self.travel(&mut train, id),
+        }
+        self.trains.insert(id, train);
+    }
+
+    /// The platform of the train's next stop.
+    fn target(&self, train: &Train) -> Option<SegmentId> {
+        let stop = train.route.get(train.next)?;
+        Some(self.stations[&stop.station].segment)
+    }
+
+    fn travel(&mut self, train: &mut Train, id: TrainId) {
+        let target = self.target(train);
+        let last = train.trail.last().expect("a train stands on track").segment;
+        let mut halt = train.halt(&self.network, target);
+        if Some(last) != target
+            && train.running
+            && train.nears(halt)
+            && self.tick.is_multiple_of(10)
+        {
+            self.go_on(train, id);
+            halt = train.halt(&self.network, self.target(train));
+        }
+        let steam = train.run(&mut self.network, id, halt);
+        *self.steam.entry(id).or_default() += steam;
+        if Some(last) == target && train.speed < 0.5 && halt - train.front < 0.6 {
+            self.arrive(train, id);
+        }
+    }
+
+    /// Asks the dispatcher for the track ahead and takes it.
+    fn go_on(&mut self, train: &mut Train, id: TrainId) {
+        if let Doing::Standing { station, .. } = train.doing
+            && train.route[train.next].station == station
+        {
+            train.next = (train.next + 1) % train.route.len();
+        }
+        if train.asked != Some(self.network.epoch) {
+            train.asked = Some(self.network.epoch);
+            let mut seats = Vec::with_capacity(self.trains.len() + 1);
+            seats.push(self.seat(train, id));
+            seats[0].settled = train.trail.len() == 1 && train.speed < 0.01;
+            seats.extend(self.trains.iter().map(|(id, train)| self.seat(train, *id)));
+            match dispatch::ask(&self.network, &seats, 0) {
+                Answer::Go(legs) => {
+                    if let Doing::Standing { station, .. } = train.doing {
+                        train.doing = Doing::Travelling;
+                        for load in train.loads.iter_mut().flatten() {
+                            if load.origin == station {
+                                load.since = self.tick;
+                            }
+                        }
+                        self.events.push(Event::Departed { train: id, station });
+                    }
+                    train.extend(&mut self.network, id, &legs);
+                    train.hold = None;
+                    return;
+                }
+                Answer::Wait => Self::hold(train, Hold::Line, self.tick),
+                Answer::NoWay => Self::hold(train, Hold::NoWay, self.tick),
+            }
+        }
+        let waited = self.tick - train.held_since;
+        let second = u64::from(TICKS_PER_SECOND);
+        if let Some(hold) = train.hold
+            && waited >= PATIENT * second
+            && waited % (PATIENT * 4 * second) / second == PATIENT
+            && waited % second < 10
+        {
+            self.events.push(Event::Stuck { train: id, hold });
+        }
+    }
+
+    fn hold(train: &mut Train, hold: Hold, tick: u64) {
+        if train.hold != Some(hold) {
+            train.hold = Some(hold);
+            train.held_since = tick;
+        }
+    }
+
+    fn seat(&self, train: &Train, id: TrainId) -> Seat {
+        Seat {
+            train: id,
+            at: *train.trail.last().expect("a train stands on track"),
+            length: train.length(),
+            stops: train
+                .route
+                .iter()
+                .map(|stop| self.stations[&stop.station].segment)
+                .collect(),
+            next: train.next,
+            running: train.running,
+            settled: true,
+        }
+    }
+
+    fn arrive(&mut self, train: &mut Train, id: TrainId) {
+        let station = train.route[train.next].station;
+        train.next = (train.next + 1) % train.route.len();
+        train.speed = 0.0;
+        train.doing = Doing::Standing {
+            station,
+            since: self.tick,
+        };
+        train.asked = None;
+        train.hold = None;
+        let here = &self.stations[&station];
+        let mut paid = BTreeMap::<Cargo, (u32, Money)>::new();
+        for slot in &mut train.loads {
+            let Some(load) = *slot else { continue };
+            // A station that has been removed since still counts from where it is not: unpaid.
+            let origin = self.stations.get(&load.origin);
+            if load.origin != station && self.takes(here, load.cargo, origin) {
+                let seconds = (self.tick - load.since) as f64 / f64::from(TICKS_PER_SECOND);
+                let distance = origin.map_or(0.0, |origin| origin.at.distance(here.at));
+                let entry = paid.entry(load.cargo).or_default();
+                entry.0 += load.units;
+                entry.1 += load.cargo.payment(load.units, distance, seconds);
+                *slot = None;
+            } else if !self.wanted(train.route.iter(), station, load.cargo, origin) {
+                *slot = None;
+            }
+        }
+        let serves = here.serves.clone();
+        for (cargo, (units, money)) in paid {
+            if let Some((index, _)) = serves
+                .iter()
+                .find(|(index, _)| self.sites[*index].accepts(cargo))
+            {
+                self.sites[*index].take(cargo, f64::from(units));
+            }
+            self.cash += money;
+            self.books.last_mut().expect("a year is open").earned[cargo.index()] += money;
+            train.year.earned += money;
+            train.total.earned += money;
+            self.events.push(Event::Paid {
+                train: id,
+                station,
+                cargo,
+                units,
+                money,
+            });
+        }
+    }
+
+    /// Whether another stop of the route than `here` takes `cargo` from `origin`.
+    fn wanted<'a>(
+        &self,
+        mut route: impl Iterator<Item = &'a Stop>,
+        here: StationId,
+        cargo: Cargo,
+        origin: Option<&Station>,
+    ) -> bool {
+        route.any(|stop| {
+            stop.station != here && self.takes(&self.stations[&stop.station], cargo, origin)
+        })
+    }
+
+    /// Loads what a second allows. Returns whether anything came aboard.
+    fn load(&mut self, train: &mut Train, id: StationId) -> bool {
+        let Some(station) = self.stations.get(&id) else {
+            return false;
+        };
+        let mut room = LOADING;
+        let mut waiting = station.waiting;
+        for cargo in Cargo::ALL {
+            if waiting[cargo.index()] < 1.0
+                || !self.wanted(train.route.iter(), id, cargo, Some(station))
+            {
+                continue;
+            }
+            for (wagon, slot) in train.wagons.iter().zip(&mut train.loads) {
+                let units = match slot {
+                    None if wagon.carries(cargo) => 0,
+                    Some(load) if load.cargo == cargo && load.origin == id => load.units,
+                    _ => continue,
+                };
+                let more = room
+                    .min(Wagon::CAPACITY - units)
+                    .min(waiting[cargo.index()] as u32);
+                if more == 0 {
+                    continue;
+                }
+                *slot = Some(Load {
+                    cargo,
+                    units: units + more,
+                    origin: id,
+                    since: self.tick,
+                });
+                waiting[cargo.index()] -= f64::from(more);
+                room -= more;
+            }
+        }
+        self.stations.get_mut(&id).expect("known station").waiting = waiting;
+        room < LOADING
+    }
+
+    /// Whether the train still waits here for a full load.
+    fn should_fill(&self, train: &Train, station: StationId) -> bool {
+        let Some(from) = self.stations.get(&station) else {
+            return false;
+        };
+        let asked = train
+            .route
+            .iter()
+            .any(|stop| stop.station == station && stop.full_load);
+        asked
+            && train.wagons.iter().zip(&train.loads).any(|(wagon, load)| {
+                let full = load.is_some_and(|load| load.units >= Wagon::CAPACITY);
+                let comes = |cargo: Cargo| {
+                    wagon.carries(cargo)
+                        && from.serves.iter().any(|(index, _)| {
+                            let site = &self.sites[*index];
+                            site.makes().is_some_and(|(made, _)| made == cargo)
+                                || site.kind.accepts().iter().any(|(_, product)| {
+                                    product.is_some_and(|(made, _)| made == cargo)
+                                })
+                        })
+                };
+                !full && Cargo::ALL.into_iter().any(comes)
+            })
+    }
+
+    /// A second of production: what the sites make reaches the stations that serve them.
+    fn trade_second(&mut self) {
+        let seconds = MONTH as f64 / f64::from(TICKS_PER_SECOND);
+        let rivals: Vec<f64> = (0..self.sites.len())
+            .map(|site| self.rivals(site))
+            .collect();
+        for station in self.stations.values_mut() {
+            for amount in &mut station.waiting {
+                *amount -= *amount * SPOILS / seconds;
+            }
+            for (index, share) in &station.serves {
+                let site = &mut self.sites[*index];
+                if let Some((cargo, amount)) = site.makes() {
+                    station.waiting[cargo.index()] += amount * share / rivals[*index] / seconds;
+                }
+                for (amount, made) in station.waiting.iter_mut().zip(&mut site.made) {
+                    let moved = made.min(f64::from(LOADING)).min((ROOM - *amount).max(0.0));
+                    *amount += moved;
+                    *made -= moved;
+                }
+            }
+            for amount in &mut station.waiting {
+                *amount = amount.min(ROOM);
+            }
+        }
+    }
+
+    fn close_month(&mut self) {
+        let year = self.books.last_mut().expect("a year is open");
+        for (id, train) in &mut self.trains {
+            let steam = self.steam.remove(id).unwrap_or(0.0) as Money;
+            year.steam += steam;
+            year.upkeep += TRAIN_UPKEEP;
+            train.year.spent += steam + TRAIN_UPKEEP;
+            train.total.spent += steam + TRAIN_UPKEEP;
+            self.cash -= steam + TRAIN_UPKEEP;
+        }
+        // What a train sold this month burnt is written off.
+        self.steam.clear();
+        let track: f64 = self
+            .network
+            .segments
+            .values()
+            .map(|segment| segment.length())
+            .sum();
+        let upkeep = (track * TRACK_UPKEEP) as Money
+            + STATION_UPKEEP * self.stations.len() as Money
+            + OFFICE;
+        year.upkeep += upkeep;
+        self.cash -= upkeep;
+
+        self.months_in_debt = if self.cash < 0 {
+            self.months_in_debt + 1
+        } else {
+            0
+        };
+        let months = self.tick / MONTH;
+        if self.months_in_debt > PATIENCE || self.cash < DEBT_LIMIT {
+            self.end(Outcome::Bankrupt);
+            return;
+        }
+        if self.months_in_debt > 0 {
+            let months_left = PATIENCE + 1 - self.months_in_debt;
+            self.events.push(Event::InDebt { months_left });
+        }
+        if self.outcome == Outcome::Open {
+            if self.profit() >= self.scenario.target {
+                self.end(Outcome::Won);
+            } else if months >= u64::from(self.scenario.years) * 12 {
+                self.end(Outcome::TooLate);
+                return;
+            }
+        }
+        if months.is_multiple_of(12) {
+            let profit = self.books.last().map_or(0, Year::profit);
+            self.events.push(Event::NewYear {
+                year: self.date().0,
+                profit,
+            });
+            self.books.push(Year::default());
+            for train in self.trains.values_mut() {
+                train.year = Account::default();
+            }
+        }
+    }
+
+    fn end(&mut self, outcome: Outcome) {
+        self.outcome = outcome;
+        self.events.push(Event::Ended(outcome));
+    }
+
+    /// What the company would fetch: money, and trains and track at what they cost.
+    #[must_use]
+    pub fn worth(&self) -> Money {
+        let trains: Money = self
+            .trains
+            .values()
+            .map(|train| price_of(&train.wagons))
+            .sum();
+        let track: Money = self
+            .network
+            .segments
+            .values()
+            .map(|segment| segment.price)
+            .sum();
+        self.cash + trains + track
+    }
+
+    /// The state in 64 bits: equal for equal sessions, on every platform.
+    #[must_use]
+    pub fn hash(&self) -> u64 {
+        let mut hasher = Hasher::default();
+        hasher.word(self.seed);
+        hasher.word(self.tick);
+        hasher.word(self.cash as u64);
+        hasher.word(self.profit() as u64);
+        hasher.word(self.outcome as u64);
+        hasher.real(self.land.water_level());
+        self.network.digest(&mut hasher);
+        for site in &self.sites {
+            hasher.real(site.at.x);
+            hasher.real(site.at.y);
+            site.made.iter().for_each(|amount| hasher.real(*amount));
+        }
+        for (id, station) in &self.stations {
+            hasher.word(u64::from(id.0));
+            station
+                .waiting
+                .iter()
+                .for_each(|amount| hasher.real(*amount));
+        }
+        for (id, train) in &self.trains {
+            hasher.word(u64::from(id.0));
+            hasher.real(self.steam.get(id).copied().unwrap_or(0.0));
+            train.digest(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// The index of the first site of `kind`.
+    #[must_use]
+    pub fn find(&self, kind: SiteKind) -> Option<usize> {
+        self.sites.iter().position(|site| site.kind == kind)
+    }
+}
+
+impl Train {
+    /// The station it stands in, if it does.
+    #[must_use]
+    pub fn standing_at(&self) -> Option<StationId> {
+        match self.doing {
+            Doing::Standing { station, .. } => Some(station),
+            Doing::Travelling => None,
+        }
+    }
+}

@@ -10,7 +10,6 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-railhead-sim = { path = "crates/railhead-sim" }
 # The land: worldgen's regional relief, read through `railhead_sim::terrain`.
 worldgen-core = { git = "https://github.com/moritzbrantner/worldgen", rev = "23555dfd0e70017955a092751cef1e0f22ac6167" }
 # On its branch, as worldgen names it: Cargo.lock pins the commit, and one copy serves both.
