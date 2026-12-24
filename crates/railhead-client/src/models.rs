@@ -280,6 +280,13 @@ pub fn wagon(kind: Wagon) -> MeshData {
             m.hull(&ring(1.6, 5.0, 1.3), &ring(3.7, x, z), 0x6d4b35);
             m.block([0.0, 3.75, 0.0], [12.0, 0.1, 3.5], 0x2a211b);
         }
+        Wagon::Tub => {
+            m.block([0.0, 2.7, 0.0], [12.4, 2.2, 3.8], 0x3b4247);
+            for x in [-6.0, -2.0, 2.0, 6.0] {
+                m.block([x, 2.7, 0.0], [0.3, 2.3, 4.0], IRON);
+            }
+            m.block([0.0, 3.75, 0.0], [12.0, 0.1, 3.4], 0x1b1b1c);
+        }
         Wagon::Van => {
             m.block([0.0, 3.1, 0.0], [12.6, 2.9, 3.8], 0x7d6a4c);
             m.block([0.0, 3.0, 0.0], [2.6, 2.5, 4.0], 0x5d4d37);
@@ -308,6 +315,11 @@ pub fn load(cargo: Cargo) -> Option<MeshData> {
         Cargo::Ore => {
             for x in [-3.6, 0.0, 3.6] {
                 m.ball([x, 3.6, 0.0], [2.6, 1.1, 1.7], 8, 0x86452c);
+            }
+        }
+        Cargo::Coal => {
+            for x in [-3.6, 0.0, 3.6] {
+                m.ball([x, 3.7, 0.0], [2.6, 1.0, 1.7], 8, 0x1d1d20);
             }
         }
         Cargo::Lumber | Cargo::Iron | Cargo::Passengers => return None,
@@ -427,6 +439,59 @@ pub fn industry(kind: SiteKind) -> MeshData {
                 [9.0, 1.2],
                 9,
                 0x7d5139,
+            );
+        }
+        SiteKind::Colliery => {
+            // Two headframes, the winding house between them, the screens and the black tip.
+            for (at, height) in [(-10.0, 21.0), (6.0, 17.0)] {
+                for z in [-3.0, 3.0] {
+                    m.turned(
+                        [at - 2.5, -1.0, z],
+                        [at, height, z * 0.4],
+                        [0.45, 0.35],
+                        5,
+                        IRON,
+                    );
+                    m.turned(
+                        [at + 6.0, -1.0, z],
+                        [at, height, z * 0.4],
+                        [0.45, 0.35],
+                        5,
+                        IRON,
+                    );
+                }
+                m.turned(
+                    [at, height + 0.5, -0.3],
+                    [at, height + 0.5, 0.3],
+                    [2.6; 2],
+                    14,
+                    BLACK,
+                );
+            }
+            m.block([-2.0, 3.0, -14.0], [22.0, 8.0, 9.0], STONE);
+            m.roof([-2.0, 7.0, -14.0], [23.0, 10.0], 3.4, SLATE);
+            m.turned(
+                [12.0, 0.0, -14.0],
+                [12.0, 23.0, -14.0],
+                [1.8, 1.2],
+                10,
+                BRICK,
+            );
+            m.block([-6.0, 7.0, 14.0], [16.0, 6.0, 7.0], 0x4a4640);
+            m.roof([-6.0, 10.0, 14.0], [17.0, 8.0], 2.4, BLACK);
+            m.turned(
+                [21.0, -2.0, 6.0],
+                [21.0, 9.0, 6.0],
+                [13.0, 1.5],
+                11,
+                0x2b2a2b,
+            );
+            m.turned(
+                [-23.0, -2.0, 3.0],
+                [-23.0, 4.0, 3.0],
+                [8.0, 1.0],
+                9,
+                0x242325,
             );
         }
         SiteKind::Works => {

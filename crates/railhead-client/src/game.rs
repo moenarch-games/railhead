@@ -604,8 +604,7 @@ impl Game {
             .into_iter()
             .max_by(|a, b| makes[a.index()].total_cmp(&makes[b.index()]));
         if let Some(cargo) = most.filter(|cargo| makes[cargo.index()] > 0.0) {
-            let wagon = Wagon::ALL.into_iter().find(|wagon| wagon.carries(cargo));
-            self.wagon = wagon.unwrap_or(self.wagon);
+            self.wagon = cargo.wagon();
         }
     }
 

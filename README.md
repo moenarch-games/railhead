@@ -22,7 +22,9 @@ in debt end the company.
    you click, and costs more the longer and higher it is; deep water needs one long span.
 3. **Click a station and buy a train**, choose its wagons, then click the other station: its route.
 4. **Watch it earn**, then grow. Ironware sells in the towns, a sawmill turns logs into lumber, people
-   travel between towns. A second train on a single line needs a passing loop (`L`) to meet the first.
+   travel between towns. **Coal** from the colliery sells in the towns too, but an ironworks that gets it
+   as well as ore makes nearly twice the ironware: bring both lines to one works and send its ironware
+   on. Goods come to the station a train fetches them from. A second train on a single line needs a passing loop (`L`) to meet the first.
 
 Pay grows with the distance as the crow flies and falls with the time taken, so gentle, straight
 lines earn. The title page picks the map: every number is another one, and `?seed=N` in the page's

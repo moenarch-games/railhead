@@ -2,7 +2,7 @@
 
 use glam::DVec2;
 use railhead_sim::autoplay::{self, Manager};
-use railhead_sim::cargo::{PerCargo, Wagon};
+use railhead_sim::cargo::{Cargo, PerCargo, Wagon};
 use railhead_sim::command::{Anchor, Command, StationSite};
 use railhead_sim::places::{Site, SiteKind};
 use railhead_sim::replay::{Record, Session};
@@ -28,6 +28,7 @@ fn site(kind: SiteKind, x: f64, y: f64) -> Site {
         people: 0,
         houses: Vec::new(),
         made: PerCargo::default(),
+        stock: PerCargo::default(),
     }
 }
 
@@ -101,6 +102,26 @@ fn line_joined_at(session: &mut Session, joint: f64) -> [StationId; 2] {
             gradient: 0.03,
         })
         .unwrap();
+    [west, east]
+}
+
+/// Stations in the west and the east at `y` and a line between them on level ground.
+fn line_at(session: &mut Session, y: f64) -> [StationId; 2] {
+    let west = station(session, -1000.0, y);
+    let east = station(session, 1000.0, y);
+    let (from, to) = (end(&session.world, west, 1), end(&session.world, east, 0));
+    let middle = DVec2::new(0.0, y);
+    for (from, to) in [(from, Anchor::Ground(middle)), (to, Anchor::Ground(middle))] {
+        let to = session
+            .world
+            .network
+            .nearest_node(middle, 1.0)
+            .map_or(to, Anchor::Node);
+        let gradient = 0.03;
+        session
+            .apply(Command::LayTrack { from, to, gradient })
+            .unwrap();
+    }
     [west, east]
 }
 
@@ -428,21 +449,7 @@ fn a_locked_line_does_not_stop_another() {
     let mut session = Session::of(World::with(1, RICH, level(), sites));
     // Two trains against each other without a loop, and one train on a line of its own.
     for (y, trains) in [(-700.0, 2), (700.0, 1)] {
-        let west = station(&mut session, -1000.0, y);
-        let east = station(&mut session, 1000.0, y);
-        let (from, to) = (end(&session.world, west, 1), end(&session.world, east, 0));
-        let middle = DVec2::new(0.0, y);
-        for (from, to) in [(from, Anchor::Ground(middle)), (to, Anchor::Ground(middle))] {
-            let to = session
-                .world
-                .network
-                .nearest_node(middle, 1.0)
-                .map_or(to, Anchor::Node);
-            let gradient = 0.03;
-            session
-                .apply(Command::LayTrack { from, to, gradient })
-                .unwrap();
-        }
+        let [west, east] = line_at(&mut session, y);
         for stops in [[west, east], [east, west]].iter().take(trains) {
             autoplay::add_train(&mut session, &[Wagon::Hopper; 3], &stops.map(stop)).unwrap();
         }
@@ -458,6 +465,62 @@ fn a_locked_line_does_not_stop_another() {
         .map(|train| train.total.earned)
         .collect();
     assert!(earned[2] > 0, "{earned:?}");
+}
+
+/// Ore and coal lines that end at one ironworks, after half a year, with or without coal trains.
+fn ironworks(coal: bool) -> World {
+    let sites = vec![
+        site(SiteKind::Mine, -1000.0, -90.0),
+        site(SiteKind::Works, 1000.0, 125.0),
+        site(SiteKind::Colliery, -1000.0, 340.0),
+    ];
+    let mut session = Session::of(World::with(1, RICH, level(), sites));
+    let ore = line_at(&mut session, 0.0).map(stop);
+    autoplay::add_train(&mut session, &[Wagon::Hopper; 5], &ore).unwrap();
+    let line = line_at(&mut session, 250.0).map(stop);
+    if coal {
+        // Ore does not go into coal wagons, and there is no ore to fetch.
+        autoplay::add_train(&mut session, &[Wagon::Tub; 5], &line).unwrap();
+    }
+    for _ in 0..6 * MONTH {
+        session.world.tick();
+        check_blocks(&session.world);
+    }
+    session.world
+}
+
+#[test]
+fn coal_is_carried_and_paid_and_raises_what_the_ironworks_make() {
+    let iron = |world: &World| {
+        let waiting = world.stations.values().map(|station| station.waiting);
+        let all = waiting.chain(world.sites.iter().map(|site| site.made));
+        all.map(|amounts| amounts[Cargo::Iron.index()]).sum::<f64>()
+    };
+    let (without, with) = (ironworks(false), ironworks(true));
+    assert_eq!(without.books[0].earned[Cargo::Coal.index()], 0);
+    assert!(with.books[0].earned[Cargo::Coal.index()] > 0);
+    let ore = |world: &World| world.books[0].earned[Cargo::Ore.index()];
+    assert_eq!(ore(&with), ore(&without));
+    assert!(
+        iron(&with) > 1.4 * iron(&without) && iron(&without) > 0.0,
+        "{:.0} instead of {:.0}",
+        iron(&with),
+        iron(&without)
+    );
+}
+
+#[test]
+fn goods_come_to_the_station_a_train_fetches_them_from() {
+    let mut session = chain(level());
+    let [west, east] = straight_line(&mut session);
+    let other = station(&mut session, -1000.0, 250.0);
+    let ore = |session: &Session, id| {
+        let (makes, _) = session.world.trade(&session.world.stations[&id]);
+        makes[Cargo::Ore.index()]
+    };
+    assert!((ore(&session, west) - ore(&session, other)).abs() < 1e-9);
+    autoplay::add_train(&mut session, &[Wagon::Hopper; 2], &[stop(west), stop(east)]).unwrap();
+    assert!(ore(&session, west) > 90.0 && ore(&session, other) == 0.0);
 }
 
 #[test]

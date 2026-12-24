@@ -179,12 +179,14 @@ impl World {
     pub fn trade(&self, station: &Station) -> (PerCargo, Vec<Cargo>) {
         let mut makes = PerCargo::default();
         let mut takes = Vec::new();
+        let fetched = self.fetched();
         for (index, share) in &station.serves {
             let site = &self.sites[*index];
             if let Some((cargo, amount)) = site.makes() {
-                makes[cargo.index()] += amount * share / self.rivals(*index);
+                let part = self.part(&fetched, station, *index, cargo);
+                makes[cargo.index()] += amount * share * part;
             }
-            takes.extend(site.kind.accepts().iter().map(|(cargo, _)| *cargo));
+            takes.extend(site.kind.takes());
         }
         takes.sort_unstable();
         takes.dedup();
@@ -203,14 +205,51 @@ impl World {
         })
     }
 
-    /// Between how many stations a site's goods are shared.
-    fn rivals(&self, site: usize) -> f64 {
-        let serving = self
-            .stations
-            .values()
-            .filter(|station| station.serves.iter().any(|(index, _)| *index == site))
-            .count();
-        serving.max(1) as f64
+    /// What the routes of the trains fetch from each station.
+    fn fetched(&self) -> BTreeMap<StationId, Vec<Cargo>> {
+        let mut fetched = BTreeMap::<StationId, Vec<Cargo>>::new();
+        for train in self.trains.values() {
+            for stop in &train.route {
+                let station = self.stations.get(&stop.station);
+                let list = fetched.entry(stop.station).or_default();
+                for cargo in Cargo::ALL {
+                    if !list.contains(&cargo)
+                        && train.wagons.iter().any(|wagon| wagon.carries(cargo))
+                        && self.wanted(train.route.iter(), stop.station, cargo, station)
+                    {
+                        list.push(cargo);
+                    }
+                }
+            }
+        }
+        fetched
+    }
+
+    /// The part of a site's `cargo` that comes to `station`: the stations from which a train
+    /// fetches it share it, and while there is none, all that serve the site.
+    fn part(
+        &self,
+        fetched: &BTreeMap<StationId, Vec<Cargo>>,
+        station: &Station,
+        site: usize,
+        cargo: Cargo,
+    ) -> f64 {
+        let fetches = |id: &StationId| fetched.get(id).is_some_and(|list| list.contains(&cargo));
+        let (mut serving, mut fetching, mut here) = (0, 0, false);
+        for (id, other) in &self.stations {
+            if other.serves.iter().any(|(index, _)| *index == site) {
+                serving += 1;
+                if fetches(id) {
+                    fetching += 1;
+                    here |= other.segment == station.segment;
+                }
+            }
+        }
+        match (fetching, here) {
+            (0, _) => 1.0 / f64::from(serving.max(1)),
+            (_, true) => 1.0 / f64::from(fetching),
+            (_, false) => 0.0,
+        }
     }
 
     pub(crate) fn check_route(&self, train: &Train, stops: &[Stop]) -> Result<(), Refusal> {
@@ -628,13 +667,11 @@ impl World {
                 let full = load.is_some_and(|load| load.units >= Wagon::CAPACITY);
                 let comes = |cargo: Cargo| {
                     wagon.carries(cargo)
-                        && from.serves.iter().any(|(index, _)| {
-                            let site = &self.sites[*index];
-                            site.makes().is_some_and(|(made, _)| made == cargo)
-                                || site.kind.accepts().iter().any(|(_, product)| {
-                                    product.is_some_and(|(made, _)| made == cargo)
-                                })
-                        })
+                        && self.wanted(train.route.iter(), station, cargo, Some(from))
+                        && from
+                            .serves
+                            .iter()
+                            .any(|(index, _)| self.sites[*index].offers(cargo))
                 };
                 !full && Cargo::ALL.into_iter().any(comes)
             })
@@ -643,26 +680,42 @@ impl World {
     /// A second of production: what the sites make reaches the stations that serve them.
     fn trade_second(&mut self) {
         let seconds = MONTH as f64 / f64::from(TICKS_PER_SECOND);
-        let rivals: Vec<f64> = (0..self.sites.len())
-            .map(|site| self.rivals(site))
-            .collect();
-        for station in self.stations.values_mut() {
-            for amount in &mut station.waiting {
-                *amount -= *amount * SPOILS / seconds;
-            }
+        let fetched = self.fetched();
+        let mut comes = Vec::with_capacity(self.stations.len());
+        for station in self.stations.values() {
+            let mut amounts = PerCargo::default();
             for (index, share) in &station.serves {
-                let site = &mut self.sites[*index];
+                let site = &self.sites[*index];
                 if let Some((cargo, amount)) = site.makes() {
-                    station.waiting[cargo.index()] += amount * share / rivals[*index] / seconds;
-                }
-                for (amount, made) in station.waiting.iter_mut().zip(&mut site.made) {
-                    let moved = made.min(f64::from(LOADING)).min((ROOM - *amount).max(0.0));
-                    *amount += moved;
-                    *made -= moved;
+                    let part = self.part(&fetched, station, *index, cargo);
+                    amounts[cargo.index()] += amount * share * part / seconds;
                 }
             }
-            for amount in &mut station.waiting {
-                *amount = amount.min(ROOM);
+            comes.push(amounts);
+        }
+        // Goods made from deliveries leave the industry's store as fast as they are handled.
+        let mut moves = Vec::new();
+        for (id, station) in &self.stations {
+            for (index, _) in &station.serves {
+                let site = &self.sites[*index];
+                let Some(recipe) = site.kind.recipe() else {
+                    continue;
+                };
+                let cargo = recipe.makes;
+                let ready = site.made[cargo.index()].min(f64::from(LOADING));
+                let part = self.part(&fetched, station, *index, cargo);
+                let room = (ROOM - station.waiting[cargo.index()]).max(0.0);
+                moves.push((*id, *index, cargo, (ready * part).min(room)));
+            }
+        }
+        for (id, index, cargo, units) in moves {
+            self.sites[index].made[cargo.index()] -= units;
+            let station = self.stations.get_mut(&id).expect("known station");
+            station.waiting[cargo.index()] += units;
+        }
+        for (station, comes) in self.stations.values_mut().zip(comes) {
+            for (amount, comes) in station.waiting.iter_mut().zip(comes) {
+                *amount = (*amount - *amount * SPOILS / seconds + comes).min(ROOM);
             }
         }
     }
@@ -762,7 +815,8 @@ impl World {
         for site in &self.sites {
             hasher.real(site.at.x);
             hasher.real(site.at.y);
-            site.made.iter().for_each(|amount| hasher.real(*amount));
+            let kept = site.made.iter().chain(&site.stock);
+            kept.for_each(|amount| hasher.real(*amount));
         }
         for (id, station) in &self.stations {
             hasher.word(u64::from(id.0));

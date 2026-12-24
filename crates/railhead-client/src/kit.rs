@@ -38,6 +38,7 @@ pub fn wagon(kind: Wagon) -> &'static str {
         Wagon::Flat => "railway.wagon.timber",
         Wagon::Hopper => "railway.wagon.ore",
         Wagon::Van => "railway.wagon.van",
+        Wagon::Tub => "railway.wagon.coal",
     }
 }
 
@@ -47,6 +48,7 @@ pub fn load(cargo: Cargo) -> Option<&'static str> {
     match cargo {
         Cargo::Logs => Some("railway.load.logs"),
         Cargo::Ore => Some("railway.load.ore"),
+        Cargo::Coal => Some("railway.load.coal"),
         Cargo::Lumber | Cargo::Iron | Cargo::Passengers => None,
     }
 }
@@ -60,6 +62,7 @@ pub fn site(kind: SiteKind) -> Option<&'static str> {
         SiteKind::Sawmill => Some("railway.site.sawmill"),
         SiteKind::Mine => Some("railway.site.iron-mine"),
         SiteKind::Works => Some("railway.site.ironworks"),
+        SiteKind::Colliery => Some("railway.site.colliery"),
     }
 }
 

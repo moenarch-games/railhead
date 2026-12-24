@@ -282,7 +282,11 @@ impl Paint<'_> {
         }
         for site in self.sites.iter().filter(|site| site.kind != SiteKind::Town) {
             let far = site.at.distance(at) as f32 + patch * 14.0;
-            color = color.lerp(rgb(0x8d7b5c), 0.85 * (1.0 - smooth(34.0, 56.0, far)));
+            let yard = match site.kind {
+                SiteKind::Colliery => 0x57534d,
+                _ => 0x8d7b5c,
+            };
+            color = color.lerp(rgb(yard), 0.85 * (1.0 - smooth(34.0, 56.0, far)));
         }
         let steep = 1.0 - smooth(0.86, 0.95, normal.y + (patch - 0.5) * 0.04);
         color = color.lerp(rgb(0x8b8171), steep);
