@@ -9,9 +9,10 @@ use std::collections::BTreeMap;
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
+use crate::bridge::Bridge;
 use crate::geometry::Path;
 use crate::hash::Hasher;
-use crate::survey::{Money, Profile};
+use crate::survey::{Money, Profile, Survey, rails};
 
 macro_rules! id {
     ($(#[$meta:meta])* $name:ident) => {
@@ -83,6 +84,7 @@ impl Node {
 pub struct Segment {
     pub path: Path,
     pub profile: Profile,
+    pub bridges: Vec<Bridge>,
     /// The nodes at its start and its end.
     pub nodes: [NodeId; 2],
     /// What it cost, for the refund.
@@ -99,15 +101,16 @@ impl Segment {
         self.path.length()
     }
 
+    /// Whether the place `along` metres in is on a bridge.
+    #[must_use]
+    pub fn is_bridge(&self, along: f64) -> bool {
+        self.bridges.iter().any(|bridge| bridge.holds(along))
+    }
+
     /// The rails' place, x east, y up, z south, and the direction travelled, `along` metres in.
     #[must_use]
     pub fn rails(&self, along: f64) -> (DVec3, DVec3) {
-        let (at, direction) = self.path.at(along);
-        let slope = DVec3::new(direction.x, self.profile.gradient(along), direction.y);
-        (
-            DVec3::new(at.x, self.profile.height(along), at.y),
-            slope.normalize(),
-        )
+        rails(&self.path, &self.profile, along)
     }
 }
 
@@ -150,10 +153,23 @@ impl Network {
         id
     }
 
-    pub(crate) fn add_segment(
+    /// Lays what was surveyed between two nodes.
+    pub(crate) fn add_segment(&mut self, survey: Survey, nodes: [NodeId; 2]) -> SegmentId {
+        let Survey {
+            path,
+            profile,
+            price,
+            bridges,
+            ..
+        } = survey;
+        self.join(path, profile, bridges, nodes, price)
+    }
+
+    fn join(
         &mut self,
         path: Path,
         profile: Profile,
+        bridges: Vec<Bridge>,
         nodes: [NodeId; 2],
         price: Money,
     ) -> SegmentId {
@@ -179,6 +195,7 @@ impl Network {
             Segment {
                 path,
                 profile,
+                bridges,
                 nodes,
                 price,
                 holder: None,
@@ -201,7 +218,7 @@ impl Network {
         Some(segment)
     }
 
-    /// Cuts the segment in two at `along`. It keeps its ID up to the cut; the new node and the
+    /// Cuts the segment in two at `along`, which no bridge holds. It keeps its ID up to the cut; the new node and the
     /// rest are returned.
     pub(crate) fn split(&mut self, spot: Spot) -> (NodeId, SegmentId) {
         let rest = SegmentId(self.fresh());
@@ -217,6 +234,11 @@ impl Network {
         let second = Segment {
             path: after,
             profile: segment.profile.part(spot.along, length),
+            bridges: segment
+                .bridges
+                .extract_if(.., |bridge| bridge.from >= spot.along - 1e-6)
+                .map(|bridge| bridge.shifted(-spot.along))
+                .collect(),
             nodes: segment.nodes,
             price: after_price,
             holder: segment.holder,
@@ -375,7 +397,29 @@ impl Network {
         let end =
             |leg: &Leg, last| self.segments[&leg.segment].nodes[usize::from(leg.forward == last)];
         let nodes = [end(&legs[0], false), end(&legs[legs.len() - 1], true)];
-        let merged = self.add_segment(path, profile, nodes, price);
+        let mut bridges = Vec::new();
+        let mut start = 0.0;
+        for leg in legs {
+            let segment = &self.segments[&leg.segment];
+            let length = segment.length();
+            let mut here: Vec<Bridge> = segment
+                .bridges
+                .iter()
+                .map(|bridge| {
+                    if leg.forward {
+                        bridge.shifted(start)
+                    } else {
+                        bridge.reversed(length).shifted(start)
+                    }
+                })
+                .collect();
+            if !leg.forward {
+                here.reverse();
+            }
+            bridges.append(&mut here);
+            start += length;
+        }
+        let merged = self.join(path, profile, bridges, nodes, price);
         for leg in legs {
             self.remove(leg.segment);
         }
@@ -463,6 +507,11 @@ impl Network {
             hasher.real(segment.length());
             hasher.word(u64::from(segment.nodes[0].0) << 32 | u64::from(segment.nodes[1].0));
             hasher.word(segment.price as u64);
+            for bridge in &segment.bridges {
+                hasher.real(bridge.from);
+                hasher.real(bridge.to);
+                hasher.word(bridge.spans.len() as u64);
+            }
             hasher.word(segment.holder.map_or(0, |train| u64::from(train.0)));
             hasher.word(segment.station.map_or(0, |station| u64::from(station.0)));
         }

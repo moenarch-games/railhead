@@ -2,12 +2,14 @@
 //!
 //! `game` is the game as the player holds it, `hud` its panels, `view` its picture; `app` joins
 //! them to a window and `stage` to image files.
+mod bridges;
 mod camera;
 mod controls;
 mod game;
 mod gpu;
 mod ground;
 mod hud;
+mod kit;
 mod models;
 mod sound;
 mod store;
@@ -91,9 +93,9 @@ pub fn run() {
     }
     let done = match (pictures, frames) {
         (Some(directory), _) => {
-            stage::pictures(&directory, seed.unwrap_or(4), size, only.as_deref())
+            stage::pictures(&directory, seed.unwrap_or(15), size, only.as_deref())
         }
-        (None, Some(frames)) => stage::frames(frames, seed.unwrap_or(4), size),
+        (None, Some(frames)) => stage::frames(frames, seed.unwrap_or(15), size),
         (None, None) => app::run(seed),
     };
     if let Err(error) = done {

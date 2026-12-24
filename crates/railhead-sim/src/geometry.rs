@@ -203,6 +203,12 @@ impl Path {
         }
     }
 
+    /// The tightest radius from `from` to `to` along the way; infinite for a straight.
+    #[must_use]
+    pub fn tightest_between(&self, from: f64, to: f64) -> f64 {
+        self.split(to).0.split(from).1.tightest_radius()
+    }
+
     /// How far the path turns in all, in radians.
     #[must_use]
     pub fn turn(&self) -> f64 {

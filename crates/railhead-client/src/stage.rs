@@ -9,7 +9,7 @@ use railhead_sim::command::{Anchor, Command};
 use railhead_sim::geometry::turned;
 use railhead_sim::track::Spot;
 use railhead_sim::train::Doing;
-use railhead_sim::world::MONTH;
+use railhead_sim::world::{MONTH, World};
 
 use crate::app::scale_of;
 use crate::camera::Camera;
@@ -71,6 +71,9 @@ impl Stage {
         let controls = Controls::default();
         hud::draw(&mut ui, &mut self.game, &controls, &mut self.options);
         self.view.mark(&mut self.gpu.world, &self.game.marks());
+        let land = &self.game.session.world.land;
+        self.view
+            .plan(&mut self.gpu.world, self.game.planned(), land);
         let mut scene = view::scene(&self.game.camera, self.options.shadows());
         self.gpu.render(&mut scene, &ui.items)
     }
@@ -80,6 +83,43 @@ impl Stage {
         self.game.camera.yaw = yaw;
         self.game.camera.pitch = pitch;
         self.game.camera.settle(&self.game.session.world.land, 10.0);
+    }
+
+    /// Two places on the screen, in a frame of 1280 by 720 as the game opens, between which the
+    /// track tool builds a bridge: where `scripts/check-web.mjs` clicks.
+    fn crossing(&self) -> Option<[Vec2; 2]> {
+        const FRAME: Vec2 = Vec2::new(1280.0, 720.0);
+        let mut game = Game::new(self.game.session.world.seed);
+        game.session = self.game.session.clone();
+        game.page = Page::Play;
+        game.camera.settle(&game.session.world.land, 10.0);
+        let at = |index: i32| {
+            // Clear of the panels.
+            Vec2::new(
+                360.0 + 20.0 * (index % 32) as f32,
+                90.0 + 20.0 * (index / 32) as f32,
+            )
+        };
+        let point = |game: &mut Game, at: Vec2, click: bool| {
+            let pointer = Pointer {
+                at,
+                click,
+                ..Pointer::default()
+            };
+            game.point(&pointer, FRAME, false);
+        };
+        (0..32 * 22).map(at).find_map(|from| {
+            let reach = [40.0, 60.0, 90.0, 130.0];
+            let ways = [Vec2::X, Vec2::Y, Vec2::ONE.normalize()];
+            let ends = reach.iter().flat_map(|far| ways.map(|way| way * *far));
+            ends.map(|way| from + way).find_map(|to| {
+                game.take_tool(Tool::Track);
+                point(&mut game, from, true);
+                point(&mut game, to, false);
+                let survey = game.planned()?;
+                (survey.bridges.len() == 1 && to.x < 1000.0 && to.y < 550.0).then_some([from, to])
+            })
+        })
     }
 
     fn save(&self, path: &Path) -> Result<(), String> {
@@ -158,6 +198,34 @@ impl Stage {
                     self.look(at, 120.0, yaw, 0.45);
                 }
             }
+            "bridge" => {
+                // Wait for a train on the longest bridge.
+                let bridges = |world: &World| {
+                    let all = world.network.segments.iter().flat_map(|(id, segment)| {
+                        let spans = segment.bridges.iter();
+                        spans.map(|bridge| (*id, bridge.clone()))
+                    });
+                    all.max_by(|a, b| a.1.length().total_cmp(&b.1.length()))
+                };
+                for _ in 0..3 * MONTH {
+                    let world = &self.game.session.world;
+                    let Some((id, bridge)) = bridges(world) else {
+                        break;
+                    };
+                    let middle = (bridge.from + bridge.to) / 2.0;
+                    let crossed = world.trains.values().any(|train| {
+                        let (leg, along) = train.locate(&world.network, train.front - 45.0);
+                        leg.segment == id && (along - middle).abs() < 6.0
+                    });
+                    let (at, direction) = world.network.segments[&id].path.at(middle);
+                    let yaw = direction.x.atan2(-direction.y) + 0.9;
+                    if crossed {
+                        self.look(at, (bridge.length() * 1.3).max(220.0), yaw, 0.42);
+                        break;
+                    }
+                    self.game.session.world.tick();
+                }
+            }
             "build" => {
                 // A branch planned from the open line: the first a line can take.
                 self.game.take_tool(Tool::Track);
@@ -204,7 +272,9 @@ impl Stage {
     }
 }
 
-const PICTURES: [&str; 6] = ["overview", "slope", "station", "train", "build", "title"];
+const PICTURES: [&str; 7] = [
+    "overview", "slope", "station", "train", "bridge", "build", "title",
+];
 
 /// Writes the pictures into `directory`, or only the one called `only`, and the game they show as the
 /// client saves it.
@@ -224,6 +294,10 @@ pub fn pictures(
     record.map_err(|error| error.to_string()).and_then(|text| {
         std::fs::write(directory.join("game.json"), text).map_err(|error| error.to_string())
     })?;
+    if let Some([from, to]) = stage.crossing() {
+        let text = format!("[[{}, {}], [{}, {}]]", from.x, from.y, to.x, to.y);
+        std::fs::write(directory.join("bridge.json"), text).map_err(|error| error.to_string())?;
+    }
     for name in PICTURES {
         if only.is_some_and(|only| only != name) {
             continue;

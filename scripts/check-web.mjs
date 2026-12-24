@@ -3,7 +3,7 @@
 //   node scripts/check-web.mjs PLAYWRIGHT_DIRECTORY OUTPUT_DIRECTORY [URL]
 //
 // With target/shots/game.json, which the client's --screenshot writes, it then goes on with that
-// game and builds in it.
+// game and builds in it, a bridge too.
 //
 // Fails if the page reports an error or never draws. Chromium has no WebGPU here, so this looks at
 // the WebGL 2 page, drawn on the CPU.
@@ -66,7 +66,8 @@ try {
   };
   await click(640, 461);
   await picture("play");
-  const save = await readFile(join(root, "../../target/shots/game.json"), "utf8").catch(() => null);
+  const shots = join(root, "../../target/shots");
+  const save = await readFile(join(shots, "game.json"), "utf8").catch(() => null);
   if (save) {
     await page.goto("about:blank");
     await page.goto(url);
@@ -80,6 +81,27 @@ try {
     await page.keyboard.press("KeyB");
     await click(560, 300);
     await picture("built");
+    // Track across the river, where --screenshot found a place for it. The money left shows that
+    // it was built: the save the page writes holds the command.
+    const crossing = await readFile(join(shots, "bridge.json"), "utf8").then(JSON.parse, () => null);
+    if (crossing) {
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("KeyT");
+      await click(...crossing[0]);
+      await page.mouse.move(...crossing[1]);
+      await picture("bridge-planned");
+      await click(...crossing[1]);
+      await picture("bridge-built");
+      const laid = () => page.evaluate(() =>
+        JSON.parse(localStorage.getItem("railhead/game.json")).commands
+          .filter(([, command]) => command.LayTrack).length);
+      const before = JSON.parse(save).commands.filter(([, command]) => command.LayTrack).length;
+      await page.waitForTimeout(2_000);
+      await page.keyboard.press("Digit1");
+      const until = Date.now() + 60_000;
+      while ((await laid()) <= before && Date.now() < until) await page.waitForTimeout(1_000);
+      if ((await laid()) <= before) problems.push("the bridge was not built");
+    }
     await page.keyboard.press("Escape");
     await page.keyboard.press("Digit1");
     await click(1100, 118);

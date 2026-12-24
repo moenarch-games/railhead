@@ -2,6 +2,7 @@
 
 use glam::DVec2;
 
+use crate::bridge::DEEP;
 use crate::cargo::{Cargo, PerCargo};
 use crate::geometry::{perp, turned};
 use crate::hash::Scatter;
@@ -17,6 +18,14 @@ pub enum SiteKind {
 }
 
 impl SiteKind {
+    pub const ALL: [Self; 5] = [
+        Self::Town,
+        Self::Forest,
+        Self::Sawmill,
+        Self::Mine,
+        Self::Works,
+    ];
+
     /// What it takes, and what it makes of a unit of it, if anything.
     #[must_use]
     pub fn accepts(self) -> &'static [(Cargo, Option<(Cargo, f64)>)] {
@@ -180,8 +189,11 @@ fn coarse_cell(at: DVec2) -> usize {
     cell.y as usize * COARSE_SIDE + cell.x as usize
 }
 
-/// The largest part of the map a railway can cross without a bridge: dry, and nowhere so steep
-/// that no line could be cut into it.
+/// How many coarse cells of water or steep ground a bridge may lead over.
+const BRIDGED: usize = 4;
+
+/// The largest part of the map a railway can reach: dry, and nowhere so steep that no line could
+/// be cut into it, or beyond something narrow and shallow enough for a bridge.
 fn mainland(land: &Terrain) -> Vec<bool> {
     let cells = COARSE_SIDE * COARSE_SIDE;
     let open: Vec<bool> = (0..cells)
@@ -209,15 +221,24 @@ fn mainland(land: &Terrain) -> Vec<bool> {
             count += 1;
             let (column, row) = (cell % COARSE_SIDE, cell / COARSE_SIDE);
             let around = [
-                (column > 0).then(|| cell - 1),
-                (column + 1 < COARSE_SIDE).then(|| cell + 1),
-                (row > 0).then(|| cell - COARSE_SIDE),
-                (row + 1 < COARSE_SIDE).then(|| cell + COARSE_SIDE),
+                (column, -1),
+                (COARSE_SIDE - 1 - column, 1),
+                (row, -(COARSE_SIDE as i64)),
+                (COARSE_SIDE - 1 - row, COARSE_SIDE as i64),
             ];
-            for next in around.into_iter().flatten() {
-                if open[next] && !seen[next] {
-                    seen[next] = true;
-                    queue.push(next);
+            for (room, stride) in around {
+                for step in 1..=room.min(BRIDGED + 1) {
+                    let next = (cell as i64 + stride * step as i64) as usize;
+                    if open[next] {
+                        if !seen[next] {
+                            seen[next] = true;
+                            queue.push(next);
+                        }
+                        break;
+                    }
+                    if land.water_level() - land.height(coarse_middle(next)) > DEEP {
+                        break;
+                    }
                 }
             }
         }

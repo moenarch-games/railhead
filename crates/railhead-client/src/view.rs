@@ -2,9 +2,9 @@
 use std::collections::BTreeMap;
 
 use glam::{DVec2, DVec3, Mat3, Mat4, Quat, Vec3, Vec4};
-use railhead_sim::cargo::{Cargo, Wagon};
 use railhead_sim::geometry::perp;
 use railhead_sim::places::SiteKind;
+use railhead_sim::survey::Survey;
 use railhead_sim::terrain::{MAP_SIZE, Terrain};
 use railhead_sim::track::{Segment, SegmentId, TrainId};
 use railhead_sim::train::{Doing, ENGINE_LENGTH, TICKS_PER_SECOND, Train, WAGON_LENGTH};
@@ -17,13 +17,17 @@ use render_engine::world::{
     Appearance, Instance, InstanceId, MaterialId, MeshId, ShadowCasting, World as Drawn,
 };
 
+use crate::bridges;
 use crate::camera::Camera;
 use crate::ground::{self, CHUNKS};
+use crate::kit::{self, Kit};
 use crate::models;
 use crate::ui::rgb;
 
 /// Metres of track in one mesh, so that what is out of sight is not drawn.
 const PIECE: f64 = 160.0;
+/// The part of an engine's length that is its tender.
+const TENDER_LENGTH: f64 = 9.0;
 /// Between trees that stand in a wood.
 const TREES_APART: f64 = 17.0;
 /// Trees keep this far from the track.
@@ -33,22 +37,13 @@ const PUFFS: usize = 160;
 /// How long a puff lasts, in game seconds.
 const PUFF_LIFE: f32 = 3.2;
 
-/// The meshes everything is made of.
-struct Kit {
-    plain: MaterialId,
-    engine: MeshId,
-    wagons: [MeshId; Wagon::ALL.len()],
-    loads: [Option<MeshId>; Cargo::ALL.len()],
-    station: MeshId,
-    puff: MeshId,
-}
-
 /// A segment as drawn: what it looked like and its pieces.
 struct Laid {
     length: f64,
     station: bool,
     pieces: Vec<(MeshId, InstanceId)>,
-    platform: Option<InstanceId>,
+    /// The platform, the station's house and the parts of bridges.
+    parts: Vec<InstanceId>,
 }
 
 struct Tree {
@@ -89,6 +84,9 @@ pub struct View {
     /// Game seconds until each engine's next puff.
     chuffs: BTreeMap<TrainId, f32>,
     marks: Vec<(Mark, MeshId, MaterialId, InstanceId)>,
+    /// What is planned and not built, in a colour one sees through.
+    ghost: MaterialId,
+    ghosts: Vec<InstanceId>,
 }
 
 /// One copy of `mesh` at `place`.
@@ -104,32 +102,17 @@ fn copy(mesh: MeshId, material: MaterialId, place: Mat4) -> Instance {
     }
 }
 
-fn placed(mesh: MeshId, material: MaterialId, at: DVec3, facing: DVec2) -> Instance {
+/// One copy of `model` on the ground at `at`.
+fn placed(model: kit::Model, at: DVec3, facing: DVec2) -> Instance {
     let turn = Quat::from_rotation_y(-facing.y.atan2(facing.x) as f32);
-    copy(
-        mesh,
-        material,
-        Mat4::from_rotation_translation(turn, at.as_vec3()),
-    )
+    let place = Mat4::from_rotation_translation(turn, at.as_vec3());
+    copy(model.mesh, model.material, place)
 }
 
 impl View {
     /// Draws `sim`'s map into the empty `world`.
     pub fn new(world: &mut Drawn, sim: &World) -> Self {
-        let plain = world.add_material(&StandardMaterial {
-            perceptual_roughness: 0.85,
-            reflectance: 0.25,
-            ..StandardMaterial::color(Vec3::ONE)
-        });
-        let mut mesh = |mesh: MeshData| world.add_mesh(&mesh);
-        let kit = Kit {
-            plain,
-            engine: mesh(models::engine()),
-            wagons: Wagon::ALL.map(|kind| mesh(models::wagon(kind))),
-            loads: Cargo::ALL.map(|cargo| models::load(cargo).map(&mut mesh)),
-            station: mesh(models::station()),
-            puff: mesh(models::puff()),
-        };
+        let kit = Kit::new(world);
         let (side, levels) = ground::grain();
         let grain = world.add_texture(&TextureData {
             width: side,
@@ -151,7 +134,14 @@ impl View {
             reflectance: 0.2,
             ..StandardMaterial::color(Vec3::ONE)
         });
+        let ghost = world.add_material(&StandardMaterial {
+            base_color: rgb(0xb9f0a0).extend(0.55),
+            alpha_mode: AlphaMode::Blend,
+            ..StandardMaterial::default()
+        });
         let mut view = Self {
+            ghost,
+            ghosts: Vec::new(),
             kit,
             ground,
             chunks: Vec::new(),
@@ -189,6 +179,7 @@ impl View {
         self.puffs.clear();
         self.chuffs.clear();
         self.mark(world, &[]);
+        show(world, &mut self.ghosts, &[]);
         self.settle(world, sim);
     }
 
@@ -228,12 +219,6 @@ impl View {
             ..copy(water, sheen, Mat4::from_translation(level))
         }));
 
-        let houses: Vec<MeshId> = (0..3)
-            .map(models::house)
-            .chain([models::church()])
-            .map(|mesh| world.add_mesh(&mesh))
-            .collect();
-        self.owned.extend(&houses);
         let on_ground = |at: DVec2| DVec3::new(at.x, land.height(at), at.y);
         for site in &sim.sites {
             if site.kind == SiteKind::Town {
@@ -245,28 +230,21 @@ impl View {
                 });
                 let church = middle.map(|(index, _)| index);
                 for (index, house) in site.houses.iter().enumerate() {
-                    let sort = if church == Some(index) {
-                        3
+                    let name = if church == Some(index) {
+                        kit::CHURCH
                     } else {
-                        (ground::scatter(house.at.round()) * 2.99) as usize
+                        let sorts = kit::HOUSES.len() as f32 - 0.01;
+                        kit::HOUSES[(ground::scatter(house.at.round()) * sorts) as usize]
                     };
-                    let place = placed(
-                        houses[sort],
-                        self.kit.plain,
-                        on_ground(house.at),
-                        house.facing,
-                    );
+                    let place = placed(self.kit.get(name), on_ground(house.at), house.facing);
                     self.fixed.push(world.add_instance(place));
                 }
-            } else {
-                let mesh = world.add_mesh(&models::industry(site.kind));
-                self.owned.push(mesh);
-                let place = placed(mesh, self.kit.plain, on_ground(site.at), site.facing);
+            } else if let Some(name) = kit::site(site.kind) {
+                let place = placed(self.kit.get(name), on_ground(site.at), site.facing);
                 self.fixed.push(world.add_instance(place));
             }
         }
-        let trees = [models::tree(false), models::tree(true)].map(|mesh| world.add_mesh(&mesh));
-        self.owned.extend(trees);
+        let trees = kit::TREES.map(|name| self.kit.get(name));
         self.trees = plant(sim)
             .map(|(at, luck)| {
                 let leafy = ground::scatter((at / 210.0).round()) + luck * 0.5 > 0.8;
@@ -286,7 +264,11 @@ impl View {
                         tint: Vec3::splat(0.8 + 0.4 * luck),
                         ..Appearance::DEFAULT
                     },
-                    ..copy(trees[usize::from(leafy)], self.kit.plain, place)
+                    ..copy(
+                        trees[usize::from(leafy)].mesh,
+                        trees[usize::from(leafy)].material,
+                        place,
+                    )
                 };
                 Tree {
                     at,
@@ -335,7 +317,7 @@ impl View {
                 continue;
             }
             changed.extend(ground::touched(segment));
-            let laid = self.put(world, segment);
+            let laid = self.put(world, sim, segment);
             self.laid.insert(*id, laid);
         }
         changed.sort_unstable();
@@ -352,7 +334,7 @@ impl View {
         self.clear_trees(world, sim);
     }
 
-    fn put(&self, world: &mut Drawn, segment: &Segment) -> Laid {
+    fn put(&self, world: &mut Drawn, sim: &World, segment: &Segment) -> Laid {
         let length = segment.length();
         let count = (length / PIECE).ceil().max(1.0) as usize;
         let pieces = (0..count)
@@ -372,18 +354,32 @@ impl View {
                 (mesh, instance)
             })
             .collect();
-        let platform = segment.station.is_some().then(|| {
-            let (at, _) = segment.rails(length / 2.0);
-            let (_, heading) = segment.path.at(length / 2.0);
-            let left = -perp(heading) * f64::from(models::PLATFORM_ASIDE);
-            let at = at + DVec3::new(left.x, 0.0, left.y);
-            world.add_instance(placed(self.kit.station, self.kit.plain, at, heading))
-        });
+        let mut parts = Vec::new();
+        for bridge in &segment.bridges {
+            for (name, place) in bridges::parts(|along| segment.rails(along), bridge, &sim.land) {
+                let model = self.kit.get(name);
+                parts.push(world.add_instance(copy(model.mesh, model.material, place)));
+            }
+        }
+        if segment.station.is_some() {
+            let mut beside = |name: &str, along: f64| {
+                let (at, _) = segment.rails(along);
+                let (_, heading) = segment.path.at(along);
+                let left = -perp(heading) * f64::from(models::PLATFORM_ASIDE);
+                let at = at + DVec3::new(left.x, 0.0, left.y);
+                parts.push(world.add_instance(placed(self.kit.get(name), at, heading)));
+            };
+            beside(kit::STATION, length / 2.0);
+            let count = (length / models::PLATFORM_PIECE).round().max(1.0) as usize;
+            for index in 0..count {
+                beside(kit::PLATFORM, length * (index as f64 + 0.5) / count as f64);
+            }
+        }
         Laid {
             length,
             station: segment.station.is_some(),
             pieces,
-            platform,
+            parts,
         }
     }
 
@@ -426,6 +422,7 @@ impl View {
             puff.at += Vec3::new(1.4, 4.2 - puff.age, 0.6) * seconds;
         }
         self.puffs.retain(|puff| puff.age < PUFF_LIFE);
+        let puff_model = self.kit.get(kit::PUFF);
         let clouds: Vec<Instance> = self
             .puffs
             .iter()
@@ -439,7 +436,7 @@ impl View {
                 );
                 Instance {
                     shadow: ShadowCasting::NONE,
-                    ..copy(self.kit.puff, self.kit.plain, place)
+                    ..copy(puff_model.mesh, puff_model.material, place)
                 }
             })
             .collect();
@@ -464,17 +461,21 @@ impl View {
             let at = ((front + rear) / 2.0).as_vec3() + Vec3::Y * models::RAIL_TOP;
             Mat4::from_translation(at) * Mat4::from_mat3(Mat3::from_cols(x, z.cross(x), z))
         };
-        let plain = self.kit.plain;
-        let engine = vehicle(0.0, ENGINE_LENGTH);
-        shown.push(copy(self.kit.engine, plain, engine));
+        let mut show = |name: &str, place: Mat4| {
+            let model = self.kit.get(name);
+            shown.push(copy(model.mesh, model.material, place));
+        };
+        show(kit::ENGINE, vehicle(0.0, ENGINE_LENGTH - TENDER_LENGTH));
+        show(
+            kit::TENDER,
+            vehicle(ENGINE_LENGTH - TENDER_LENGTH, TENDER_LENGTH),
+        );
         for (index, wagon) in train.wagons.iter().enumerate() {
             let place = vehicle(ENGINE_LENGTH + WAGON_LENGTH * index as f64, WAGON_LENGTH);
-            let kind = Wagon::ALL.iter().position(|kind| kind == wagon);
-            let mesh = self.kit.wagons[kind.expect("every kind is listed")];
-            shown.push(copy(mesh, plain, place));
+            show(kit::wagon(*wagon), place);
             let load = train.loads[index].as_ref();
-            if let Some(mesh) = load.and_then(|load| self.kit.loads[load.cargo.index()]) {
-                shown.push(copy(mesh, plain, place));
+            if let Some(name) = load.and_then(|load| kit::load(load.cargo)) {
+                show(name, place);
             }
         }
     }
@@ -497,6 +498,23 @@ impl View {
             age: 0.0,
             size: if standing { 0.8 } else { 1.5 },
         });
+    }
+
+    /// Shows the bridges of a plan where they would stand.
+    pub fn plan(&mut self, world: &mut Drawn, survey: Option<&Survey>, land: &Terrain) {
+        let bridges = survey.into_iter().flat_map(|survey| {
+            survey
+                .bridges
+                .iter()
+                .flat_map(|bridge| bridges::parts(|along| survey.rails(along), bridge, land))
+        });
+        let wanted: Vec<Instance> = bridges
+            .map(|(name, place)| Instance {
+                shadow: ShadowCasting::NONE,
+                ..copy(self.kit.get(name).mesh, self.ghost, place)
+            })
+            .collect();
+        show(world, &mut self.ghosts, &wanted);
     }
 
     /// Shows exactly `marks` over the map.
@@ -545,8 +563,8 @@ fn lift(world: &mut Drawn, laid: Laid) {
         world.remove_instance(instance);
         world.remove_mesh(mesh);
     }
-    if let Some(platform) = laid.platform {
-        world.remove_instance(platform);
+    for part in laid.parts {
+        world.remove_instance(part);
     }
 }
 

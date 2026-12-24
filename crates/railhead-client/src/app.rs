@@ -226,6 +226,8 @@ impl App {
         }
         view.update(&mut gpu.world, sim, self.game.ahead(), passed as f32);
         view.mark(&mut gpu.world, &self.game.marks());
+        let land = &self.game.session.world.land;
+        view.plan(&mut gpu.world, self.game.planned(), land);
         let mut scene = view::scene(&self.game.camera, self.options.shadows());
         scene.time = clock as f32;
         if let Err(error) = gpu.render(&mut scene, &ui.items) {
