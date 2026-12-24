@@ -2,7 +2,8 @@
 //!
 //! Every node has one tangent. Track leaves it either forward along the tangent or backward, and
 //! a train passing the node goes from one side to the other, so a node with two tracks on a side
-//! is a junction. A segment is also the block that one train holds at a time.
+//! is a junction. A segment is held by one train at a time; signals join segments to blocks
+//! ([`crate::signal`]).
 
 use std::collections::BTreeMap;
 
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::bridge::Bridge;
 use crate::geometry::Path;
 use crate::hash::Hasher;
+use crate::signal::{Blocks, Signal};
 use crate::survey::{Money, Profile, Survey, rails};
 
 macro_rules! id {
@@ -32,7 +34,7 @@ const MAX_BRANCHES: usize = 2;
 /// How close the middles of two tracks may come.
 pub const CLEARANCE: f64 = 9.0;
 /// How far from a shared node two tracks may run closer than that.
-const FANNING: f64 = 135.0;
+pub(crate) const FANNING: f64 = 135.0;
 
 /// A segment travelled in one direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -67,9 +69,32 @@ pub struct Node {
     pub height: f64,
     pub direction: DVec2,
     pub branches: Vec<Branch>,
+    /// The signals here: for trains that go against its direction, and for those along it.
+    pub signals: [Option<Signal>; 2],
 }
 
 impl Node {
+    #[must_use]
+    pub fn has_signal(&self) -> bool {
+        self.signals.iter().any(Option::is_some)
+    }
+
+    /// Whether one track comes and one leaves: no end and no junction.
+    #[must_use]
+    pub fn is_plain(&self) -> bool {
+        matches!(&self.branches[..], [a, b] if a.ahead != b.ahead)
+    }
+
+    /// The direction out of it on one side.
+    #[must_use]
+    pub fn out(&self, ahead: bool) -> DVec2 {
+        if ahead {
+            self.direction
+        } else {
+            -self.direction
+        }
+    }
+
     #[must_use]
     pub fn has_room(&self, ahead: bool) -> bool {
         self.branches
@@ -93,6 +118,8 @@ pub struct Segment {
     pub holder: Option<TrainId>,
     /// The station whose platform it is.
     pub station: Option<StationId>,
+    /// The way trains run on it where it is one track of two: from its start to its end, or back.
+    pub running: Option<bool>,
 }
 
 impl Segment {
@@ -121,12 +148,27 @@ pub struct Spot {
     pub along: f64,
 }
 
+/// Where two tracks cross on the level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Diamond {
+    pub at: DVec2,
+    pub height: f64,
+    pub segments: [SegmentId; 2],
+    /// How far along each segment.
+    pub along: [f64; 2],
+}
+
 /// The whole railway.
 #[derive(Clone, Debug, Default)]
 pub struct Network {
     pub nodes: BTreeMap<NodeId, Node>,
     pub segments: BTreeMap<SegmentId, Segment>,
+    pub diamonds: Vec<Diamond>,
+    /// What the signals make of it, as of the last change.
+    pub blocks: Blocks,
     next: u32,
+    /// The number the last signal was given.
+    pub(crate) numbered: u32,
     /// Counts every change of the graph or of what is held, so a train that could not go on
     /// knows when to ask again.
     pub epoch: u64,
@@ -148,9 +190,16 @@ impl Network {
                 height,
                 direction,
                 branches: Vec::new(),
+                signals: [None; 2],
             },
         );
         id
+    }
+
+    /// Finds the blocks anew after track or signals have changed.
+    pub(crate) fn settle(&mut self) {
+        self.epoch += 1;
+        self.blocks = Blocks::derive(self);
     }
 
     /// Lays what was surveyed between two nodes.
@@ -200,6 +249,7 @@ impl Network {
                 price,
                 holder: None,
                 station: None,
+                running: None,
             },
         );
         id
@@ -209,12 +259,23 @@ impl Network {
         let segment = self.segments.remove(&id)?;
         self.epoch += 1;
         for node in segment.nodes {
+            if !self.nodes.contains_key(&node) {
+                continue;
+            }
             let branches = &mut self.nodes.get_mut(&node).expect("known node").branches;
             branches.retain(|branch| branch.leg.segment != id);
             if branches.is_empty() {
                 self.nodes.remove(&node);
+            } else {
+                // A signal does not outlive the plain track it stood at.
+                let node = self.nodes.get_mut(&node).expect("known node");
+                if !node.is_plain() {
+                    node.signals = [None; 2];
+                }
             }
         }
+        self.diamonds
+            .retain(|diamond| !diamond.segments.contains(&id));
         Some(segment)
     }
 
@@ -243,6 +304,7 @@ impl Network {
             price: after_price,
             holder: segment.holder,
             station: None,
+            running: segment.running,
         };
         segment.path = before;
         segment.profile = segment.profile.part(0.0, spot.along);
@@ -284,7 +346,34 @@ impl Network {
                 branch.leg.segment = rest;
             }
         }
+        for diamond in &mut self.diamonds {
+            for (id, along) in diamond.segments.iter_mut().zip(&mut diamond.along) {
+                if *id == spot.segment && *along > spot.along {
+                    (*id, *along) = (rest, *along - spot.along);
+                }
+            }
+        }
         (node, rest)
+    }
+
+    /// The tracks that cross `segment` on the level.
+    pub fn crossed(&self, segment: SegmentId) -> impl Iterator<Item = SegmentId> + '_ {
+        self.diamonds.iter().filter_map(move |diamond| {
+            let place = diamond.segments.iter().position(|id| *id == segment)?;
+            Some(diamond.segments[1 - place])
+        })
+    }
+
+    /// How near the closest level crossing is to a place along `segment`.
+    #[must_use]
+    pub fn to_diamond(&self, spot: Spot) -> f64 {
+        let here = self
+            .diamonds
+            .iter()
+            .flat_map(|diamond| diamond.segments.iter().zip(&diamond.along));
+        here.filter(|(id, _)| **id == spot.segment)
+            .map(|(_, along)| (along - spot.along).abs())
+            .fold(f64::INFINITY, f64::min)
     }
 
     /// The legs a train may take after `leg`.
@@ -302,16 +391,27 @@ impl Network {
     }
 
     /// The plain track through `segment`: the legs, in its direction, that follow each other with
-    /// no junction, end or station between them, for up to `reach` metres to either side.
+    /// no junction, signal, end or station between them, for up to `reach` metres to either side.
     #[must_use]
     pub fn run(&self, segment: SegmentId, reach: f64) -> Vec<Leg> {
+        self.plain_track(segment, reach, false)
+    }
+
+    /// As [`Network::run`], but on past signals if `past_signals`.
+    #[must_use]
+    pub fn plain_track(&self, segment: SegmentId, reach: f64, past_signals: bool) -> Vec<Leg> {
         let follow = |mut leg: Leg| {
             let mut legs: Vec<Leg> = Vec::new();
             let mut gone = 0.0;
             while gone < reach {
                 let end = self.segments[&leg.segment].nodes[usize::from(leg.forward)];
                 let mut onward = self.onward(leg);
-                let (Some(next), 2) = (onward.next(), self.nodes[&end].branches.len()) else {
+                let node = &self.nodes[&end];
+                let (Some(next), 2, false) = (
+                    onward.next(),
+                    node.branches.len(),
+                    node.has_signal() && !past_signals,
+                ) else {
                     break;
                 };
                 let track = &self.segments[&next.segment];
@@ -375,28 +475,9 @@ impl Network {
         unreachable!("a run has a leg")
     }
 
-    /// The height of the rails at the spot.
+    /// The bridges along `legs`.
     #[must_use]
-    pub fn height(&self, spot: Spot) -> f64 {
-        self.segments[&spot.segment].profile.height(spot.along)
-    }
-
-    /// Makes one segment of `legs`, which follow each other and are not held.
-    pub(crate) fn merge(&mut self, legs: &[Leg]) -> SegmentId {
-        if let [leg] = legs {
-            return leg.segment;
-        }
-        let path = self.path_of(legs);
-        let profile = Profile::sampled(path.length(), |along| {
-            self.height(self.spot_in(legs, along))
-        });
-        let price = legs
-            .iter()
-            .map(|leg| self.segments[&leg.segment].price)
-            .sum();
-        let end =
-            |leg: &Leg, last| self.segments[&leg.segment].nodes[usize::from(leg.forward == last)];
-        let nodes = [end(&legs[0], false), end(&legs[legs.len() - 1], true)];
+    pub fn bridges_in(&self, legs: &[Leg]) -> Vec<Bridge> {
         let mut bridges = Vec::new();
         let mut start = 0.0;
         for leg in legs {
@@ -419,7 +500,56 @@ impl Network {
             bridges.append(&mut here);
             start += length;
         }
+        bridges
+    }
+
+    /// The height of the rails at the spot.
+    #[must_use]
+    pub fn height(&self, spot: Spot) -> f64 {
+        self.segments[&spot.segment].profile.height(spot.along)
+    }
+
+    /// Makes one segment of `legs`, which follow each other and are not held.
+    pub(crate) fn merge(&mut self, legs: &[Leg]) -> SegmentId {
+        if let [leg] = legs {
+            return leg.segment;
+        }
+        let path = self.path_of(legs);
+        let profile = Profile::sampled(path.length(), |along| {
+            self.height(self.spot_in(legs, along))
+        });
+        let price = legs
+            .iter()
+            .map(|leg| self.segments[&leg.segment].price)
+            .sum();
+        let end =
+            |leg: &Leg, last| self.segments[&leg.segment].nodes[usize::from(leg.forward == last)];
+        let nodes = [end(&legs[0], false), end(&legs[legs.len() - 1], true)];
+        let bridges = self.bridges_in(legs);
+        let mut start = 0.0;
+        let mut crossed = Vec::new();
+        for leg in legs {
+            let length = self.segments[&leg.segment].length();
+            for (index, diamond) in self.diamonds.iter().enumerate() {
+                for (side, id) in diamond.segments.iter().enumerate() {
+                    if *id == leg.segment {
+                        let along = diamond.along[side];
+                        let along = if leg.forward { along } else { length - along };
+                        crossed.push((index, side, start + along));
+                    }
+                }
+            }
+            start += length;
+        }
+        let running = self.segments[&legs[0].segment]
+            .running
+            .map(|way| way == legs[0].forward);
         let merged = self.join(path, profile, bridges, nodes, price);
+        self.segments.get_mut(&merged).expect("just joined").running = running;
+        for (index, side, along) in crossed {
+            self.diamonds[index].segments[side] = merged;
+            self.diamonds[index].along[side] = along;
+        }
         for leg in legs {
             self.remove(leg.segment);
         }
@@ -451,43 +581,6 @@ impl Network {
             .map(|(id, _)| id)
     }
 
-    /// Whether `path` keeps clear of all other track, except where it leaves the places in
-    /// `shared`, which lie on both.
-    #[must_use]
-    pub fn is_clear(&self, path: &Path, shared: &[DVec2]) -> bool {
-        // Beside a shared place track may fan out, but not lie on top of other track.
-        let joined = |at: DVec2| shared.iter().any(|place| place.distance(at) < 1.0);
-        let apart = [0.0, 0.5, 1.0].into_iter().all(|share| {
-            let at = path.at(path.length() * share).0;
-            joined(at) || self.nearest(at, 0.5 * CLEARANCE).is_none()
-        });
-        if !apart {
-            return false;
-        }
-        let steps = (path.length() / 6.0).ceil() as usize;
-        let points: Vec<DVec2> = (0..=steps)
-            .map(|i| path.at(path.length() * i as f64 / steps as f64).0)
-            .collect();
-        self.segments.values().all(|segment| {
-            let count = (segment.length() / 6.0).ceil() as usize;
-            let mut spots = (0..=count).map(|i| {
-                segment
-                    .path
-                    .at(segment.length() * i as f64 / count as f64)
-                    .0
-            });
-            spots.all(|other| {
-                points.iter().all(|point| {
-                    point.distance_squared(other) >= CLEARANCE * CLEARANCE
-                        || shared.iter().any(|at| {
-                            at.distance_squared(other) < FANNING * FANNING
-                                && at.distance_squared(*point) < FANNING * FANNING
-                        })
-                })
-            })
-        })
-    }
-
     pub(crate) fn digest(&self, hasher: &mut Hasher) {
         hasher.word(u64::from(self.next));
         for (id, node) in &self.nodes {
@@ -514,6 +607,19 @@ impl Network {
             }
             hasher.word(segment.holder.map_or(0, |train| u64::from(train.0)));
             hasher.word(segment.station.map_or(0, |station| u64::from(station.0)));
+            hasher.word(segment.running.map_or(2, u64::from));
+        }
+        for (post, signal) in self.signals() {
+            hasher.word(u64::from(post.node.0) << 1 | u64::from(post.ahead));
+            hasher.word(u64::from(signal.number) << 8 | signal.kind as u64);
+        }
+        for diamond in &self.diamonds {
+            hasher.real(diamond.at.x);
+            hasher.real(diamond.at.y);
+            for (id, along) in diamond.segments.iter().zip(diamond.along) {
+                hasher.word(u64::from(id.0));
+                hasher.real(along);
+            }
         }
     }
 }

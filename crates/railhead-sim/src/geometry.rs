@@ -80,6 +80,16 @@ impl Piece {
     }
 }
 
+/// Where two paths cross.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Meeting {
+    pub at: DVec2,
+    /// How far along the one path and the other.
+    pub along: [f64; 2],
+    /// The sharper angle between them, in radians.
+    pub angle: f64,
+}
+
 /// Pieces laid end to end, each leaving in the direction the one before arrived in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Path {
@@ -260,26 +270,121 @@ impl Path {
         let (out, out_direction) = shifted(throw);
         let (back, back_direction) = shifted(stretch.length - throw);
         let mut pieces = Self::biarc(start, leave, out, out_direction)?.pieces;
-        for piece in stretch
-            .split(stretch.length - throw)
-            .0
-            .split(throw)
-            .1
-            .pieces
-        {
+        let middle = stretch.split(stretch.length - throw).0.split(throw).1;
+        pieces.extend(middle.offset(aside)?.pieces);
+        pieces.extend(Self::biarc(back, back_direction, end, arrive)?.pieces);
+        Some(Self::new(pieces))
+    }
+
+    /// The path that runs `aside` metres towards [`perp`] of this one all the way, piece by piece.
+    #[must_use]
+    pub fn offset(&self, aside: f64) -> Option<Self> {
+        let pieces = self.pieces.iter().map(|piece| {
             let scale = 1.0 - piece.curvature * aside;
-            if scale <= 0.1 {
-                return None;
-            }
-            pieces.push(Piece {
+            (scale > 0.1).then(|| Piece {
                 start: piece.start + perp(piece.direction) * aside,
                 direction: piece.direction,
                 curvature: piece.curvature / scale,
                 length: piece.length * scale,
-            });
+            })
+        });
+        Some(Self::new(pieces.collect::<Option<Vec<_>>>()?))
+    }
+
+    /// The corners of a box that holds the path.
+    #[must_use]
+    pub fn bounds(&self) -> (DVec2, DVec2) {
+        let mut low = DVec2::INFINITY;
+        let mut high = DVec2::NEG_INFINITY;
+        for piece in &self.pieces {
+            // An arc bows out of its chord by less than half its length.
+            let ends = [piece.start, piece.at(piece.length).0];
+            let bow = if piece.curvature.abs() < STRAIGHT {
+                0.0
+            } else {
+                piece.length * piece.length * piece.curvature.abs() / 8.0
+            };
+            for end in ends {
+                low = low.min(end - bow);
+                high = high.max(end + bow);
+            }
         }
-        pieces.extend(Self::biarc(back, back_direction, end, arrive)?.pieces);
-        Some(Self::new(pieces))
+        (low, high)
+    }
+
+    /// Places every `spacing` metres or closer, both ends included, and how far along each is.
+    fn sampled(&self, spacing: f64) -> Vec<(f64, DVec2)> {
+        let count = (self.length / spacing).ceil().max(1.0) as usize;
+        (0..=count)
+            .map(|index| {
+                let along = self.length * index as f64 / count as f64;
+                (along, self.at(along).0)
+            })
+            .collect()
+    }
+
+    /// Where this path and `other` cross, in the order they come along this one.
+    #[must_use]
+    pub fn meets(&self, other: &Self) -> Vec<Meeting> {
+        const STEP: f64 = 8.0;
+        let (mine, theirs) = (self.sampled(STEP), other.sampled(STEP));
+        let mut meetings: Vec<Meeting> = Vec::new();
+        for a in mine.windows(2) {
+            let way = a[1].1 - a[0].1;
+            for b in theirs.windows(2) {
+                // An arc bows out of its chord by less than a metre.
+                if a[0].1.distance_squared(b[0].1) > 9.0 * STEP * STEP {
+                    continue;
+                }
+                let across = b[1].1 - b[0].1;
+                let turn = way.perp_dot(across);
+                if turn.abs() < 1e-9 {
+                    continue;
+                }
+                let gap = b[0].1 - a[0].1;
+                let shares = [gap.perp_dot(across) / turn, gap.perp_dot(way) / turn];
+                if shares.iter().any(|share| !(-0.2..=1.2).contains(share)) {
+                    continue;
+                }
+                let near =
+                    |pair: &[(f64, DVec2)], share: f64| pair[0].0 + (pair[1].0 - pair[0].0) * share;
+                let first = [near(a, shares[0]), near(b, shares[1])];
+                if let Some(meeting) = self.refine(other, first)
+                    && meetings
+                        .iter()
+                        .all(|known| (known.along[0] - meeting.along[0]).abs() > 1.0)
+                {
+                    meetings.push(meeting);
+                }
+            }
+        }
+        meetings.sort_by(|a, b| a.along[0].total_cmp(&b.along[0]));
+        meetings
+    }
+
+    /// The crossing near `along` this path and `other`, found by following their tangents.
+    fn refine(&self, other: &Self, mut along: [f64; 2]) -> Option<Meeting> {
+        for _ in 0..12 {
+            let ((a, way), (b, across)) = (self.at(along[0]), other.at(along[1]));
+            let turn = way.perp_dot(across);
+            if turn.abs() < 1e-3 {
+                return None;
+            }
+            let gap = b - a;
+            along[0] += gap.perp_dot(across) / turn;
+            along[1] += gap.perp_dot(way) / turn;
+        }
+        let inside = |along: f64, path: &Self| (-1e-6..=path.length + 1e-6).contains(&along);
+        if !inside(along[0], self) || !inside(along[1], other) {
+            return None;
+        }
+        let ((at, way), (there, across)) = (self.at(along[0]), other.at(along[1]));
+        let turn = way.perp_dot(across).abs();
+        (at.distance(there) < 1e-3).then(|| Meeting {
+            at,
+            along,
+            angle: libm::atan2(turn, way.dot(across).abs()),
+        })
     }
 
     /// The place on the path nearest to `point`: how far along, and how far off.
@@ -379,5 +484,26 @@ mod tests {
                 loop_.tightest_radius()
             );
         }
+    }
+
+    #[test]
+    fn crossings_are_found_where_the_lines_meet() {
+        let line = Path::straight(DVec2::new(-200.0, 3.0), DVec2::new(200.0, 3.0)).unwrap();
+        let bow = Path::between(
+            DVec2::new(-120.0, -60.0),
+            Some(DVec2::new(0.6, 0.8)),
+            DVec2::new(150.0, -40.0),
+            None,
+        )
+        .unwrap();
+        let meetings = line.meets(&bow);
+        assert_eq!(meetings.len(), 2, "{meetings:?}");
+        for meeting in &meetings {
+            assert!(line.at(meeting.along[0]).0.distance(meeting.at) < 1e-6);
+            assert!(bow.at(meeting.along[1]).0.distance(meeting.at) < 1e-3);
+            assert!((0.1..1.6).contains(&meeting.angle));
+        }
+        assert_eq!(bow.meets(&line).len(), 2);
+        assert!(line.meets(&line.offset(10.0).unwrap()).is_empty());
     }
 }

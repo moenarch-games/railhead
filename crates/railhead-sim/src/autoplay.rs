@@ -8,13 +8,16 @@ use glam::DVec2;
 
 use crate::cargo::{Cargo, Wagon};
 use crate::command::{Anchor, Command, StationSite};
+use crate::crossing::Crossing;
+use crate::double::SPACING;
 use crate::geometry::{Path, perp, turned};
 use crate::places::SiteKind;
 use crate::replay::Session;
+use crate::signal::SignalKind;
 use crate::survey::{Ends, MAX_GRADIENT, MIN_RADIUS, Money, POUND, Refusal, survey};
 use crate::track::{NodeId, SegmentId, Spot, StationId, TrainId};
-use crate::train::{Stop, price_of};
-use crate::world::{ROOM, World};
+use crate::train::{Stop, Train, price_of};
+use crate::world::{MONTH, ROOM, World};
 
 /// How far one leg of a line goes, in metres, and how far it may turn, in radians.
 const STRIDE: f64 = 200.0;
@@ -22,6 +25,11 @@ const TURNS: [f64; 7] = [0.0, 0.2, -0.2, 0.55, -0.55, 1.0, -1.0];
 /// How far it goes at once where a bridge may be needed, and how far it then may turn.
 const LEAPS: [f64; 3] = [320.0, 450.0, 620.0];
 const LEAP_TURN: f64 = 0.2;
+/// How far apart the scripted player puts signals.
+const SIGHT: f64 = 300.0;
+/// How full the station must be before a line is doubled, and how many more trains it then gets.
+const PILED: f64 = 0.9;
+const MORE: usize = 3;
 /// How many places the search for a line looks at before it gives up.
 const PATIENCE: usize = 2_500;
 
@@ -172,7 +180,7 @@ pub fn build_station(
 
 /// The free ends of a station's track, the one nearest to `towards` first.
 fn ways_out(world: &World, station: StationId, towards: DVec2) -> Vec<NodeId> {
-    let segment = &world.network.segments[&world.stations[&station].segment];
+    let segment = &world.network.segments[&world.stations[&station].platforms[0].segment];
     let mut ends = segment.nodes.to_vec();
     ends.retain(|id| world.network.nodes[id].branches.len() == 1);
     let off = |id: &NodeId| world.network.nodes[id].at.distance(towards);
@@ -209,6 +217,8 @@ pub fn connect(
                 from: at,
                 to: next,
                 gradient,
+                crossing: Crossing::Level,
+                double: false,
             })
             .ok()?;
         let (id, segment) = session.world.network.segments.last_key_value()?;
@@ -244,6 +254,72 @@ pub fn build_loop(session: &mut Session, line: &[SegmentId]) -> bool {
     false
 }
 
+/// Lays a second track beside the whole line, on the side where there is room, and signals for the
+/// way trains run on each. `line` are places on the line.
+///
+/// # Errors
+///
+/// The last refusal, where nothing works.
+pub fn double_line(session: &mut Session, line: &[DVec2]) -> Result<(), Refusal> {
+    let mut refusal = Refusal::NoTrackHere;
+    for place in line {
+        let Some(at) = session.world.network.nearest(*place, 1.0) else {
+            continue;
+        };
+        for left in [true, false] {
+            let second = Command::LaySecond {
+                at,
+                left,
+                reach: None,
+            };
+            match session.world.plan(&second) {
+                Ok(_) => {
+                    let mut trial = session.clone();
+                    if trial.apply(second).is_ok() && signal_both(&mut trial, *place) {
+                        *session = trial;
+                        return Ok(());
+                    }
+                }
+                // A train will leave, and money will come.
+                Err(reason @ (Refusal::TrainInTheWay | Refusal::TooExpensive { .. })) => {
+                    return Err(reason);
+                }
+                Err(reason) => refusal = reason,
+            }
+        }
+    }
+    Err(refusal)
+}
+
+/// Places signals along both of two tracks, each for the way trains run there.
+fn signal_both(session: &mut Session, place: DVec2) -> bool {
+    let network = &session.world.network;
+    let Some(first) = network.nearest(place, 1.0) else {
+        return false;
+    };
+    let aside = perp(network.segments[&first.segment].path.at(first.along).1) * SPACING;
+    let mut places = vec![place];
+    places.extend([place + aside, place - aside]);
+    let mut signalled = 0;
+    for place in places {
+        let network = &session.world.network;
+        let Some(at) = network.nearest(place, 1.5) else {
+            continue;
+        };
+        let Some(forward) = network.segments[&at.segment].running else {
+            continue;
+        };
+        let signals = Command::PlaceSignal {
+            at,
+            forward,
+            kind: SignalKind::Block,
+            every: Some(SIGHT),
+        };
+        signalled += u32::from(session.apply(signals).is_ok());
+    }
+    signalled == 2
+}
+
 /// Buys a train at the first stop and sends it round the route.
 ///
 /// # Errors
@@ -274,12 +350,15 @@ pub fn add_train(
 
 /// What a competent player does: surveys what could be connected, builds the line that pays back
 /// soonest with a passing loop and two trains, adds a third when goods pile up, and puts the
-/// profits into the next line: what an industry makes of deliveries once it has them, too.
+/// profits into the next line: what an industry makes of deliveries once it has them, too. Where
+/// goods still pile up it doubles the line and signals it for more trains, if that pays in time.
 #[derive(Default)]
 pub struct Manager {
     lines: Vec<Line>,
     /// The lines that could be built, the soonest paid back first, once surveyed.
     offers: Option<Vec<Offer>>,
+    /// Leaves every line single, to compare.
+    pub single: bool,
 }
 
 struct Offer {
@@ -295,30 +374,52 @@ struct Line {
     cargo: Cargo,
     stops: [Stop; 2],
     wagons: Vec<Wagon>,
-    trains: usize,
+    trains: Vec<TrainId>,
     /// How many can run without locking the line: one where there was no room for a loop.
     most: usize,
+    /// Places along it.
+    places: Vec<DVec2>,
+    /// Whether it is double, or cannot be.
+    doubled: bool,
 }
 
 impl Manager {
     /// Looks after the railway. Called every few seconds of the session.
     pub fn manage(&mut self, session: &mut Session) {
+        let locked = |(id, train): (&TrainId, &Train)| train.locked.then_some(*id);
+        for id in session
+            .world
+            .trains
+            .iter()
+            .filter_map(locked)
+            .collect::<Vec<_>>()
+        {
+            // One that goes back lets the others by.
+            if session.apply(Command::TurnBack(id)).is_ok() {
+                break;
+            }
+        }
         let cash = session.world.cash;
         for line in &mut self.lines {
             let price = price_of(&line.wagons);
             let from = &session.world.stations[&line.stops[0].station];
             let piling = from.waiting.iter().any(|amount| *amount > 0.6 * ROOM);
-            let wanted = line.trains < 2.min(line.most) || (line.trains < line.most && piling);
+            let wanted =
+                line.trains.len() < 2.min(line.most) || (line.trains.len() < line.most && piling);
             if wanted && cash > price + 4_000 * POUND {
                 let mut stops = line.stops;
-                stops.rotate_left(line.trains % 2);
-                if add_train(session, &line.wagons, &stops).is_ok() {
-                    line.trains += 1;
+                stops.rotate_left(line.trains.len() % 2);
+                if let Ok(train) = add_train(session, &line.wagons, &stops) {
+                    line.trains.push(train);
                     return;
                 }
             }
         }
-        if self.lines.iter().any(|line| line.trains < 2.min(line.most)) {
+        if self
+            .lines
+            .iter()
+            .any(|line| line.trains.len() < 2.min(line.most))
+        {
             return;
         }
         let mut offers = self.offers.take().unwrap_or_else(|| survey_lines(session));
@@ -326,18 +427,61 @@ impl Manager {
             // A line that earns now is worth more than a better one to save up for.
             cash >= offer.price + RESERVE && self.is_open(&session.world, offer)
         });
+        if next.is_none() && !self.single {
+            self.double(session);
+        }
         if let Some(index) = next {
             let offer = offers.remove(index);
             // Track laid since may be in the way: a trial shows whether the line still fits.
             let mut trial = session.clone();
-            if let Some((stations, passing)) = open_line(&mut trial, offer.from, offer.to)
+            if let Some(opened) = open_line(&mut trial, offer.from, offer.to)
                 && trial.world.cash >= RESERVE - 4_000 * POUND
             {
                 *session = trial;
-                self.lines.push(line(&offer, stations, passing));
+                self.lines.push(line(&offer, opened));
             }
         }
         self.offers = Some(offers);
+    }
+
+    /// Doubles a line that has more to carry than its trains can, if that pays in the time left.
+    fn double(&mut self, session: &mut Session) -> bool {
+        let world = &session.world;
+        let months = u64::from(world.scenario.years) * 12;
+        let left = months.saturating_sub(world.tick / MONTH) as f64;
+        for line in &mut self.lines {
+            let from = &world.stations[&line.stops[0].station];
+            let piling = from.waiting.iter().any(|amount| *amount > PILED * ROOM);
+            // It takes a year to see what a line is good for.
+            let known = |id: &TrainId| world.trains.get(id).filter(|t| t.months.len() >= 12);
+            let trains: Vec<_> = line.trains.iter().filter_map(known).collect();
+            if line.doubled || line.most < 3 || trains.len() < 3 || !piling {
+                continue;
+            }
+            let monthly: f64 = trains
+                .iter()
+                .map(|train| train.total.profit() as f64 / train.months.len() as f64)
+                .sum::<f64>()
+                / trains.len() as f64;
+            let mut trial = session.clone();
+            match double_line(&mut trial, &line.places) {
+                Ok(()) => {}
+                Err(Refusal::TrainInTheWay | Refusal::TooExpensive { .. }) => continue,
+                Err(_) => {
+                    line.doubled = true;
+                    continue;
+                }
+            }
+            let price = world.cash - trial.world.cash + MORE as Money * price_of(&line.wagons);
+            let gain = monthly * MORE as f64 * left;
+            if gain > price as f64 && world.cash > price + 4_000 * POUND {
+                line.doubled = true;
+                line.most += MORE;
+                *session = trial;
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether there is something to carry on an offered line: an industry has one line for each
@@ -359,7 +503,8 @@ impl Manager {
 /// What is kept for the trains and the first months of a line.
 const RESERVE: Money = 34_000 * POUND;
 
-fn line(offer: &Offer, stations: (StationId, StationId), passing: bool) -> Line {
+fn line(offer: &Offer, opened: Opened) -> Line {
+    let stations = opened.stations;
     Line {
         from: offer.from,
         to: offer.to,
@@ -375,8 +520,10 @@ fn line(offer: &Offer, stations: (StationId, StationId), passing: bool) -> Line 
             },
         ],
         wagons: vec![offer.cargo.wagon(); 6],
-        trains: 0,
-        most: if passing { 3 } else { 1 },
+        trains: Vec::new(),
+        most: if opened.passing { 3 } else { 1 },
+        places: opened.places,
+        doubled: false,
     }
 }
 
@@ -398,7 +545,7 @@ fn survey_lines(session: &Session) -> Vec<Offer> {
                 let mut trial = session.clone();
                 trial.world.cash = 1_000_000 * POUND;
                 let before = trial.world.cash;
-                let Some((stations, _)) = open_line(&mut trial, from, to) else {
+                let Some(Opened { stations, .. }) = open_line(&mut trial, from, to) else {
                     continue;
                 };
                 let price = before - trial.world.cash;
@@ -431,12 +578,17 @@ fn monthly(world: &World, stations: (StationId, StationId), cargo: Cargo, kind: 
         .sum()
 }
 
-/// Two stations and a line between two sites, and whether there was room for a passing loop.
-pub fn open_line(
-    session: &mut Session,
-    from: usize,
-    to: usize,
-) -> Option<((StationId, StationId), bool)> {
+/// A line that was built.
+pub struct Opened {
+    pub stations: (StationId, StationId),
+    /// Whether there was room for a passing loop.
+    pub passing: bool,
+    /// Places along it.
+    pub places: Vec<DVec2>,
+}
+
+/// Builds two stations and a line between two sites, with a passing loop where there is room.
+pub fn open_line(session: &mut Session, from: usize, to: usize) -> Option<Opened> {
     let [a, b] = [from, to].map(|index| session.world.sites[index].at);
     // A little aside, so that the line need not start by going round the site.
     let aside = perp((b - a).normalize_or(DVec2::X)) * 0.1 * a.distance(b);
@@ -445,6 +597,15 @@ pub fn open_line(
     let line = [0.03, MAX_GRADIENT]
         .into_iter()
         .find_map(|gradient| connect(session, first, second, gradient))?;
+    let middle = |id| {
+        let track = &session.world.network.segments[id];
+        track.path.at(track.length() / 2.0).0
+    };
+    let places = line.iter().map(middle).collect();
     let passing = build_loop(session, &line);
-    Some(((first, second), passing))
+    Some(Opened {
+        stations: (first, second),
+        passing,
+        places,
+    })
 }

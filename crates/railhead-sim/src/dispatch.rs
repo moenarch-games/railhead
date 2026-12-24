@@ -1,31 +1,46 @@
 //! Who may go where: finding a way over the graph and holding the track ahead.
 //!
 //! A segment is held by one train at a time, which is why two trains never meet on one. A train
-//! asks for all the track up to the next place where it can stand without closing the line: its
-//! station, or a passing place. It gets all of it or none, and before it gets it, the dispatcher
-//! looks whether the trains could still all move on from there, so it does not fill the last free
-//! place of a passing loop with a train that the oncoming ones are waiting for.
+//! asks for all the track up to the next place where it can stand: the station it goes to, a
+//! signal, or on track without signals a passing place. It gets all of it or none.
+//!
+//! Two rules decide. Where signals stand, they do: a block is entered only while no other train is
+//! in it, a junction signal also asks for the way out of the block behind it, and nobody is sent
+//! against an oncoming train on a single line. Where none stands, only the track itself has to be
+//! free, and the dispatcher looks whether the trains could still all move on afterwards, so it
+//! does not fill the last free place of a passing loop with a train that the oncoming ones are
+//! waiting for. A platform belongs to neither: that is where the two rules meet.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
-use crate::track::{Leg, Network, SegmentId, TrainId};
+use crate::signal::SignalKind;
+use crate::track::{Leg, Network, SegmentId, StationId, TrainId};
+use crate::train::{Hold, Why};
 
 /// How far before a junction a train in a passing place stands, so that it does not foul the
 /// other track.
 pub const FOULING: f64 = 48.0;
 /// What passing a segment held by another train is worth in detours, in metres.
 const HELD: u64 = 2_500;
+/// How far before a signal a train stands.
+pub const SIGNAL_STOP: f64 = 8.0;
+/// What running against the way of one of two tracks is worth: so many metres, and its length so
+/// many times.
+const WRONG_WAY: u64 = 200;
+const WRONG_LENGTH: f64 = 8.0;
 /// How many moves the dispatcher thinks ahead at most.
 const FORESIGHT: usize = 300;
 
-/// The cheapest way from one of `starts` to `target`, the start included. Track that `held` names
-/// is avoided where a detour is not much longer; climbs count as longer.
+/// The cheapest way from one of `starts` to a segment that is the `target`, the start included.
+/// Track that `held` names is avoided where a detour is not much longer, and so is the wrong track
+/// of two; climbs count as longer. Signals for the other way close track, if `signals`.
 fn way(
     network: &Network,
     starts: &[Leg],
-    target: SegmentId,
+    target: impl Fn(SegmentId) -> bool,
     held: impl Fn(SegmentId) -> bool,
+    signals: bool,
 ) -> Option<Vec<Leg>> {
     let mut best: BTreeMap<Leg, (u64, Option<Leg>)> = BTreeMap::new();
     let mut queue = BinaryHeap::new();
@@ -38,7 +53,7 @@ fn way(
             continue;
         }
         let (_, before) = best[&leg];
-        if leg.segment == target && before.is_some() {
+        if target(leg.segment) && before.is_some() {
             let mut legs = vec![leg];
             let mut at = before;
             while let Some(leg) = at {
@@ -48,6 +63,9 @@ fn way(
             legs.reverse();
             return Some(legs);
         }
+        if signals && network.is_barred(leg) {
+            continue;
+        }
         for next in network.onward(leg) {
             let segment = &network.segments[&next.segment];
             let rise = segment.profile.height(segment.length()) - segment.profile.height(0.0);
@@ -55,6 +73,9 @@ fn way(
             let mut total = cost + (segment.length() + 20.0 * climb) as u64 + 1;
             if held(next.segment) {
                 total += HELD;
+            }
+            if segment.running.is_some_and(|way| way != next.forward) {
+                total += WRONG_WAY + (segment.length() * WRONG_LENGTH) as u64;
             }
             if best.get(&next).is_none_or(|(known, _)| total < *known) {
                 best.insert(next, (total, Some(leg)));
@@ -65,10 +86,23 @@ fn way(
     None
 }
 
-/// Whether some way leads from one of `starts` to `target`.
+/// Whether some way leads from one of `starts` to the station.
 #[must_use]
-pub fn is_reachable(network: &Network, starts: &[Leg], target: SegmentId) -> bool {
-    way(network, starts, target, |_| false).is_some()
+pub fn is_reachable(network: &Network, starts: &[Leg], station: StationId) -> bool {
+    let target = |id| is_platform_of(network, id, station);
+    way(network, starts, target, |_| false, true).is_some()
+}
+
+/// The station a train that goes on along `leg` comes to first.
+#[must_use]
+pub fn next_station(network: &Network, leg: Leg) -> Option<StationId> {
+    let target = |id: SegmentId| network.segments[&id].station.is_some();
+    let legs = way(network, &[leg], target, |_| false, true)?;
+    network.segments[&legs.last()?.segment].station
+}
+
+fn is_platform_of(network: &Network, segment: SegmentId, station: StationId) -> bool {
+    network.segments[&segment].station == Some(station)
 }
 
 /// Whether a train of `length` can stand on `leg` and others can still get past it.
@@ -118,10 +152,11 @@ pub struct Seat {
     pub train: TrainId,
     pub at: Leg,
     pub length: f64,
-    /// The platforms of its stops, in order.
-    pub stops: Vec<SegmentId>,
+    pub stops: Vec<StationId>,
     /// The stop it goes to next.
     pub next: usize,
+    /// The station it was sent back to, before it goes on with its route.
+    pub refuge: Option<StationId>,
     /// Whether it is under way at all; one that is not only stands in the way.
     pub running: bool,
     /// Whether it stands whole on one segment, so that its engine can run round at a platform.
@@ -129,31 +164,41 @@ pub struct Seat {
 }
 
 impl Seat {
+    fn here(&self, network: &Network) -> Option<StationId> {
+        network.segments[&self.at.segment].station
+    }
+
     /// The index of the stop it goes to, past the one the train stands at.
-    fn heading_for(&self) -> usize {
+    fn heading_for(&self, network: &Network) -> usize {
         let next = self.next % self.stops.len().max(1);
-        if self.stops.get(next) == Some(&self.at.segment) {
+        if self.stops.len() > 1 && self.stops.get(next).copied() == self.here(network) {
             (next + 1) % self.stops.len()
         } else {
             next
         }
     }
 
-    fn target(&self) -> Option<SegmentId> {
-        self.stops.get(self.heading_for()).copied()
+    fn target(&self, network: &Network) -> Option<StationId> {
+        let next = || self.stops.get(self.heading_for(network)).copied();
+        self.refuge.or_else(next)
     }
 
     /// The train has come to stand at `leg`.
-    fn arrive(&mut self, leg: Leg) {
-        self.next = self.heading_for();
+    fn arrive(&mut self, network: &Network, leg: Leg) {
+        if self.refuge.is_none() {
+            self.next = self.heading_for(network);
+        }
         self.at = leg;
         self.settled = true;
-        self.next = self.heading_for();
+        if self.refuge == self.here(network) {
+            self.refuge = None;
+        }
+        self.next = self.heading_for(network);
     }
 
     /// The ways out: a train standing at a platform may leave it at either end.
     fn starts(&self, network: &Network) -> Vec<Leg> {
-        if self.settled && network.segments[&self.at.segment].station.is_some() {
+        if self.settled && self.here(network).is_some() {
             vec![self.at, self.at.reversed()]
         } else {
             vec![self.at]
@@ -161,49 +206,139 @@ impl Seat {
     }
 }
 
+/// Which train is on a segment, and which way it runs there.
+pub type Holders = BTreeMap<SegmentId, (TrainId, Leg)>;
+
 /// What the dispatcher says to a train that wants to go on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     /// The legs it now may take. The first is where it stands, turned the way it leaves.
     Go(Vec<Leg>),
-    /// Track ahead is held, or going would close the line.
-    Wait,
-    /// No track leads there.
-    NoWay,
+    /// Track ahead is held, or going would close the line, or no way leads there.
+    Wait(Hold),
+}
+
+impl Answer {
+    fn is_no_way(&self) -> bool {
+        matches!(self, Self::Wait(hold) if matches!(hold.why, Why::NoWay | Why::Barred))
+    }
 }
 
 /// The legs to the next place the train can stand.
-fn move_of(network: &Network, seat: &Seat, held: impl Fn(SegmentId) -> bool) -> Answer {
-    let Some(target) = seat.target().filter(|target| *target != seat.at.segment) else {
-        return Answer::NoWay;
+fn move_of(network: &Network, seat: &Seat, holders: &Holders) -> Answer {
+    let wait = |why, by, post| Answer::Wait(Hold { why, by, post });
+    let Some(station) = seat
+        .target(network)
+        .filter(|station| seat.here(network) != Some(*station))
+    else {
+        return wait(Why::NoWay, None, None);
     };
-    let Some(mut legs) = way(network, &seat.starts(network), target, &held) else {
-        return Answer::NoWay;
+    let target = |id| is_platform_of(network, id, station);
+    let held = |id: SegmentId| holders.contains_key(&id);
+    let starts = seat.starts(network);
+    let Some(mut legs) = way(network, &starts, target, held, true) else {
+        let open = way(network, &starts, target, held, false).is_some();
+        return wait(if open { Why::Barred } else { Why::NoWay }, None, None);
     };
-    let stop = legs
-        .iter()
-        .skip(1)
-        .position(|leg| leg.segment == target || is_passing_place(network, *leg, seat.length))
-        .expect("the way ends at the target");
-    legs.truncate(stop + 2);
-    if legs[1..].iter().any(|leg| held(leg.segment)) {
-        return Answer::Wait;
+    let blocks = &network.blocks;
+    let post = network.signal_after(legs[0]).map(|(post, _)| post);
+    // The last leg in the junction the train must be able to leave, once it has entered one.
+    let mut junction: Option<(usize, usize)> = None;
+    let mut stop = legs.len() - 1;
+    for index in 1..legs.len() {
+        let leg = legs[index];
+        let block = blocks.of(leg.segment);
+        let is_platform = network.segments[&leg.segment].station.is_some();
+        if block != blocks.of(legs[index - 1].segment) && !is_platform {
+            // Out of a station and off track without signals a train goes as if by a junction
+            // signal: it does not come to stand across what others need.
+            let signal = network.signal_after(legs[index - 1]);
+            let kind = signal.map_or(SignalKind::Junction, |(_, signal)| signal.kind);
+            if blocks.list[block].signalled && kind == SignalKind::Junction {
+                junction = Some((block, index));
+            }
+        }
+        if let Some((entered, last)) = &mut junction
+            && *entered == block
+        {
+            *last = index;
+        }
+        let clear = junction.is_none_or(|(_, last)| {
+            let beyond = legs[last + 1..=index].iter();
+            let room: f64 = beyond
+                .map(|leg| network.segments[&leg.segment].length())
+                .sum();
+            room >= seat.length + SIGNAL_STOP
+        });
+        let stands = network.signal_after(leg).is_some()
+            || (!is_platform
+                && !blocks.list[block].signalled
+                && is_passing_place(network, leg, seat.length));
+        if target(leg.segment) || (clear && stands) {
+            stop = index;
+            break;
+        }
     }
+    let other = |id: SegmentId| {
+        let holder = holders.get(&id).map(|(train, _)| *train);
+        holder.filter(|train| *train != seat.train)
+    };
+    let home = blocks.of(seat.at.segment);
+    for leg in &legs[1..=stop] {
+        if let Some((train, _)) = holders.get(&leg.segment) {
+            return wait(Why::Held, Some(*train), post);
+        }
+        if let Some(train) = network.crossed(leg.segment).find_map(other) {
+            return wait(Why::Held, Some(train), post);
+        }
+        let block = blocks.of(leg.segment);
+        let list = &blocks.list[block];
+        // A train that is in the block already, for a signal was placed around it, goes on.
+        if list.signalled
+            && block != home
+            && let Some(train) = list.segments.iter().copied().find_map(other)
+        {
+            return wait(Why::Held, Some(train), post);
+        }
+    }
+    // On a single line nobody comes to stand where an oncoming train has to pass.
+    for index in stop + 1..legs.len() {
+        let (before, leg) = (legs[index - 1], legs[index]);
+        let one_way = network.is_barred(leg.reversed());
+        let choice = network.onward(before).count() > 1;
+        let is_platform = |leg: Leg| network.segments[&leg.segment].station.is_some();
+        if is_platform(before) || is_platform(leg) || one_way || choice {
+            break;
+        }
+        if let Some((train, way)) = holders.get(&leg.segment)
+            && *way == leg.reversed()
+            && *train != seat.train
+        {
+            return wait(Why::Oncoming, Some(*train), post);
+        }
+    }
+    legs.truncate(stop + 1);
     Answer::Go(legs)
 }
 
-/// Whether the train at `index` of `seats` may go on, and how far.
+/// Whether the train at `index` of `seats` may go on, and how far; `holders` tells what every
+/// train holds.
 #[must_use]
-pub fn ask(network: &Network, seats: &[Seat], index: usize) -> Answer {
+pub fn ask(network: &Network, seats: &[Seat], index: usize, holders: &Holders) -> Answer {
     // Its own track counts too: a train must not run into its own tail on a loop.
-    let answer = move_of(network, &seats[index], |segment| {
-        network.segments[&segment].holder.is_some()
-    });
+    let answer = move_of(network, &seats[index], holders);
     let Answer::Go(legs) = &answer else {
         return answer;
     };
+    let by_rule = |leg: &Leg| {
+        let segment = &network.segments[&leg.segment];
+        segment.station.is_none() && !network.blocks.around(leg.segment).signalled
+    };
+    if !legs[1..].iter().any(by_rule) {
+        return answer;
+    }
     let mut after = seats.to_vec();
-    after[index].arrive(*legs.last().expect("a way has legs"));
+    after[index].arrive(network, *legs.last().expect("a way has legs"));
     let all = |seats: &[Seat]| movers(network, seats, 0);
     let (wanted, could) = all(&after);
     if could == wanted {
@@ -211,11 +346,26 @@ pub fn ask(network: &Network, seats: &[Seat], index: usize) -> Answer {
     }
     // Trains that are stuck already, perhaps on a line of their own, hold nobody else back.
     let (_, before) = all(seats);
-    if could & before == before || movers(network, &after, before).1 & before == before {
-        answer
+    let could = if could & before == before {
+        return answer;
     } else {
-        Answer::Wait
+        movers(network, &after, before).1
+    };
+    let lost = before & !could;
+    if lost == 0 {
+        return answer;
     }
+    let by = seats
+        .iter()
+        .enumerate()
+        .find(|(place, _)| *place != index && lost >> (place % 64) & 1 == 1)
+        .map(|(_, seat)| seat.train);
+    let post = network.signal_after(legs[0]).map(|(post, _)| post);
+    Answer::Wait(Hold {
+        why: Why::Closing,
+        by,
+        post,
+    })
 }
 
 /// Which running trains have a way at all, and the most of them that some order of moves lets go
@@ -233,7 +383,7 @@ fn movers(network: &Network, seats: &[Seat], enough: u64) -> (u64, u64) {
     let wanted = seats
         .iter()
         .enumerate()
-        .filter(|(_, seat)| seat.running && move_of(network, seat, |_| false) != Answer::NoWay)
+        .filter(|(_, seat)| seat.running && !move_of(network, seat, &Holders::new()).is_no_way())
         .fold(0u64, |all, (i, _)| all | 1 << (i % 64));
     let mut seen = BTreeSet::from([key(seats, 0)]);
     let mut open = vec![(seats.to_vec(), 0u64)];
@@ -254,15 +404,13 @@ fn movers(network: &Network, seats: &[Seat], enough: u64) -> (u64, u64) {
             .collect();
         order.sort_by_key(|i| (moved >> (i % 64) & 1 == 0, Reverse(*i)));
         for index in order {
-            let me = seats[index].train;
-            let taken = |segment| {
-                seats
-                    .iter()
-                    .any(|seat| seat.train != me && seat.at.segment == segment)
-            };
-            if let Answer::Go(legs) = move_of(network, &seats[index], taken) {
+            let others = seats.iter().enumerate().filter(|(i, _)| *i != index);
+            let taken = others
+                .map(|(_, seat)| (seat.at.segment, (seat.train, seat.at)))
+                .collect();
+            if let Answer::Go(legs) = move_of(network, &seats[index], &taken) {
                 let mut next = seats.clone();
-                next[index].arrive(*legs.last().expect("a way has legs"));
+                next[index].arrive(network, *legs.last().expect("a way has legs"));
                 let moved = moved | 1 << (index % 64);
                 if seen.insert(key(&next, moved)) {
                     open.push((next, moved));
