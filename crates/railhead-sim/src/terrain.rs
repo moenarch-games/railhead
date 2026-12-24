@@ -38,6 +38,35 @@ const RELIEF: RegionSettings = RegionSettings {
     resident_tiles: 32,
 };
 
+/// The mean steepness up to which the relief stays as worldgen makes it.
+const ROUGH: f64 = 0.05;
+
+/// Lowers the hills of the few maps that are too rugged for early railways, towards [`ROUGH`] but
+/// not to it: they stay the steeper ones.
+fn soften(heights: &mut [f32]) {
+    // Over 32 m, as a line feels it.
+    const FAR: usize = 4;
+    let mut climbs = 0.0;
+    let mut count = 0.0;
+    for row in (0..SIDE - FAR).step_by(FAR) {
+        for column in (0..SIDE - FAR).step_by(FAR) {
+            let at = |column: usize, row: usize| f64::from(heights[row * SIDE + column]);
+            let here = at(column, row);
+            let east = (at(column + FAR, row) - here).abs();
+            let south = (at(column, row + FAR) - here).abs();
+            climbs += (east + south) / 2.0;
+            count += 1.0;
+        }
+    }
+    let steepness = climbs / count / (FAR as f64 * CELL);
+    if steepness > ROUGH {
+        let share = libm::pow(ROUGH / steepness, 0.7) as f32;
+        for height in heights {
+            *height = (*height * share / STEP).round() * STEP;
+        }
+    }
+}
+
 /// The generated land of one map.
 #[derive(Clone, Debug)]
 pub struct Terrain {
@@ -64,6 +93,7 @@ impl Terrain {
                 woods.push((wet.clamp(0.0, 1.0) * 255.0) as u8);
             }
         }
+        soften(&mut heights);
         let mut sorted = heights.clone();
         sorted.sort_by(f32::total_cmp);
         let water_level = f64::from(sorted[(sorted.len() as f64 * WATER_SHARE) as usize]);

@@ -272,13 +272,13 @@ pub fn add_train(
     Ok(train)
 }
 
-/// What a competent player does: surveys what could be connected, builds the best line first with
-/// a passing loop and two trains, adds a third when goods pile up, and puts the profits into the
-/// next line.
+/// What a competent player does: surveys what could be connected, builds the line that pays back
+/// soonest with a passing loop and two trains, adds a third when goods pile up, and puts the
+/// profits into the next line: what an industry makes of deliveries once it has them, too.
 #[derive(Default)]
 pub struct Manager {
     lines: Vec<Line>,
-    /// The lines that could be built, the cheapest for its length first, once surveyed.
+    /// The lines that could be built, the soonest paid back first, once surveyed.
     offers: Option<Vec<Offer>>,
 }
 
@@ -290,6 +290,9 @@ struct Offer {
 }
 
 struct Line {
+    from: usize,
+    to: usize,
+    cargo: Cargo,
     stops: [Stop; 2],
     wagons: Vec<Wagon>,
     trains: usize,
@@ -318,77 +321,114 @@ impl Manager {
         if self.lines.iter().any(|line| line.trains < 2.min(line.most)) {
             return;
         }
-        let offers = self.offers.get_or_insert_with(|| survey_lines(session));
-        let Some(offer) = offers.first() else { return };
-        if cash < offer.price + 34_000 * POUND {
-            return;
-        }
-        let Offer {
-            from, to, cargo, ..
-        } = offers.remove(0);
-        // Track laid since may be in the way: a trial shows whether the line still fits.
-        let mut trial = session.clone();
-        let Some((stations, passing)) = open_line(&mut trial, from, to) else {
-            return;
-        };
-        if trial.world.cash < 30_000 * POUND {
-            return;
-        }
-        *session = trial;
-        let wagon = Wagon::ALL.into_iter().find(|wagon| wagon.carries(cargo));
-        let full_load = cargo != Cargo::Passengers;
-        self.lines.push(Line {
-            stops: [
-                Stop {
-                    station: stations.0,
-                    full_load,
-                },
-                Stop {
-                    station: stations.1,
-                    full_load: false,
-                },
-            ],
-            wagons: vec![wagon.expect("every cargo has a wagon"); 6],
-            trains: 0,
-            most: if passing { 3 } else { 1 },
+        let mut offers = self.offers.take().unwrap_or_else(|| survey_lines(session));
+        let next = offers.iter().position(|offer| {
+            // A line that earns now is worth more than a better one to save up for.
+            cash >= offer.price + RESERVE && self.is_open(&session.world, offer)
         });
+        if let Some(index) = next {
+            let offer = offers.remove(index);
+            // Track laid since may be in the way: a trial shows whether the line still fits.
+            let mut trial = session.clone();
+            if let Some((stations, passing)) = open_line(&mut trial, offer.from, offer.to)
+                && trial.world.cash >= RESERVE - 4_000 * POUND
+            {
+                *session = trial;
+                self.lines.push(line(&offer, stations, passing));
+            }
+        }
+        self.offers = Some(offers);
+    }
+
+    /// Whether there is something to carry on an offered line: an industry has one line for each
+    /// cargo, and what it makes of deliveries waits for the line that brings them.
+    fn is_open(&self, world: &World, offer: &Offer) -> bool {
+        let site = &world.sites[offer.from];
+        if site.kind == SiteKind::Town {
+            return true;
+        }
+        let taken = |line: &Line| line.from == offer.from && line.cargo == offer.cargo;
+        let feeds = |line: &Line| {
+            let recipe = site.kind.recipe();
+            line.to == offer.from && recipe.is_some_and(|recipe| recipe.from == line.cargo)
+        };
+        !self.lines.iter().any(taken) && (site.makes().is_some() || self.lines.iter().any(feeds))
     }
 }
 
-/// Every line worth building between two sites, the cheapest for its length first.
+/// What is kept for the trains and the first months of a line.
+const RESERVE: Money = 34_000 * POUND;
+
+fn line(offer: &Offer, stations: (StationId, StationId), passing: bool) -> Line {
+    Line {
+        from: offer.from,
+        to: offer.to,
+        cargo: offer.cargo,
+        stops: [
+            Stop {
+                station: stations.0,
+                full_load: offer.cargo != Cargo::Passengers,
+            },
+            Stop {
+                station: stations.1,
+                full_load: false,
+            },
+        ],
+        wagons: vec![offer.cargo.wagon(); 6],
+        trains: 0,
+        most: if passing { 3 } else { 1 },
+    }
+}
+
+/// Every line worth building between two sites, the soonest paid back first.
 fn survey_lines(session: &Session) -> Vec<Offer> {
     let sites = &session.world.sites;
     let mut offers = Vec::new();
     for (from, site) in sites.iter().enumerate() {
-        let Some((cargo, _)) = site.makes() else {
-            continue;
-        };
         for (to, other) in sites.iter().enumerate() {
             let apart = site.at.distance(other.at);
             let twice = site.kind == SiteKind::Town && to < from;
-            let near = (800.0..2000.0).contains(&apart);
-            if to == from || twice || !near || !other.accepts(cargo) {
+            if to == from || twice || !(700.0..2600.0).contains(&apart) {
                 continue;
             }
-            let mut trial = session.clone();
-            trial.world.cash = 1_000_000 * POUND;
-            let before = trial.world.cash;
-            if open_line(&mut trial, from, to).is_some() {
+            for cargo in Cargo::ALL {
+                if !site.offers(cargo) || !other.accepts(cargo) {
+                    continue;
+                }
+                let mut trial = session.clone();
+                trial.world.cash = 1_000_000 * POUND;
+                let before = trial.world.cash;
+                let Some((stations, _)) = open_line(&mut trial, from, to) else {
+                    continue;
+                };
                 let price = before - trial.world.cash;
-                offers.push((
-                    price as f64 / apart,
-                    Offer {
-                        from,
-                        to,
-                        cargo,
-                        price,
-                    },
-                ));
+                let units = monthly(&trial.world, stations, cargo, site.kind);
+                let income = cargo.payment(1000, apart, 0.0) as f64 * units / 1000.0;
+                let offer = Offer {
+                    from,
+                    to,
+                    cargo,
+                    price,
+                };
+                offers.push((price as f64 / income, offer));
             }
         }
     }
     offers.sort_by(|a, b| a.0.total_cmp(&b.0));
     offers.into_iter().map(|(_, offer)| offer).collect()
+}
+
+/// What there would be to carry in a month on a line between two new stations.
+fn monthly(world: &World, stations: (StationId, StationId), cargo: Cargo, kind: SiteKind) -> f64 {
+    if let Some(recipe) = kind.recipe() {
+        let source = world.sites.iter().filter_map(crate::places::Site::makes);
+        let source = source.filter(|(made, _)| *made == recipe.from);
+        return source.map(|(_, amount)| amount * recipe.share).sum();
+    }
+    [stations.0, stations.1]
+        .map(|id| world.trade(&world.stations[&id]).0[cargo.index()])
+        .iter()
+        .sum()
 }
 
 /// Two stations and a line between two sites, and whether there was room for a passing loop.

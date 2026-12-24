@@ -2,7 +2,7 @@
 
 use glam::DVec2;
 
-use crate::bridge::DEEP;
+use crate::bridge::{DEEP, MAX_SPAN};
 use crate::cargo::{Cargo, PerCargo};
 use crate::geometry::{perp, turned};
 use crate::hash::Scatter;
@@ -15,51 +15,112 @@ pub enum SiteKind {
     Sawmill,
     Mine,
     Works,
+    Colliery,
+}
+
+/// What an industry makes of a delivery.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Recipe {
+    pub from: Cargo,
+    pub makes: Cargo,
+    /// Units made of a unit.
+    pub share: f64,
+    pub with: Option<Helper>,
+}
+
+/// A second delivery that raises what a [`Recipe`] gives. The industry keeps it until it is used.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Helper {
+    pub cargo: Cargo,
+    /// Units used up for a unit of the first delivery.
+    pub each: f64,
+    /// Units made of a unit with it.
+    pub share: f64,
+}
+
+/// What there is to know about a kind of place.
+struct Trade {
+    name: &'static str,
+    takes: &'static [Cargo],
+    recipe: Option<Recipe>,
 }
 
 impl SiteKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Town,
         Self::Forest,
         Self::Sawmill,
         Self::Mine,
         Self::Works,
+        Self::Colliery,
     ];
 
-    /// What it takes, and what it makes of a unit of it, if anything.
-    #[must_use]
-    pub fn accepts(self) -> &'static [(Cargo, Option<(Cargo, f64)>)] {
+    fn trade(self) -> Trade {
+        let trade = |name, takes, recipe| Trade {
+            name,
+            takes,
+            recipe,
+        };
         match self {
-            Self::Town => &[
-                (Cargo::Passengers, None),
-                (Cargo::Lumber, None),
-                (Cargo::Iron, None),
-            ],
-            Self::Sawmill => &[(Cargo::Logs, Some((Cargo::Lumber, 0.8)))],
-            Self::Works => &[(Cargo::Ore, Some((Cargo::Iron, 0.6)))],
-            Self::Forest | Self::Mine => &[],
+            Self::Town => {
+                let takes = &[Cargo::Passengers, Cargo::Lumber, Cargo::Iron, Cargo::Coal];
+                trade("Town", takes, None)
+            }
+            Self::Forest => trade("Forest", &[], None),
+            Self::Mine => trade("Iron mine", &[], None),
+            Self::Colliery => trade("Colliery", &[], None),
+            Self::Sawmill => {
+                let recipe = Recipe {
+                    from: Cargo::Logs,
+                    makes: Cargo::Lumber,
+                    share: 0.8,
+                    with: None,
+                };
+                trade("Sawmill", &[Cargo::Logs], Some(recipe))
+            }
+            Self::Works => {
+                let coal = Helper {
+                    cargo: Cargo::Coal,
+                    each: 0.5,
+                    share: 1.1,
+                };
+                let recipe = Recipe {
+                    from: Cargo::Ore,
+                    makes: Cargo::Iron,
+                    share: 0.6,
+                    with: Some(coal),
+                };
+                trade("Ironworks", &[Cargo::Ore, Cargo::Coal], Some(recipe))
+            }
         }
     }
 
     /// What it makes from nothing in a month.
     fn makes(self, people: u32) -> Option<(Cargo, f64)> {
         match self {
-            Self::Town => Some((Cargo::Passengers, f64::from(people) / 14.0)),
+            Self::Town => Some((Cargo::Passengers, f64::from(people) / 22.0)),
             Self::Forest => Some((Cargo::Logs, 85.0)),
             Self::Mine => Some((Cargo::Ore, 95.0)),
+            Self::Colliery => Some((Cargo::Coal, 100.0)),
             Self::Sawmill | Self::Works => None,
         }
     }
 
     #[must_use]
     pub fn name(self) -> &'static str {
-        match self {
-            Self::Town => "Town",
-            Self::Forest => "Forest",
-            Self::Sawmill => "Sawmill",
-            Self::Mine => "Iron mine",
-            Self::Works => "Ironworks",
-        }
+        self.trade().name
+    }
+
+    /// What it takes.
+    #[must_use]
+    pub fn takes(self) -> &'static [Cargo] {
+        self.trade().takes
+    }
+
+    /// What it makes of what it takes, if anything.
+    #[must_use]
+    pub fn recipe(self) -> Option<Recipe> {
+        self.trade().recipe
     }
 }
 
@@ -89,12 +150,14 @@ pub struct Site {
     pub houses: Vec<Building>,
     /// Goods made from deliveries that no station has taken over yet.
     pub made: PerCargo,
+    /// Deliveries kept for a [`Helper`]'s use.
+    pub stock: PerCargo,
 }
 
 impl Site {
     #[must_use]
     pub fn accepts(&self, cargo: Cargo) -> bool {
-        self.kind.accepts().iter().any(|(taken, _)| *taken == cargo)
+        self.kind.takes().contains(&cargo)
     }
 
     /// What it makes a month without deliveries.
@@ -103,14 +166,37 @@ impl Site {
         self.kind.makes(self.people)
     }
 
+    /// Whether `cargo` can be fetched here, now or after deliveries.
+    #[must_use]
+    pub fn offers(&self, cargo: Cargo) -> bool {
+        self.makes().is_some_and(|(made, _)| made == cargo)
+            || self
+                .kind
+                .recipe()
+                .is_some_and(|recipe| recipe.makes == cargo)
+    }
+
     /// Takes a delivery and makes something of it.
     pub(crate) fn take(&mut self, cargo: Cargo, units: f64) {
-        for (taken, product) in self.kind.accepts() {
-            if let (true, Some((made, share))) = (*taken == cargo, product) {
-                let store = &mut self.made[made.index()];
-                *store = (*store + units * share).min(STORE);
-            }
+        let Some(recipe) = self.kind.recipe() else {
+            return;
+        };
+        if recipe.with.is_some_and(|helper| helper.cargo == cargo) {
+            let stock = &mut self.stock[cargo.index()];
+            *stock = (*stock + units).min(STORE);
         }
+        if recipe.from != cargo {
+            return;
+        }
+        let mut made = units * recipe.share;
+        if let Some(helper) = recipe.with {
+            let stock = &mut self.stock[helper.cargo.index()];
+            let helped = units.min(*stock / helper.each);
+            *stock = (*stock - helped * helper.each).max(0.0);
+            made += helped * (helper.share - recipe.share);
+        }
+        let store = &mut self.made[recipe.makes.index()];
+        *store = (*store + made).min(STORE);
     }
 
     /// The share of the site within `reach` metres of `at`.
@@ -264,6 +350,7 @@ pub fn settle(seed: u64, land: &Terrain) -> Vec<Site> {
         (SiteKind::Forest, None),
         (SiteKind::Sawmill, Some(3)),
         (SiteKind::Town, Some(4)),
+        (SiteKind::Colliery, Some(1)),
     ]
     .into_iter()
     .chain((2..TOWNS).map(|_| (SiteKind::Town, None)));
@@ -283,6 +370,7 @@ pub fn settle(seed: u64, land: &Terrain) -> Vec<Site> {
             people: 0,
             houses: Vec::new(),
             made: PerCargo::default(),
+            stock: PerCargo::default(),
         };
         if kind == SiteKind::Town {
             site.people = scatter.between(700.0, 1900.0) as u32 / 10 * 10;
@@ -291,6 +379,26 @@ pub fn settle(seed: u64, land: &Terrain) -> Vec<Site> {
         sites.push(site);
     }
     sites
+}
+
+/// How much of the way between two places a railway would have to go round: hills and valleys far
+/// off the straight climb, and water too wide for a bridge.
+fn trouble(land: &Terrain, from: DVec2, to: DVec2) -> f64 {
+    const STEPS: usize = 32;
+    let (low, high) = (land.height(from), land.height(to));
+    let (mut hard, mut wet) = (0, 0.0);
+    for step in 1..STEPS {
+        let share = step as f64 / STEPS as f64;
+        let at = from.lerp(to, share);
+        let off = land.height(at) - (low + (high - low) * share);
+        wet = if land.is_water(at) {
+            wet + from.distance(to) / STEPS as f64
+        } else {
+            0.0
+        };
+        hard += usize::from(off.abs() > 22.0 || wet > 1.5 * MAX_SPAN);
+    }
+    hard as f64 / STEPS as f64
 }
 
 /// The best of many tried places: apart from the others, level, dry and near its partner.
@@ -320,6 +428,7 @@ fn place(
         worth -= 8.0 * ((APART - nearest) / APART).max(0.0);
         if let Some(partner) = partner {
             worth -= (partner.distance(at) - 1500.0).abs() / 400.0;
+            worth -= 5.0 * trouble(land, partner, at);
         }
         if kind == SiteKind::Forest {
             worth += 1.5 * land.woods(at);
@@ -372,7 +481,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_map_has_towns_and_two_chains_apart_on_dry_land() {
+    fn coal_raises_what_the_ironworks_make_of_ore_while_it_lasts() {
+        let mut works = Site {
+            kind: SiteKind::Works,
+            name: String::new(),
+            at: DVec2::ZERO,
+            facing: DVec2::X,
+            people: 0,
+            houses: Vec::new(),
+            made: PerCargo::default(),
+            stock: PerCargo::default(),
+        };
+        works.take(Cargo::Ore, 10.0);
+        assert!((works.made[Cargo::Iron.index()] - 6.0).abs() < 1e-9);
+        // Coal alone makes nothing.
+        works.take(Cargo::Coal, 10.0);
+        assert!((works.made[Cargo::Iron.index()] - 6.0).abs() < 1e-9);
+        works.take(Cargo::Ore, 30.0);
+        let made = 6.0 + 20.0 * 1.1 + 10.0 * 0.6;
+        assert!((works.made[Cargo::Iron.index()] - made).abs() < 1e-9);
+        assert!(works.stock[Cargo::Coal.index()].abs() < 1e-9);
+    }
+
+    #[test]
+    fn every_map_has_towns_and_three_chains_apart_on_dry_land() {
         for seed in 1..=24 {
             let land = Terrain::generate(seed);
             let sites = settle(seed, &land);
@@ -386,7 +518,7 @@ mod tests {
                 }
                 assert_eq!(site.houses.is_empty(), site.kind != SiteKind::Town);
             }
-            for (from, to) in [(0, 1), (3, 4)] {
+            for (from, to) in [(0, 1), (3, 4), (6, 1)] {
                 let apart = sites[from].at.distance(sites[to].at);
                 assert!(
                     (600.0..2900.0).contains(&apart),

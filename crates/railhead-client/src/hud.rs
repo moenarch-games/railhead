@@ -4,6 +4,7 @@ use glam::{DVec2, DVec3, Vec2};
 use railhead_sim::bridge::SpanKind;
 use railhead_sim::cargo::{Cargo, PerCargo, Wagon};
 use railhead_sim::command::{Command, StationSite};
+use railhead_sim::places::Recipe;
 use railhead_sim::scenario::Outcome;
 use railhead_sim::track::{StationId, TrainId};
 use railhead_sim::train::{Doing, Hold, MAX_WAGONS, Stop, Train, price_of};
@@ -321,9 +322,14 @@ fn names(ui: &mut Ui, game: &mut Game) {
         let does = match site.makes() {
             Some((cargo, _)) => format!("makes {}", cargo.name().to_lowercase()),
             None => {
-                let (takes, makes) = site.kind.accepts()[0];
-                let makes = makes.map_or("", |(cargo, _)| cargo.name());
-                format!("{} to {}", takes.name(), makes.to_lowercase())
+                let made = |recipe: Recipe| {
+                    let helper = recipe.with.map_or(String::new(), |helper| {
+                        format!(" and {}", helper.cargo.name().to_lowercase())
+                    });
+                    let makes = recipe.makes.name().to_lowercase();
+                    format!("{}{helper} to {makes}", recipe.from.name())
+                };
+                site.kind.recipe().map_or(String::new(), made)
             }
         };
         tags.push((at, Chosen::Site(index), site.name.clone(), does));
@@ -424,15 +430,10 @@ fn chosen(ui: &mut Ui, game: &mut Game) {
                     cargo.name().to_lowercase()
                 ));
             }
-            for (takes, makes) in site.kind.accepts() {
-                lines.push(match makes {
-                    Some((cargo, share)) => format!(
-                        "Makes {} from {}, {share:.1} of each",
-                        cargo.name().to_lowercase(),
-                        takes.name().to_lowercase()
-                    ),
-                    None => format!("Takes {}", takes.name().to_lowercase()),
-                });
+            match site.kind.recipe() {
+                Some(recipe) => lines.extend(recipe_lines(recipe, &site.stock)),
+                None if site.kind.takes().is_empty() => {}
+                None => lines.push(format!("Takes {}", list(site.kind.takes()))),
             }
             lines.push("A station within 330 m serves it.".into());
             let height = 86.0 + LINE * lines.len() as f32;
@@ -451,6 +452,36 @@ fn chosen(ui: &mut Ui, game: &mut Game) {
         game.chosen = None;
         game.route = None;
     }
+}
+
+/// What an industry makes of deliveries, and what it has kept of them.
+fn recipe_lines(recipe: Recipe, stock: &PerCargo) -> Vec<String> {
+    let name = |cargo: Cargo| cargo.name().to_lowercase();
+    let mut lines = vec![format!(
+        "Makes {} from {}, {:.1} of each",
+        name(recipe.makes),
+        name(recipe.from),
+        recipe.share
+    )];
+    if let Some(helper) = recipe.with {
+        lines.push(format!(
+            "With {:.1} {} to each it makes {:.1}",
+            helper.each,
+            name(helper.cargo),
+            helper.share
+        ));
+        lines.push(format!(
+            "{} in store: {:.0}",
+            helper.cargo.name(),
+            stock[helper.cargo.index()]
+        ));
+    }
+    lines
+}
+
+fn list(cargo: &[Cargo]) -> String {
+    let names: Vec<&str> = cargo.iter().map(|cargo| cargo.name()).collect();
+    names.join(", ").to_lowercase()
 }
 
 fn station(ui: &mut Ui, game: &mut Game, id: StationId) -> bool {
@@ -482,8 +513,7 @@ fn station(ui: &mut Ui, game: &mut Game, id: StationId) -> bool {
         }
     }
     if !takes.is_empty() {
-        let takes: Vec<&str> = takes.iter().map(|cargo| cargo.name()).collect();
-        lines.push((format!("Takes {}", takes.join(", ").to_lowercase()), FADED));
+        lines.push((format!("Takes {}", list(&takes)), FADED));
     }
     let height = 86.0 + LINE * lines.len() as f32 + 168.0;
     let (mut area, closed) = side_panel(ui, height, &station.name, &about);
@@ -495,16 +525,10 @@ fn station(ui: &mut Ui, game: &mut Game, id: StationId) -> bool {
     area.row(4.0);
     let mut row = area.row(28.0);
     for kind in Wagon::ALL {
-        let label = match kind {
-            Wagon::Coach => "People",
-            Wagon::Flat => "Logs",
-            Wagon::Hopper => "Ore",
-            Wagon::Van => "Goods",
-        };
-        if ui.button(row.column(68.0), label, game.wagon == kind) {
+        if ui.button(row.column(56.0), kind.holds(), game.wagon == kind) {
             game.wagon = kind;
         }
-        row.column(6.0);
+        row.column(4.0);
     }
     area.row(8.0);
     let mut row = area.row(28.0);
@@ -555,13 +579,7 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
     let world = &game.session.world;
     let train = &world.trains[&id];
     let (units, room) = train.fill();
-    let kind = match train.wagons.first() {
-        Some(Wagon::Coach) => "coaches",
-        Some(Wagon::Flat) => "timber flats",
-        Some(Wagon::Hopper) => "ore hoppers",
-        Some(Wagon::Van) => "goods vans",
-        None => "wagons",
-    };
+    let kind = train.wagons.first().map_or("wagons", |kind| kind.plural());
     let about = format!("{} {kind}, {units} of {room} units", train.wagons.len());
     let editing = game.route.as_ref().filter(|(of, _)| *of == id);
     let stops: Vec<Stop> = editing.map_or_else(|| train.route.clone(), |(_, stops)| stops.clone());
@@ -864,7 +882,7 @@ fn title(ui: &mut Ui, game: &mut Game) {
 }
 
 fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options) {
-    let mut area = middle(ui, 640.0, 404.0);
+    let mut area = middle(ui, 640.0, 426.0);
     let mut head = area.row(34.0);
     if ui.button(head.right(80.0), "Close", true) {
         game.page = Page::Play;
@@ -875,6 +893,7 @@ fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options
     let lines = [
         "A mine's ore goes to the ironworks, whose ironware sells in the towns. Logs go to the".into(),
         "sawmill, lumber to the towns. People travel between towns.".into(),
+        "Towns burn coal, and ironworks that get coal as well make nearly twice the ironware.".into(),
         "Pay grows with distance as the crow flies and falls with time: gentle, straight lines earn.".into(),
         "Steep track costs less to build but slows a heavy train and burns more coal.".into(),
         "A bridge goes from bank to bank in one piece; it costs more the longer and higher it is.".into(),

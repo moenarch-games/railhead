@@ -46,9 +46,11 @@ Readings of the owner's words that they have not confirmed; open to correction.
   it suits short lines, low speeds and little capital. The look is the owner's to pick once the
   railway kit asked for on asset-tooling can be seen in the game.
 - **Q3** Which cargo chains? *Interim:* logs from a forest to a sawmill whose lumber sells in towns, ore
-  from a mine to an ironworks whose iron sells in towns, and passengers between towns.
-  *Recommendation:* keep these for the first scenario; next coal, which the ironworks and the engines
-  themselves need.
+  from a mine to an ironworks whose iron sells in towns, passengers between towns, and coal (I1) from a
+  colliery. Towns burn coal; an ironworks takes it as a second delivery: half a unit of coal to one of
+  ore turns 0.6 units of ironware into 1.1. The works keeps coal until ore comes. Without coal
+  everything works as before, so the first line stays simple. *Recommendation:* keep; next grain and
+  food, which would give the farmland round the towns a use, or tools the mines need.
 - **Q4** How are collisions prevented? *Interim:* automatically. A train is given the whole way to its
   next station or passing loop at once, and only if every other train can still reach its own place
   afterwards; otherwise it waits. The player places loops, not signals. *Recommendation:* keep it as
@@ -59,8 +61,11 @@ Readings of the owner's words that they have not confirmed; open to correction.
   run at real speeds; pause, 3x and 8x. *Recommendation:* keep; a line shows whether it pays within
   minutes.
 - **Q7** What wins? *Interim:* £150,000 of operating profit within five years from £250,000 of capital;
-  three months in debt end the company. A scripted player that surveys every pair of places needs one
-  to two years. *Recommendation:* tune it after the owner has played.
+  three months in debt end the company. A scripted player that builds the line it can afford and that
+  pays back soonest wins on 39 of the first 40 maps, half of them within 16 months, all but two within
+  31. The few maps with very steep hills are lowered a little, and an industry is settled where a line
+  to its customer is not hopeless. Passengers pay less than in the first milestone, so that freight
+  chains are worth building. *Recommendation:* tune it after the owner has played.
 - **Q8** Should water and deep valleys be crossable? *Interim:* bridges (I1), no tunnels: cuttings stay
   within 12 m. *Recommendation:* tunnels once a map's hills, not its water, are what stops a line.
 - **Q9** How does a new player learn it? *Interim:* a short list of first steps in the corner, ticked
@@ -76,3 +81,6 @@ Readings of the owner's words that they have not confirmed; open to correction.
 - **Q11** Does every map have a river? *Interim:* yes, one from edge to edge at the lakes' level, cut by
   the game itself until worldgen makes rivers (worldgen#181). Places are settled on both banks.
   *Recommendation:* keep the river, and take worldgen's network when it exists.
+- **Q12** Who gets an industry's goods when several stations serve it? *Interim:* the stations a train
+  fetches them from, in equal parts; while no train does, all of them. *Recommendation:* keep; so a
+  second line to the ironworks takes nothing from the first.
