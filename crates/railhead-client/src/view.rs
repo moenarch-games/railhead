@@ -27,7 +27,7 @@ const PIECE: f64 = 160.0;
 /// Between trees that stand in a wood.
 const TREES_APART: f64 = 17.0;
 /// Trees keep this far from the track.
-const CLEARED: f64 = 11.0;
+const CLEARED: f64 = 13.0;
 /// Puffs of smoke in the air at once.
 const PUFFS: usize = 160;
 /// How long a puff lasts, in game seconds.
@@ -582,7 +582,7 @@ pub fn scene(camera: &Camera, shadows: bool) -> Scene {
         sun: Some(Sun {
             direction: Vec3::new(0.55, -0.95, 0.45).normalize(),
             color: Vec3::new(1.0, 0.93, 0.82),
-            illuminance: 62_000.0,
+            illuminance: 75_000.0,
             shadows: shadows.then(|| SunShadows {
                 num_cascades: 3,
                 first_cascade_far_bound: far * 0.9,
@@ -601,7 +601,7 @@ pub fn scene(camera: &Camera, shadows: bool) -> Scene {
         },
         ambient: Ambient {
             color: Vec3::new(0.72, 0.84, 1.0),
-            brightness: 9_000.0,
+            brightness: 13_000.0,
         },
         environment: None,
         fog: Some(Fog {

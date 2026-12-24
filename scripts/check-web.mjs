@@ -2,6 +2,9 @@
 //
 //   node scripts/check-web.mjs PLAYWRIGHT_DIRECTORY OUTPUT_DIRECTORY [URL]
 //
+// With target/shots/game.json, which the client's --screenshot writes, it then goes on with that
+// game and builds in it.
+//
 // Fails if the page reports an error or never draws. Chromium has no WebGPU here, so this looks at
 // the WebGL 2 page, drawn on the CPU.
 import { createServer } from "node:http";
@@ -54,10 +57,35 @@ try {
     await page.screenshot({ path: join(output, `${name}.png`), timeout: 90_000 });
   };
   await picture("title");
-  // The button that begins a game, then the track tool.
-  await page.mouse.move(640, 470);
-  await page.mouse.click(640, 505);
+  // Frames take long on the CPU, and a click counts in the frame after it.
+  const click = async (x, y) => {
+    await page.mouse.move(x, y);
+    await page.waitForTimeout(1_000);
+    await page.mouse.click(x, y, { delay: 200 });
+    await page.waitForTimeout(3_000);
+  };
+  await click(640, 461);
   await picture("play");
+  const save = await readFile(join(root, "../../target/shots/game.json"), "utf8").catch(() => null);
+  if (save) {
+    await page.goto("about:blank");
+    await page.goto(url);
+    await page.evaluate((text) => localStorage.setItem("railhead/game.json", text), save);
+    await page.reload();
+    await page.waitForSelector("body[data-ready]", { timeout: 90_000 });
+    await page.waitForTimeout(3_000);
+    await click(640, 395);
+    await picture("resumed");
+    // A station in the open, then the first train in the list.
+    await page.keyboard.press("KeyB");
+    await click(560, 300);
+    await picture("built");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Digit1");
+    await click(1100, 118);
+    await page.waitForTimeout(6_000);
+    await picture("train");
+  }
   const failure = await page.textContent("#failure");
   if (failure) problems.push(failure);
   const renderer = await page.evaluate(() => document.querySelector("canvas")?.dataset.renderer);

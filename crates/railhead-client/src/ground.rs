@@ -415,7 +415,7 @@ mod tests {
         let land = Terrain::from_fn(-50.0, |at| (5.0 - (at.x - 200.0).abs() / 12.0).max(0.0));
         let mut world = World::with(1, Scenario::FIRST_PAYING_LINE, land, Vec::new());
         let lay = Command::LayTrack {
-            from: Anchor::Ground(DVec2::new(20.0, 250.0)),
+            from: Anchor::Ground(DVec2::new(60.0, 250.0)),
             to: Anchor::Ground(DVec2::new(400.0, 250.0)),
             gradient: 0.005,
         };
@@ -431,7 +431,7 @@ mod tests {
             .positions
             .iter()
             .zip(&mesh.normals)
-            .filter(|(at, _)| (at.z - 250.0).abs() < 1.0 && (30.0..390.0).contains(&at.x))
+            .filter(|(at, _)| (at.z - 250.0).abs() < 1.0 && (70.0..390.0).contains(&at.x))
         {
             let (along, _) = segments[0]
                 .path

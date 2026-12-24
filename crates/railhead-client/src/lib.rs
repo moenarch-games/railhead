@@ -38,6 +38,7 @@ fn fail(message: &str) {
     web::show_failure(message);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const USAGE: &str = "railhead-client [--seed N]
 railhead-client --screenshot DIRECTORY [--seed N] [--size WIDTHxHEIGHT] [--only NAME]
 railhead-client --frames N [--seed N] [--size WIDTHxHEIGHT]

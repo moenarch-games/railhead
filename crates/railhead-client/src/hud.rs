@@ -235,7 +235,9 @@ fn beside_pointer(ui: &mut Ui, game: &Game) {
         .iter()
         .fold(0.0f32, |width, (line, _)| width.max(ui.width(line, 15.0)));
     let size = Vec2::new(width + 20.0, lines.len() as f32 * 20.0 + 10.0);
-    let at = (ui.pointer + Vec2::new(18.0, 18.0)).min(ui.size - size - 6.0);
+    // Clear of the tools at the bottom.
+    let room = ui.size - size - Vec2::new(6.0, 142.0);
+    let at = (ui.pointer + Vec2::new(18.0, 18.0)).min(room);
     let mut area = Area { at, size };
     ui.fill(area, 6.0, INK, 0.92);
     area = area.inset(5.0);
@@ -532,15 +534,17 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
     let world = &game.session.world;
     let train = &world.trains[&id];
     let (units, room) = train.fill();
-    let kind = train.wagons.first().map_or("wagon", |wagon| wagon.name());
-    let about = format!(
-        "{} of {}, {units} of {room} units",
-        train.wagons.len(),
-        kind
-    );
+    let kind = match train.wagons.first() {
+        Some(Wagon::Coach) => "coaches",
+        Some(Wagon::Flat) => "timber flats",
+        Some(Wagon::Hopper) => "ore hoppers",
+        Some(Wagon::Van) => "goods vans",
+        None => "wagons",
+    };
+    let about = format!("{} {kind}, {units} of {room} units", train.wagons.len());
     let editing = game.route.as_ref().filter(|(of, _)| *of == id);
     let stops: Vec<Stop> = editing.map_or_else(|| train.route.clone(), |(_, stops)| stops.clone());
-    let height = 268.0 + 30.0 * stops.len().max(1) as f32;
+    let height = 226.0 + 30.0 * stops.len().max(1) as f32;
     let (mut area, closed) = side_panel(ui, height, &train.name, &about);
     let (doing, color) = status(world, train);
     ui.text(area.row(LINE), &doing, 15.0, color, Align::Left);
@@ -762,7 +766,7 @@ fn middle(ui: &mut Ui, width: f32, height: f32) -> Area {
 
 fn title(ui: &mut Ui, game: &mut Game) {
     let begun = game.session.world.tick > 0 || !game.session.world.network.segments.is_empty();
-    let height = if begun || game.has_save { 388.0 } else { 340.0 };
+    let height = if begun || game.has_save { 338.0 } else { 290.0 };
     let mut area = middle(ui, 470.0, height);
     ui.text(area.row(46.0), "RAILHEAD", 44.0, BRASS, Align::Center);
     area.row(8.0);

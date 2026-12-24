@@ -240,16 +240,16 @@ impl ApplicationHandler<GpuReady> for App {
         if self.window.is_some() {
             return;
         }
-        #[allow(unused_mut)]
-        let mut attributes = Window::default_attributes()
+        #[cfg(not(target_arch = "wasm32"))]
+        let attributes = Window::default_attributes()
             .with_title("Railhead")
             .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 760.0));
         #[cfg(target_arch = "wasm32")]
-        {
+        let attributes = {
             use winit::platform::web::WindowAttributesExtWebSys;
             // The page's style fits the canvas to the page.
-            attributes = Window::default_attributes().with_append(true);
-        }
+            Window::default_attributes().with_append(true)
+        };
         let window = match events.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {

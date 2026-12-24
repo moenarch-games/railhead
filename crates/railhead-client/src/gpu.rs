@@ -330,7 +330,7 @@ impl Device {
         self.renderer.prepare(&mut self.viewport, world, scene, &[]);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.renderer
-            .encode(&mut encoder, &mut self.viewport, world, &view, None);
+            .encode(&mut encoder, &self.viewport, world, &view, None);
         self.queue.submit([encoder.finish()]);
         match frame {
             Some(frame) => self.queue.present(frame),

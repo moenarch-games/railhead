@@ -7,6 +7,7 @@ use glam::{DVec2, DVec3, Vec2};
 use railhead_sim::autoplay::Manager;
 use railhead_sim::command::{Anchor, Command};
 use railhead_sim::geometry::turned;
+use railhead_sim::track::Spot;
 use railhead_sim::train::Doing;
 use railhead_sim::world::MONTH;
 
@@ -53,19 +54,21 @@ impl Stage {
         })
     }
 
-    /// One frame, `seconds` after the last one.
-    fn frame(&mut self, seconds: f64) -> Result<(), String> {
+    /// Lets `seconds` pass and brings what is drawn up to date.
+    fn pass(&mut self, seconds: f64) {
         let passed = self.game.pass(seconds);
-        let land = &self.game.session.world.land;
-        self.game.camera.settle(land, 10.0);
-        let mut ui = Ui::new(self.size, self.size.y / 720.0, self.pointer, false);
-        let controls = Controls::default();
-        hud::draw(&mut ui, &mut self.game, &controls, &mut self.options);
         let sim = &self.game.session.world;
+        self.game.camera.settle(&sim.land, 10.0);
         let world = &mut self.gpu.world;
         self.view
             .update(world, sim, self.game.ahead(), passed as f32);
-        self.view.mark(world, &self.game.marks());
+    }
+
+    fn draw(&mut self) -> Result<(), String> {
+        let mut ui = Ui::new(self.size, self.size.y / 720.0, self.pointer, false);
+        let controls = Controls::default();
+        hud::draw(&mut ui, &mut self.game, &controls, &mut self.options);
+        self.view.mark(&mut self.gpu.world, &self.game.marks());
         let mut scene = view::scene(&self.game.camera, self.options.shadows());
         self.gpu.render(&mut scene, &ui.items)
     }
@@ -154,31 +157,35 @@ impl Stage {
                 }
             }
             "build" => {
-                // A piece of track planned from a station's end.
+                // A branch planned from the open line: the first a line can take.
                 self.game.take_tool(Tool::Track);
                 let world = &self.game.session.world;
-                let end = world.network.nodes.iter().find_map(|(id, node)| {
-                    let free = node.branches.len() == 1;
-                    free.then_some((*id, node.at, node.direction, node.branches[0].ahead))
-                });
-                if let Some((id, at, direction, taken_ahead)) = end {
-                    let out = if taken_ahead { -direction } else { direction };
-                    self.look(at + out * 150.0, 620.0, 0.4, 0.9);
-                    self.game.start = Some(Anchor::Node(id));
-                    // The first direction a line can take.
+                let line = world
+                    .network
+                    .segments
+                    .iter()
+                    .flat_map(|(id, segment)| {
+                        let along = segment.length() / 2.0;
+                        let (at, direction) = segment.path.at(along);
+                        let from = Anchor::Track(Spot {
+                            segment: *id,
+                            along,
+                        });
+                        [0.5, -0.5, 0.8, -0.8]
+                            .map(|angle| (from, at, at + turned(direction, angle) * 330.0))
+                    })
+                    .find(|(from, _, to)| {
+                        let lay = Command::LayTrack {
+                            from: *from,
+                            to: Anchor::Ground(*to),
+                            gradient: 0.03,
+                        };
+                        world.plan(&lay).is_ok()
+                    });
+                if let Some((from, at, aim)) = line {
+                    self.look(at.midpoint(aim), 800.0, 0.4, 0.9);
+                    self.game.start = Some(from);
                     let world = &self.game.session.world;
-                    let aim = [0.3, -0.3, 0.6, -0.6, 0.0]
-                        .into_iter()
-                        .map(|angle| at + turned(out, angle) * 330.0)
-                        .find(|to| {
-                            let lay = Command::LayTrack {
-                                from: Anchor::Node(id),
-                                to: Anchor::Ground(*to),
-                                gradient: 0.03,
-                            };
-                            world.plan(&lay).is_ok()
-                        })
-                        .unwrap_or(at + out * 330.0);
                     let point = DVec3::new(aim.x, world.land.height(aim), aim.y);
                     if let Some(pixel) = self.game.camera.project(point, self.size) {
                         self.pointer = pixel;
@@ -197,7 +204,8 @@ impl Stage {
 
 const PICTURES: [&str; 6] = ["overview", "slope", "station", "train", "build", "title"];
 
-/// Writes the pictures into `directory`, or only the one called `only`.
+/// Writes the pictures into `directory`, or only the one called `only`, and the game they show as the
+/// client saves it.
 ///
 /// # Errors
 ///
@@ -210,15 +218,20 @@ pub fn pictures(
 ) -> Result<(), String> {
     std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let mut stage = Stage::new(seed, size)?;
+    let record = serde_json::to_string(&stage.game.session.record());
+    record.map_err(|error| error.to_string()).and_then(|text| {
+        std::fs::write(directory.join("game.json"), text).map_err(|error| error.to_string())
+    })?;
     for name in PICTURES {
         if only.is_some_and(|only| only != name) {
             continue;
         }
         stage.stage(name);
-        // A few frames for the smoke to rise.
-        for _ in 0..8 {
-            stage.frame(0.1)?;
+        // Time for the smoke to rise.
+        for _ in 0..30 {
+            stage.pass(0.05);
         }
+        stage.draw()?;
         let path = directory.join(format!("{name}.png"));
         stage.save(&path)?;
         println!("{}", path.display());
@@ -238,12 +251,16 @@ pub fn frames(count: u64, seed: u64, size: (u32, u32)) -> Result<(), String> {
     let mut stage = Stage::new(seed, size)?;
     println!("built in {:.2} s", begun.elapsed().as_secs_f64());
     stage.look(DVec2::ZERO, 1_200.0, 0.45, 0.86);
-    stage.frame(1.0 / 60.0)?;
-    let begun = Instant::now();
+    stage.draw()?;
+    let mut spent = [0.0; 2];
     for _ in 0..count.max(1) {
-        stage.frame(1.0 / 60.0)?;
+        let begun = Instant::now();
+        stage.pass(1.0 / 60.0);
+        spent[0] += begun.elapsed().as_secs_f64();
+        stage.draw()?;
+        spent[1] += begun.elapsed().as_secs_f64();
     }
-    let mean = begun.elapsed().as_secs_f64() * 1000.0 / count.max(1) as f64;
-    println!("{count} frames, {mean:.1} ms each");
+    let [update, all] = spent.map(|seconds| seconds * 1000.0 / count.max(1) as f64);
+    println!("{count} frames, {all:.1} ms each, {update:.2} ms of it the update");
     Ok(())
 }

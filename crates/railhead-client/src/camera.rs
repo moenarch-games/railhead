@@ -6,7 +6,7 @@ use render_engine::scene::{Camera as SceneCamera, ShadowFilter, Tonemapping};
 /// The vertical field of view in radians.
 const FIELD: f32 = 0.66;
 const NEAR: f32 = 2.0;
-const DISTANCE: (f64, f64) = (70.0, 3_600.0);
+const DISTANCE: (f64, f64) = (70.0, 5_000.0);
 const PITCH: (f64, f64) = (0.38, 1.5);
 
 #[derive(Clone, Copy, Debug)]
@@ -121,9 +121,9 @@ impl Camera {
             target: self.target.as_vec3(),
             fov_y: FIELD,
             near: NEAR,
-            ev100: 14.2,
+            ev100: 13.35,
             shadow_filter: ShadowFilter::Gaussian,
-            tonemapping: Tonemapping::AcesFitted,
+            tonemapping: Tonemapping::AgX,
         }
     }
 }

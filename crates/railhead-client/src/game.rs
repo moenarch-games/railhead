@@ -119,7 +119,7 @@ impl Game {
     #[must_use]
     pub fn new(seed: u64) -> Self {
         let session = Session::new(seed, Scenario::FIRST_PAYING_LINE);
-        let camera = Camera::over(first_look(&session), 1_700.0);
+        let camera = first_look(&session);
         Self {
             session,
             camera,
@@ -776,16 +776,27 @@ impl Game {
     }
 }
 
-/// Between the mine and the ironworks, where a first line pays.
-fn first_look(session: &Session) -> DVec2 {
+/// The mine and the ironworks side by side: a first line between them pays.
+fn first_look(session: &Session) -> Camera {
     use railhead_sim::places::SiteKind;
     let place = |kind| {
         let index = session.world.find(kind)?;
         Some(session.world.sites[index].at)
     };
     match (place(SiteKind::Mine), place(SiteKind::Works)) {
-        (Some(mine), Some(works)) => mine.midpoint(works),
-        _ => DVec2::ZERO,
+        (Some(mine), Some(works)) => {
+            let (left, right) = if mine.x < works.x {
+                (mine, works)
+            } else {
+                (works, mine)
+            };
+            let across = right - left;
+            let distance = (across.length() * 1.05).clamp(900.0, 3_500.0);
+            let mut camera = Camera::over(mine.midpoint(works), distance);
+            camera.yaw = across.y.atan2(across.x);
+            camera
+        }
+        _ => Camera::over(DVec2::ZERO, 1_700.0),
     }
 }
 
