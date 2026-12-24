@@ -11,6 +11,7 @@ use railhead_sim::track::Spot;
 use railhead_sim::train::Doing;
 use railhead_sim::world::MONTH;
 
+use crate::app::scale_of;
 use crate::camera::Camera;
 use crate::controls::Controls;
 use crate::game::{Chosen, Game, Page, Pointer, Tool};
@@ -65,7 +66,8 @@ impl Stage {
     }
 
     fn draw(&mut self) -> Result<(), String> {
-        let mut ui = Ui::new(self.size, self.size.y / 720.0, self.pointer, false);
+        let scale = scale_of(self.size, self.size.y / 720.0);
+        let mut ui = Ui::new(self.size, scale, self.pointer, false);
         let controls = Controls::default();
         hud::draw(&mut ui, &mut self.game, &controls, &mut self.options);
         self.view.mark(&mut self.gpu.world, &self.game.marks());

@@ -306,7 +306,7 @@ impl Ui {
 
     /// A panel that takes the pointer from the map.
     pub fn panel(&mut self, area: Area) {
-        self.fill(area, 7.0, INK, 0.9);
+        self.fill(area, 7.0, INK, 0.97);
         self.covered |= area.contains(self.pointer);
     }
 
