@@ -3,10 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cargo::{Cargo, Wagon};
-use crate::dispatch::FOULING;
+use crate::dispatch::{FOULING, SIGNAL_STOP};
 use crate::hash::Hasher;
+use crate::signal::Post;
 use crate::survey::{Money, POUND};
 use crate::track::{Leg, Network, SegmentId, StationId, TrainId};
+use crate::traffic::Month;
 
 /// Simulation steps in a second.
 pub const TICKS_PER_SECOND: u32 = 20;
@@ -65,11 +67,27 @@ pub enum Doing {
 
 /// Why a train that wants to go on does not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hold {
-    /// The track ahead is held or going would close the line.
-    Line,
+pub enum Why {
+    /// Another train is on the track or in the block ahead.
+    Held,
+    /// Another train comes the other way on a single line.
+    Oncoming,
+    /// Going on would leave other trains no way.
+    Closing,
     /// No track leads to its next stop.
     NoWay,
+    /// Track leads there, but signals close it for this way.
+    Barred,
+}
+
+/// What a train waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hold {
+    pub why: Why,
+    /// The train that is in the way.
+    pub by: Option<TrainId>,
+    /// The signal it waits at.
+    pub post: Option<Post>,
 }
 
 #[derive(Clone, Debug)]
@@ -95,6 +113,15 @@ pub struct Train {
     /// What it has earned and what it has cost to run, this year and in all.
     pub year: Account,
     pub total: Account,
+    /// The station it was sent back to, before it goes on with its route.
+    pub refuge: Option<StationId>,
+    /// Whether it waits for trains that wait for it.
+    pub locked: bool,
+    /// For how many seconds that has been so.
+    pub(crate) locking: u32,
+    /// This month's and earlier months' traffic, the last one first.
+    pub month: Month,
+    pub months: Vec<Month>,
     /// The network's epoch when it last asked to go on.
     pub(crate) asked: Option<u64>,
 }
@@ -183,10 +210,13 @@ impl Train {
 
     /// Where its front comes to stand if it gets no more track. `target` is the platform it
     /// goes to; anywhere else it keeps clear of the junction ahead.
-    pub(crate) fn halt(&self, network: &Network, target: Option<SegmentId>) -> f64 {
+    pub(crate) fn halt(&self, network: &Network, target: Option<StationId>) -> f64 {
         let last = self.trail.last().expect("a train stands on track");
-        let short = if Some(last.segment) == target {
+        let station = network.segments[&last.segment].station;
+        let short = if station.is_some() && station == target {
             PLATFORM_END
+        } else if network.signal_after(*last).is_some() {
+            SIGNAL_STOP
         } else {
             FOULING
         };
@@ -271,6 +301,28 @@ impl Train {
         network.epoch += 1;
     }
 
+    /// Whether it stands and waits for track.
+    #[must_use]
+    pub fn waits(&self) -> bool {
+        self.hold.is_some() && self.running && self.speed < 0.5
+    }
+
+    /// Turns round where it stands and goes back to `refuge`. The track it held ahead is free.
+    pub(crate) fn turn_back(&mut self, network: &mut Network, id: TrainId, refuge: StationId) {
+        let tail = self.front - self.length();
+        self.front = self.trail_length(network) - tail;
+        self.trail = self.trail.iter().rev().map(|leg| leg.reversed()).collect();
+        self.speed = 0.0;
+        self.refuge = Some(refuge);
+        self.running = true;
+        self.hold = None;
+        self.locked = false;
+        self.locking = 0;
+        self.asked = None;
+        self.release(network, id);
+        network.epoch += 1;
+    }
+
     /// Follows a segment that was cut in two: what was before the cut keeps its ID.
     pub(crate) fn follow_split(&mut self, cut: SegmentId, rest: SegmentId) {
         self.trail = self
@@ -305,6 +357,8 @@ impl Train {
             Doing::Standing { station, since } => since << 20 | u64::from(station.0),
             Doing::Travelling => u64::MAX,
         });
+        hasher.word(self.refuge.map_or(0, |station| u64::from(station.0)));
+        hasher.word(u64::from(self.month.carried) << 32 | u64::from(self.month.waited));
         for leg in &self.trail {
             hasher.word(u64::from(leg.segment.0) << 1 | u64::from(leg.forward));
         }

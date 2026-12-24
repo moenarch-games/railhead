@@ -4,7 +4,7 @@
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 
-use crate::bridge::{self, Bridge, Section};
+use crate::bridge::{self, Bridge, Opening, Section};
 use crate::geometry::Path;
 use crate::terrain::Terrain;
 
@@ -35,8 +35,8 @@ const SPACING: f64 = 10.0;
 pub const HALF_FORMATION: f64 = 4.0;
 pub const BANK: f64 = 1.5;
 
-const RAILS_PER_METRE: f64 = 45.0;
-const EARTH_PER_CUBIC_METRE: f64 = 0.8;
+pub(crate) const RAILS_PER_METRE: f64 = 45.0;
+pub(crate) const EARTH_PER_CUBIC_METRE: f64 = 0.8;
 
 /// Why something cannot be built or done, in the player's terms.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,6 +76,23 @@ pub enum Refusal {
     OnABridge,
     OffTheMap,
     TrackInTheWay,
+    /// It would cross other track at `angle` radians.
+    CrossesTooFlat {
+        angle: f64,
+        least: f64,
+    },
+    /// Other track is crossed too near a junction, a signal, a station or a track's end.
+    CrossesTooNear {
+        needed: f64,
+    },
+    /// The rails would be only `over` metres above the track they cross.
+    LowOverTrack {
+        over: f64,
+    },
+    /// A support of the bridge above stands where the track would go.
+    PierInTheWay,
+    /// Track crosses here on the level.
+    CrossingHere,
     BuildingInTheWay(String),
     JunctionFull,
     NoTrackHere,
@@ -87,6 +104,16 @@ pub enum Refusal {
         needed: f64,
     },
     StationHere,
+    SignalHere,
+    NoSignalHere,
+    /// Not so near a junction or a crossing.
+    SignalTooNear {
+        needed: f64,
+    },
+    /// A second track is there already.
+    Doubled,
+    /// No track runs beside this one.
+    NoTrackBeside,
     TrainInTheWay,
     TooExpensive {
         price: Money,
@@ -105,6 +132,10 @@ pub enum Refusal {
     },
     StationBusy,
     OnTheLine,
+    /// The train is moving.
+    Moving,
+    /// No station lies behind the train.
+    NoWayBack,
     GameOver,
 }
 
@@ -156,6 +187,24 @@ impl std::fmt::Display for Refusal {
             Self::OnABridge => write!(f, "Not on a bridge: go to where the track is on the ground"),
             Self::OffTheMap => write!(f, "The map ends here"),
             Self::TrackInTheWay => write!(f, "Other track is in the way: join it or keep clear"),
+            Self::CrossesTooFlat { angle, least } => write!(
+                f,
+                "Too flat a crossing: {:.0} degrees, it needs {:.0}",
+                angle.to_degrees(),
+                least.to_degrees()
+            ),
+            Self::CrossesTooNear { needed } => write!(
+                f,
+                "Too near a junction, a signal or a track's end: cross other track {needed:.0} m from it"
+            ),
+            Self::LowOverTrack { over } => write!(
+                f,
+                "Too low: the rails would be {:.0} m over the other track, trains need {:.0} m; begin the climb earlier",
+                over.max(0.0),
+                crate::crossing::OVER
+            ),
+            Self::PierInTheWay => write!(f, "A support of the bridge above is in the way"),
+            Self::CrossingHere => write!(f, "Not on a crossing: go to plain track"),
             Self::BuildingInTheWay(name) => write!(f, "{name} is in the way"),
             Self::JunctionFull => write!(f, "No more track can join here"),
             Self::NoTrackHere => write!(f, "There is no track here"),
@@ -172,6 +221,17 @@ impl std::fmt::Display for Refusal {
                 )
             }
             Self::StationHere => write!(f, "A station is here"),
+            Self::SignalHere => write!(f, "A signal is here"),
+            Self::NoSignalHere => write!(f, "There is no signal here"),
+            Self::SignalTooNear { needed } => write!(
+                f,
+                "Too near a junction or a crossing: a signal stands {needed:.0} m from it, so that a train before it keeps clear"
+            ),
+            Self::Doubled => write!(f, "This track is double already"),
+            Self::NoTrackBeside => write!(
+                f,
+                "No second track here: a crossover joins two tracks side by side"
+            ),
             Self::TrainInTheWay => write!(f, "A train is here"),
             Self::TooExpensive { price, cash } => write!(
                 f,
@@ -187,6 +247,8 @@ impl std::fmt::Display for Refusal {
             Self::NoWay { from, to } => write!(f, "No track leads from {from} to {to}"),
             Self::StationBusy => write!(f, "Another train stands in the station"),
             Self::OnTheLine => write!(f, "The train must stand in a station first"),
+            Self::Moving => write!(f, "The train is moving"),
+            Self::NoWayBack => write!(f, "No station lies behind the train"),
             Self::GameOver => write!(f, "The company is no more"),
         }
     }
@@ -292,6 +354,16 @@ pub struct Ends {
     pub end: Option<f64>,
 }
 
+/// What track that is crossed asks of the rails that cross it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pin {
+    /// The rails meet others at `height`, `along` metres in.
+    Level { along: f64, height: f64 },
+    /// From `opening.from` to `opening.to` the rails are at least at `height` on a bridge
+    /// without a support.
+    Over { opening: Opening, height: f64 },
+}
+
 /// How high between the lowest and the highest sensible profile the surveyor tries to go.
 const TRIES: [f64; 4] = [0.5, 0.7, 0.85, 1.0];
 
@@ -306,6 +378,25 @@ const TRIES: [f64; 4] = [0.5, 0.7, 0.85, 1.0];
 ///
 /// Why the track cannot be built.
 pub fn survey(land: &Terrain, path: Path, limit: f64, ends: Ends) -> Result<Survey, Refusal> {
+    survey_across(land, path, limit, ends, &[])
+}
+
+/// Two tracks crossed on the level may differ this much in height where the way between them is
+/// too short to climb it: the crossing is packed up to both.
+const LEVEL_SLACK: f64 = 0.05;
+
+/// Surveys `path` as [`survey`] does where it crosses other track, which `pins` tell of.
+///
+/// # Errors
+///
+/// Why the track cannot be built.
+pub fn survey_across(
+    land: &Terrain,
+    path: Path,
+    limit: f64,
+    ends: Ends,
+    pins: &[Pin],
+) -> Result<Survey, Refusal> {
     let length = path.length();
     if length < MIN_LENGTH {
         return Err(Refusal::TooShort);
@@ -331,15 +422,41 @@ pub fn survey(land: &Terrain, path: Path, limit: f64, ends: Ends) -> Result<Surv
         }
         ground.push(land.height(at));
     }
-    if let (Some(start), Some(end)) = (ends.start, ends.end) {
-        let needed = (end - start).abs() / length;
-        if needed > limit + 1e-9 {
+    // The places whose height is given: from index to index, for a crossing lies between two,
+    // and how far along it is.
+    let mut fixed: Vec<(usize, usize, f64, f64)> = Vec::new();
+    fixed.extend(ends.start.map(|height| (0, 0, height, 0.0)));
+    for pin in pins {
+        if let Pin::Level { along, height } = pin {
+            let place = along / step;
+            let last = (place.ceil() as usize).min(steps);
+            fixed.push((place.floor() as usize, last, *height, *along));
+        }
+    }
+    fixed.extend(ends.end.map(|height| (steps, steps, height, length)));
+    fixed.sort_by(|a, b| a.3.total_cmp(&b.3));
+    for pair in fixed.windows(2) {
+        let (climb, apart) = ((pair[1].2 - pair[0].2).abs(), pair[1].3 - pair[0].3);
+        if climb > limit * apart + LEVEL_SLACK {
             return Err(Refusal::TooSteep {
-                slope: needed,
+                slope: climb / apart.max(step),
                 limit,
-                depth: (end - start).abs(),
+                depth: climb,
             });
         }
+    }
+    let openings: Vec<Opening> = pins
+        .iter()
+        .filter_map(|pin| match pin {
+            Pin::Over { opening, .. } => Some(*opening),
+            Pin::Level { .. } => None,
+        })
+        .collect();
+    if openings
+        .iter()
+        .any(|opening| opening.from < step || opening.to > length - step)
+    {
+        return Err(Refusal::CrossesTooNear { needed: 2.0 * step });
     }
     let rise = limit * step;
     // The highest profile nowhere over `heights`, and the lowest nowhere under them.
@@ -401,6 +518,15 @@ pub fn survey(land: &Terrain, path: Path, limit: f64, ends: Ends) -> Result<Surv
             }
         })
         .collect();
+    for pin in pins {
+        if let Pin::Over { opening, height } = pin {
+            let from = (opening.from / step).floor() as usize;
+            let to = ((opening.to / step).ceil() as usize).min(steps);
+            for least in &mut least[from..=to] {
+                *least = least.max(*height);
+            }
+        }
+    }
     lift(&mut least);
 
     let mut best: Result<Survey, Refusal> = Err(Refusal::NoTrackHere);
@@ -409,14 +535,26 @@ pub fn survey(land: &Terrain, path: Path, limit: f64, ends: Ends) -> Result<Surv
             .map(|i| (below[i] + (above[i] - below[i]) * share).max(least[i]))
             .collect();
         // Track that must meet other track bends towards it as steeply as it may.
-        for (fixed, from_end) in [(ends.start, false), (ends.end, true)] {
-            let Some(fixed) = fixed else { continue };
+        for (first, last, fixed, _) in &fixed {
             for (i, height) in heights.iter_mut().enumerate() {
-                let away = if from_end { steps - i } else { i } as f64;
+                let away = (first.saturating_sub(i) + i.saturating_sub(*last)) as f64;
                 *height = height.clamp(fixed - rise * away, fixed + rise * away);
             }
         }
-        let survey = build(&path, &ground, heights, level, limit);
+        let low = pins.iter().find_map(|pin| {
+            let Pin::Over { opening, height } = pin else {
+                return None;
+            };
+            let along = 0.5 * (opening.from + opening.to);
+            let over = heights[(along / step).round() as usize] - height;
+            (over < -0.05).then_some(Refusal::LowOverTrack {
+                over: over + crate::crossing::OVER,
+            })
+        });
+        let survey = match low {
+            Some(refusal) => Err(refusal),
+            None => build(&path, &ground, heights, level, limit, &openings),
+        };
         let better = match (&survey, &best) {
             (Ok(new), Ok(old)) => new.price < old.price,
             (Ok(_), Err(_)) => true,
@@ -458,6 +596,7 @@ fn build(
     heights: Vec<f64>,
     water_level: f64,
     limit: f64,
+    openings: &[Opening],
 ) -> Result<Survey, Refusal> {
     let length = path.length();
     let last = heights.len() - 1;
@@ -485,6 +624,7 @@ fn build(
         ground,
         rails: &heights,
         water_level,
+        openings,
     };
     let (bridges, spanned) = section.bridges(path)?;
     let (mut earth, mut highest) = (0.0, 0.0f64);

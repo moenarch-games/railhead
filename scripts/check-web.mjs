@@ -3,7 +3,7 @@
 //   node scripts/check-web.mjs PLAYWRIGHT_DIRECTORY OUTPUT_DIRECTORY [URL]
 //
 // With target/shots/game.json, which the client's --screenshot writes, it then goes on with that
-// game and builds in it, a bridge too.
+// game and builds in it: a bridge, track with a second one beside it, and a signal.
 //
 // Fails if the page reports an error or never draws. Chromium has no WebGPU here, so this looks at
 // the WebGL 2 page, drawn on the CPU.
@@ -88,29 +88,41 @@ try {
     await frames(3);
     await click(640, 395);
     await picture("resumed");
-    // A station in the open, then the first train in the list.
-    await press("KeyB");
-    await click(560, 300);
-    await picture("built");
-    // Track across the river, where --screenshot found a place for it. The save, which the
-    // menu writes, shows that it was built.
-    const crossing = await readFile(join(shots, "bridge.json"), "utf8").then(JSON.parse, () => null);
-    if (crossing) {
+    // What --screenshot found places for. The save, which the menu writes, shows what was built.
+    const places = JSON.parse(await readFile(join(shots, "clicks.json"), "utf8"));
+    const count = (text, kind) =>
+      JSON.parse(text).commands.filter(([, command]) => command[kind]).length;
+    const build = async (key, name, kind, clicks) => {
+      if (!clicks) return problems.push(`--screenshot found no place for the ${name}`);
       await press("Escape");
-      await press("KeyT");
-      await click(...crossing[0]);
-      await page.mouse.move(...crossing[1]);
-      await picture("bridge-planned");
-      await click(...crossing[1]);
-      await picture("bridge-built");
-      const laid = () => page.evaluate(() =>
-        JSON.parse(localStorage.getItem("railhead/game.json")).commands
-          .filter(([, command]) => command.LayTrack).length);
-      const before = JSON.parse(save).commands.filter(([, command]) => command.LayTrack).length;
-      // The menu, and back to the game.
-      await click(1227, 33);
-      await click(640, 392);
-      if ((await laid()) <= before) problems.push("the bridge was not built");
+      await press(key);
+      for (const at of clicks.slice(0, -1)) await click(...at);
+      await page.mouse.move(...clicks.at(-1));
+      await picture(`${name}-planned`);
+      await click(...clicks.at(-1));
+      await picture(`${name}-built`);
+      expected[kind] = (expected[kind] ?? count(save, kind)) + 1;
+    };
+    const expected = {};
+    await build("KeyT", "bridge", "LayTrack", places.bridge);
+    await press("Escape");
+    await build("KeyT", "track", "LayTrack", places.track);
+    await press("Escape");
+    // The second track beside a part of the line, as the places were found.
+    await press("KeyN");
+    await press("KeyO");
+    await build("KeyN", "second", "LaySecond", places.second && [places.second]);
+    await build("KeyF", "signal", "PlaceSignal", places.signal && [places.signal]);
+    await press("Escape");
+    await press("KeyV");
+    await picture("traffic");
+    await press("KeyV");
+    // The menu, and back to the game.
+    await click(1227, 33);
+    await click(640, 392);
+    const saved = await page.evaluate(() => localStorage.getItem("railhead/game.json"));
+    for (const [kind, wanted] of Object.entries(expected)) {
+      if (count(saved, kind) !== wanted) problems.push(`${kind}: ${count(saved, kind)}, not ${wanted}`);
     }
     await press("Escape");
     await press("Digit1");

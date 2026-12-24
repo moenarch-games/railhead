@@ -1,5 +1,6 @@
 //! Lets the scripted player play the scenario on the seeds from the first to the second argument
-//! and prints a line for each, and what they add up to.
+//! and prints a line for each, and what they add up to. The third argument is how many play at
+//! once, the fourth another target in thousands of pounds; `single` after it forbids double track.
 use railhead_sim::autoplay::Manager;
 use railhead_sim::cargo::Cargo;
 use railhead_sim::replay::Session;
@@ -7,9 +8,19 @@ use railhead_sim::scenario::{Outcome, Scenario};
 use railhead_sim::survey::POUND;
 use railhead_sim::world::MONTH;
 
-fn play(seed: u64) -> (Outcome, u64, usize, String) {
-    let mut session = Session::new(seed, Scenario::FIRST_PAYING_LINE);
+struct Played {
+    outcome: Outcome,
+    month: u64,
+    bridges: usize,
+    doubled: usize,
+    signals: usize,
+    line: String,
+}
+
+fn play(seed: u64, scenario: Scenario, single: bool) -> Played {
+    let mut session = Session::new(seed, scenario);
     let mut manager = Manager::default();
+    manager.single = single;
     while session.world.outcome == Outcome::Open {
         if session.world.tick.is_multiple_of(200) {
             manager.manage(&mut session);
@@ -32,14 +43,25 @@ fn play(seed: u64) -> (Outcome, u64, usize, String) {
         .map(|(sum, name)| format!("{name} {sum}k"))
         .collect();
     let month = world.tick / MONTH;
+    let doubled = |segment: &&railhead_sim::track::Segment| segment.running == Some(true);
+    let doubled = world.network.segments.values().filter(doubled).count();
+    let signals = world.network.signals().count();
     let line = format!(
-        "seed {seed:4}: {:?} in month {month}, {} stations, {} trains, {count} bridges of {length:.0} m; {}",
+        "seed {seed:4}: {:?} in month {month} with £{}k, {} stations, {} trains, {count} bridges of {length:.0} m, {signals} signals; {}",
         world.outcome,
+        world.profit() / POUND / 1000,
         world.stations.len(),
         world.trains.len(),
         earned.join(", ")
     );
-    (world.outcome, month, count, line)
+    Played {
+        outcome: world.outcome,
+        month,
+        bridges: count,
+        doubled,
+        signals,
+        line,
+    }
 }
 
 fn main() {
@@ -51,13 +73,16 @@ fn main() {
     };
     let (first, last) = (number(1), number(40));
     let threads = number(3);
+    let mut scenario = Scenario::FIRST_PAYING_LINE;
+    scenario.target = number((scenario.target / POUND / 1000) as u64) as i64 * 1000 * POUND;
+    let single = numbers.next().is_some();
     let mut played = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
             .map(|worker| {
                 scope.spawn(move || {
                     (first..=last)
                         .filter(|seed| seed % threads == worker)
-                        .map(|seed| (seed, play(seed)))
+                        .map(|seed| (seed, play(seed, scenario, single)))
                         .collect::<Vec<_>>()
                 })
             })
@@ -68,19 +93,22 @@ fn main() {
         played.flatten().collect::<Vec<_>>()
     });
     played.sort_by_key(|(seed, _)| *seed);
-    for (_, (.., line)) in &played {
-        println!("{line}");
+    for (_, played) in &played {
+        println!("{}", played.line);
     }
     let mut months: Vec<u64> = played
         .iter()
-        .filter(|(_, played)| played.0 == Outcome::Won)
-        .map(|(_, played)| played.1)
+        .filter(|(_, played)| played.outcome == Outcome::Won)
+        .map(|(_, played)| played.month)
         .collect();
     months.sort_unstable();
-    let bridged = played.iter().filter(|(_, played)| played.2 > 0).count();
+    let count = |test: fn(&Played) -> bool| played.iter().filter(|(_, p)| test(p)).count();
     println!(
-        "{} seeds: {} won, months {months:?}; {bridged} with a bridge",
+        "{} seeds: {} won, months {months:?}; {} with a bridge, {} with double track, {} with signals",
         played.len(),
-        months.len()
+        months.len(),
+        count(|p| p.bridges > 0),
+        count(|p| p.doubled > 0),
+        count(|p| p.signals > 0)
     );
 }

@@ -5,13 +5,13 @@ terrain, connect towns and industries, buy trains, set their routes and make the
 
 **Play it in the browser: <https://moenarch-games.github.io/railhead/>**
 
-![A train at a station by the river](docs/station.png)
+![A junction signal lets a train out of a station with two tracks](docs/junction.jpg)
 
-![Coal leaves a colliery's station](docs/coal.png)
+![One line crosses over another](docs/over-crossing.jpg)
 
 ## How to play
 
-It is 1838 and you have £250,000. Make £150,000 of operating profit within five years; three months
+It is 1838 and you have £250,000. Make £400,000 of operating profit within five years; three months
 in debt end the company.
 
 1. **Build a station** (`B`) by the iron mine and another by the ironworks. The label tells what a
@@ -28,6 +28,22 @@ in debt end the company.
    as well as ore makes nearly twice the ironware: bring both lines to one works and send its ironware
    on. Goods come to the station a train fetches them from. A second train on a single line needs a
    passing loop (`L`) to meet the first.
+5. **Double the line** once its trains wait for each other. `N` and a click beside a track lay a second
+   one along it, round its curves and over its bridges, with a platform at each station and a
+   crossover before it; `O` takes the whole line or 600 m. New track can be laid double from the start.
+   Trains keep left. `C` joins two tracks that lie side by side wherever you want it.
+6. **Divide it with signals** (`F`), so that trains follow each other, one to a block. A signal faces one
+   way and closes the track to trains from the other, unless another signal faces them. `R` chooses the
+   kind: a **block signal** opens when the block behind it is clear, a **junction signal** only when the
+   train can also leave that block, so it never stands across a junction, a crossing or a station. `O`
+   sets one signal or a row of them. Click a signal again to take it away. Track without signals goes on
+   working by itself.
+7. **Cross other lines** by laying track across them, over them on a bridge or on the level (`O`). A
+   crossing on the level is cheap, but only one line has it at a time.
+8. **Look at the traffic** (`V`): the blocks on the map, red where a train holds one, what each line
+   carries month by month, how much of their time its trains wait, and where. A waiting train says at
+   which signal it stands and for which train. When trains have locked each other in, the game says so
+   and offers what gets them out.
 
 Pay grows with the distance as the crow flies and falls with the time taken, so gentle, straight
 lines earn. The title page picks the map: every number is another one, and `?seed=N` in the page's
@@ -40,6 +56,9 @@ address opens it.
 | Come nearer, go farther | wheel, `Page Up`, `Page Down` |
 | Pause, set the speed | `Space`, `1` `2` `3` |
 | Take track up | `X` |
+| Second track, crossover, signal | `N`, `C`, `F` |
+| Change what the tool builds | `R`, `O` |
+| Traffic and blocks | `V` |
 | Drop what is in hand | `Escape` |
 | Help, sound, shadows | `H` |
 

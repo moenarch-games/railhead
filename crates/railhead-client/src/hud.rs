@@ -2,17 +2,26 @@
 //! news, and the pages before and after a game.
 use glam::{DVec2, DVec3, Vec2};
 use railhead_sim::bridge::SpanKind;
+use railhead_sim::build::Works;
 use railhead_sim::cargo::{Cargo, PerCargo, Wagon};
 use railhead_sim::command::{Command, StationSite};
+use railhead_sim::crossing::Crossing;
+use railhead_sim::double::Crossover;
 use railhead_sim::places::Recipe;
 use railhead_sim::scenario::Outcome;
+use railhead_sim::signal::SignalKind;
+use railhead_sim::survey::{Refusal, Survey};
 use railhead_sim::track::{StationId, TrainId};
-use railhead_sim::train::{Doing, Hold, MAX_WAGONS, Stop, Train, price_of};
+use railhead_sim::traffic::{Aspect, Month, sum};
+use railhead_sim::train::{Doing, MAX_WAGONS, Stop, price_of};
 use railhead_sim::world::{REACH, World};
 
 use crate::controls::Controls;
-use crate::game::{Chosen, GRADIENTS, Game, Page, Tool, pounds};
+use crate::game::{
+    Chosen, EVERY, GRADIENTS, Game, Page, STRETCH, Settings, Tool, front, post_at, pounds,
+};
 use crate::store::Options;
+use crate::traffic::{self, status};
 use crate::ui::{Align, Area, BRASS, FADED, GREEN, INK, PAPER, RED, Ui};
 
 const MONTHS: [&str; 12] = [
@@ -36,12 +45,15 @@ pub fn draw(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Opt
             tools(ui, game, controls);
             chosen(ui, game);
             trains(ui, game);
-            if options.hints() {
+            if game.traffic && game.chosen.is_none() {
+                traffic_panel(ui, game);
+            } else if options.hints() {
                 first_steps(ui, game, options);
             }
             end(ui, game);
             // The names lie under the panels, but the panels take the pointer first.
             let panels = ui.items.split_off(first);
+            signals(ui, game);
             names(ui, game);
             ui.items.extend(panels);
             beside_pointer(ui, game);
@@ -92,6 +104,12 @@ fn top(ui: &mut Ui, game: &mut Game, controls: &Controls) {
     if ui.button(bar.right(66.0), &help, false) {
         game.page = Page::Help;
     }
+    bar.right(6.0);
+    let label = format!("Traffic {}", controls.name("traffic"));
+    if ui.button(bar.right(80.0), &label, game.traffic) {
+        game.traffic ^= true;
+        game.chosen = None;
+    }
     bar.right(18.0);
     for (index, label) in [(3, "8x"), (2, "3x"), (1, "1x"), (0, "Pause")] {
         let width = if index == 0 { 60.0 } else { 40.0 };
@@ -107,10 +125,13 @@ fn tools(ui: &mut Ui, game: &mut Game, controls: &Controls) {
         (Tool::Look, "Look", "cancel"),
         (Tool::Track, "Track", "track"),
         (Tool::Station, "Station", "station"),
-        (Tool::Loop, "Passing loop", "loop"),
+        (Tool::Loop, "Loop", "loop"),
+        (Tool::Second, "Second track", "second"),
+        (Tool::Crossover, "Crossover", "crossover"),
+        (Tool::Signal, "Signal", "signal"),
         (Tool::Remove, "Take up", "remove"),
     ];
-    let widths = [72.0, 82.0, 92.0, 124.0, 92.0];
+    let widths = [58.0, 76.0, 88.0, 72.0, 122.0, 106.0, 82.0, 92.0];
     let total: f32 = widths.iter().map(|width| width + 6.0).sum::<f32>() + 10.0;
     let mut bar = Area::new((ui.size.x - total) / 2.0, ui.size.y - 58.0, total, 48.0);
     ui.panel(bar);
@@ -147,12 +168,41 @@ fn tools(ui: &mut Ui, game: &mut Game, controls: &Controls) {
             "Click beside a track, on the side where the loop shall lie. Trains can meet there."
                 .to_string()
         }
-        (Tool::Remove, _) => "Click a track to take it up. Part of its price comes back.".into(),
+        (Tool::Second, _) => {
+            "Click beside a track, on the side where the second one shall lie. It takes the stations along."
+                .to_string()
+        }
+        (Tool::Crossover, _) => {
+            "Click one of two tracks that lie side by side where trains shall change over.".to_string()
+        }
+        (Tool::Signal, _) => match game.settings.signal {
+            SignalKind::Block => {
+                "Trains pass it when the block behind it is clear. Click it again to take it away."
+            }
+            SignalKind::Junction => {
+                "Trains pass it only if they can also leave the block behind it: before junctions."
+            }
+        }
+        .to_string(),
+        (Tool::Remove, _) => {
+            "Click a track or a signal to take it up. Part of its price comes back.".into()
+        }
     };
-    let track = game.tool == Tool::Track;
-    let width = ui.width(&hint, 15.0) + 32.0;
-    let extra = if track { 38.0 } else { 0.0 };
-    let width = width.max(if track { 430.0 } else { 0.0 });
+    let choices = choices(game, controls);
+    let wide = |choice: &Choice| {
+        let options = choice.options.iter();
+        ui.width(&choice.label, 14.0)
+            + 10.0
+            + options
+                .map(|(label, _)| ui.width(label, 15.0) + 24.0)
+                .sum::<f32>()
+    };
+    let row_width = choices
+        .iter()
+        .map(|choice| wide(choice) + 14.0)
+        .sum::<f32>();
+    let extra = if choices.is_empty() { 0.0 } else { 38.0 };
+    let width = (ui.width(&hint, 15.0) + 32.0).max(row_width + 16.0);
     let mut panel = Area::new(
         (ui.size.x - width) / 2.0,
         ui.size.y - 98.0 - extra,
@@ -160,21 +210,111 @@ fn tools(ui: &mut Ui, game: &mut Game, controls: &Controls) {
         34.0 + extra,
     );
     ui.panel(panel);
-    if track {
+    if !choices.is_empty() {
         let mut row = panel.row(38.0).inset(6.0);
-        row.at.x += (row.size.x - 400.0) / 2.0;
-        row.size.x = 400.0;
-        let label = format!("Steepest climb  {}", controls.name("gradient"));
-        ui.text(row.column(150.0), &label, 14.0, FADED, Align::Left);
-        for (index, gradient) in GRADIENTS.into_iter().enumerate() {
-            let label = format!("{:.0}%", gradient * 100.0);
-            if ui.button(row.column(54.0), &label, game.gradient == index) {
-                game.gradient = index;
+        row.column((row.size.x - row_width + 14.0) / 2.0);
+        for choice in choices {
+            let label = row.column(ui.width(&choice.label, 14.0) + 10.0);
+            ui.text(label, &choice.label, 14.0, FADED, Align::Left);
+            for (label, set) in choice.options {
+                let area = row.column(ui.width(&label, 15.0) + 18.0);
+                let mut after = game.settings;
+                set(&mut after);
+                if ui.button(area, &label, after == game.settings) {
+                    game.settings = after;
+                }
+                row.column(6.0);
             }
-            row.column(6.0);
+            row.column(14.0);
         }
     }
     ui.text(panel, &hint, 15.0, PAPER, Align::Center);
+}
+
+/// Something about the tool in hand that can be chosen, and what each choice makes of it.
+struct Choice {
+    label: String,
+    options: Vec<(String, Set)>,
+}
+
+type Set = Box<dyn Fn(&mut Settings)>;
+
+fn choices(game: &Game, controls: &Controls) -> Vec<Choice> {
+    let key = |label: &str, action: &str| format!("{label}  {}", controls.name(action));
+    fn one<T: Copy + 'static>(
+        label: String,
+        options: &[(&str, T)],
+        set: fn(&mut Settings, T),
+    ) -> Choice {
+        let options = options.iter().map(|(name, value)| {
+            let value = *value;
+            let set: Set = Box::new(move |all| set(all, value));
+            (name.to_string(), set)
+        });
+        Choice {
+            label,
+            options: options.collect(),
+        }
+    }
+    match game.tool {
+        Tool::Track => vec![
+            Choice {
+                label: key("Steepest climb", "gradient"),
+                options: (0..GRADIENTS.len())
+                    .map(|index| {
+                        let set: Set = Box::new(move |all| all.gradient = index);
+                        (format!("{:.0}%", GRADIENTS[index] * 100.0), set)
+                    })
+                    .collect(),
+            },
+            one(
+                key("Tracks", "option"),
+                &[("Single", false), ("Double", true)],
+                |all, double| all.double = double,
+            ),
+            one(
+                key("Other track", "rotate"),
+                &[("Over it", Crossing::Over), ("Level", Crossing::Level)],
+                |all, crossing| all.crossing = crossing,
+            ),
+        ],
+        Tool::Second => {
+            let part = format!("{STRETCH:.0} m of it");
+            vec![one(
+                key("How much", "option"),
+                &[("The whole line", true), (&part, false)],
+                |all, whole| all.whole = whole,
+            )]
+        }
+        Tool::Crossover => vec![one(
+            key("Leads", "rotate"),
+            &[
+                ("Both ways", Crossover::Both),
+                ("Away from here", Crossover::Out),
+                ("To here", Crossover::In),
+            ],
+            |all, shape| all.shape = shape,
+        )],
+        Tool::Signal => {
+            let row = format!("Every {EVERY:.0} m");
+            vec![
+                one(
+                    key("Kind", "rotate"),
+                    &[
+                        ("Block", SignalKind::Block),
+                        ("Junction", SignalKind::Junction),
+                    ],
+                    |all, signal| all.signal = signal,
+                ),
+                one(
+                    key("Place", "option"),
+                    &[("One", false), (&row, true)],
+                    |all, row| all.row = row,
+                ),
+            ]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// What a click here would do or why it cannot, beside the pointer.
@@ -184,57 +324,29 @@ fn beside_pointer(ui: &mut Ui, game: &Game) {
     };
     let mut lines = Vec::new();
     match plan {
-        Err(refusal) => lines.push((refusal.to_string(), RED)),
+        Err(refusal) => {
+            lines.push((refusal.to_string(), RED));
+            if matches!(
+                (command, refusal),
+                (Command::LaySecond { .. }, Refusal::TrainInTheWay)
+            ) {
+                let why = "It is on a loop that makes way for the second track: wait for it to go";
+                lines.push((why.into(), FADED));
+            }
+        }
         Ok(plan) => {
             let price = match command {
-                Command::Remove(_) => format!("{} back", pounds(-plan.price)),
+                Command::Remove(_) | Command::RemoveSignal(_) => {
+                    format!("{} back", pounds(-plan.price))
+                }
                 _ => pounds(plan.price),
             };
             lines.push((price, GREEN));
-            if let (Some(survey), false) =
-                (&plan.survey, matches!(command, Command::BuildStation(_)))
-            {
-                lines.push((
-                    format!(
-                        "{:.0} m, climbs up to {:.1}%",
-                        survey.path.length(),
-                        survey.profile.steepest() * 100.0
-                    ),
-                    PAPER,
-                ));
-                let radius = survey.path.tightest_radius();
-                if radius < 600.0 {
-                    lines.push((format!("Curve of {radius:.0} m slows trains"), FADED));
-                }
-                for bridge in &survey.bridges {
-                    let mut kinds: Vec<SpanKind> =
-                        bridge.spans.iter().map(|span| span.kind).collect();
-                    kinds.sort_unstable();
-                    kinds.dedup();
-                    let kinds: Vec<&str> = kinds.into_iter().map(SpanKind::name).collect();
-                    lines.push((
-                        format!(
-                            "Bridge of {:.0} m, {:.0} m high, {}",
-                            bridge.length(),
-                            bridge.height,
-                            kinds.join(" and ")
-                        ),
-                        BRASS,
-                    ));
-                }
-                if survey.bridge_price > 0 {
-                    let text = format!("{} of it for bridging", pounds(survey.bridge_price));
-                    lines.push((text, FADED));
-                }
-                if survey.deepest > 1.0 || survey.highest > 1.0 {
-                    lines.push((
-                        format!(
-                            "Cutting {:.0} m, embankment {:.0} m",
-                            survey.deepest, survey.highest
-                        ),
-                        FADED,
-                    ));
-                }
+            if !matches!(command, Command::BuildStation(_)) {
+                lines.extend(track_lines(&plan.surveys));
+            }
+            if let Some(works) = &plan.works {
+                lines.extend(works_lines(&game.session.world, command, works));
             }
         }
     }
@@ -269,6 +381,86 @@ fn beside_pointer(ui: &mut Ui, game: &Game) {
     }
 }
 
+/// What there is to say of new track.
+fn track_lines(surveys: &[Survey]) -> Vec<(String, u32)> {
+    let mut lines = Vec::new();
+    if surveys.is_empty() {
+        return lines;
+    }
+    let most = |of: fn(&Survey) -> f64| surveys.iter().map(of).fold(0.0, f64::max);
+    let length: f64 = surveys.iter().map(|survey| survey.path.length()).sum();
+    let steepest = most(|survey| survey.profile.steepest()) * 100.0;
+    lines.push((format!("{length:.0} m, climbs up to {steepest:.1}%"), PAPER));
+    let radii = surveys.iter().map(|survey| survey.path.tightest_radius());
+    let radius = radii.fold(f64::INFINITY, f64::min);
+    if radius < 600.0 {
+        lines.push((format!("Curve of {radius:.0} m slows trains"), FADED));
+    }
+    let bridges: Vec<_> = surveys.iter().flat_map(|survey| &survey.bridges).collect();
+    for bridge in bridges.iter().take(3) {
+        let mut kinds: Vec<SpanKind> = bridge.spans.iter().map(|span| span.kind).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        let kinds: Vec<&str> = kinds.into_iter().map(SpanKind::name).collect();
+        lines.push((
+            format!(
+                "Bridge of {:.0} m, {:.0} m high, {}",
+                bridge.length(),
+                bridge.height,
+                kinds.join(" and ")
+            ),
+            BRASS,
+        ));
+    }
+    if bridges.len() > 3 {
+        lines.push((format!("and {} more bridges", bridges.len() - 3), BRASS));
+    }
+    let bridging = surveys.iter().map(|survey| survey.bridge_price).sum();
+    if bridging > 0 {
+        let text = format!("{} of it for bridging", pounds(bridging));
+        lines.push((text, FADED));
+    }
+    let (deepest, highest) = (most(|survey| survey.deepest), most(|survey| survey.highest));
+    if deepest > 1.0 || highest > 1.0 {
+        let text = format!("Cutting {deepest:.0} m, embankment {highest:.0} m");
+        lines.push((text, FADED));
+    }
+    lines
+}
+
+/// What a plan does to the railway besides laying track.
+fn works_lines(world: &World, command: &Command, works: &Works) -> Vec<(String, u32)> {
+    let mut lines = Vec::new();
+    let before = &world.network.diamonds;
+    let is_new = |at: DVec2| before.iter().all(|old| old.at.distance(at) > 1.0);
+    let crossings = works.network.diamonds.iter();
+    match crossings.filter(|diamond| is_new(diamond.at)).count() {
+        0 => {}
+        1 => lines.push(("Crosses a track on the level".into(), BRASS)),
+        count => lines.push((format!("Crosses {count} tracks on the level"), BRASS)),
+    }
+    if let Command::PlaceSignal { kind, .. } = command {
+        let name = kind.name();
+        match works.posts.as_slice() {
+            [post] => {
+                let node = &works.network.nodes[&post.node];
+                let first = node.branches.iter().find(|b| b.ahead == post.ahead);
+                let blocks = &works.network.blocks;
+                let length: f64 = first.map_or(0.0, |first| {
+                    let ids = blocks.around(first.leg.segment).segments.iter();
+                    ids.map(|id| works.network.segments[id].length()).sum()
+                });
+                lines.push((format!("{name}: a block of {length:.0} m"), PAPER));
+                if node.signals.iter().flatten().count() < 2 {
+                    lines.push(("No train passes it the other way".into(), FADED));
+                }
+            }
+            posts => lines.push((format!("{} signals in a row", posts.len()), PAPER)),
+        }
+    }
+    lines
+}
+
 /// What a station at `at` would serve.
 fn served(world: &World, at: DVec2) -> Vec<String> {
     let mut lines = Vec::new();
@@ -295,6 +487,199 @@ fn waiting(amounts: &PerCargo) -> Vec<(Cargo, u32)> {
         .collect();
     list.sort_by_key(|(_, units)| std::cmp::Reverse(*units));
     list
+}
+
+/// Signals seen from afar as dots, round for a block signal and square for a junction signal, and
+/// how long trains have waited.
+fn signals(ui: &mut Ui, game: &Game) {
+    let world = &game.session.world;
+    let distance = game.camera.distance;
+    let over = |at: DVec2, up: f64| DVec3::new(at.x, world.land.height(at) + up, at.y);
+    let is_shown = game.shows_blocks();
+    if is_shown || distance > 260.0 {
+        // Close by the arms are plain to see.
+        let size = if distance > 1_800.0 { 6.0 } else { 9.0 };
+        for (post, signal) in world.network.signals() {
+            let node = &world.network.nodes[&post.node];
+            let at = post_at(&world.network, post);
+            let Some(at) = game
+                .camera
+                .project(DVec3::new(at.x, node.height + 9.0, at.y), ui.size)
+            else {
+                continue;
+            };
+            let color = match world.aspect(post) {
+                Aspect::Clear => 0x63d06a,
+                Aspect::Danger(_) => 0xe8402c,
+            };
+            let dot = |size: f32| Area {
+                at: at - size / 2.0,
+                size: Vec2::splat(size),
+            };
+            let round = match signal.kind {
+                SignalKind::Block => 0.5,
+                SignalKind::Junction => 0.0,
+            };
+            ui.fill(dot(size + 3.0), (size + 3.0) * round, INK, 1.0);
+            ui.fill(dot(size), size * round, color, 1.0);
+            if is_shown && distance < 700.0 {
+                let label = Area {
+                    at: at + Vec2::new(size, -9.0),
+                    size: Vec2::new(40.0, 18.0),
+                };
+                let number = signal.number.to_string();
+                let shade = Area {
+                    at: label.at + 1.0,
+                    ..label
+                };
+                ui.text(shade, &number, 14.0, INK, Align::Left);
+                ui.text(label, &number, 14.0, PAPER, Align::Left);
+            }
+        }
+    }
+    for train in world.trains.values().filter(|train| train.waits()) {
+        let seconds = traffic::waited(world, train);
+        if !train.locked && (!is_shown || seconds < 5) {
+            continue;
+        }
+        let at = over(front(&world.network, train), 14.0);
+        let Some(at) = game.camera.project(at, ui.size) else {
+            continue;
+        };
+        let (text, color) = if train.locked {
+            (format!("{} is locked in", train.name), RED)
+        } else {
+            (format!("waits {seconds} s"), BRASS)
+        };
+        let size = Vec2::new(ui.width(&text, 13.0) + 12.0, 19.0);
+        let area = Area {
+            at: at - size * Vec2::new(0.5, 1.0),
+            size,
+        };
+        ui.fill(area, 5.0, color, 0.95);
+        ui.text(area, &text, 13.0, INK, Align::Center);
+    }
+}
+
+/// What the lines carry, how much of their time the trains wait, and where.
+fn traffic_panel(ui: &mut Ui, game: &mut Game) {
+    let world = &game.session.world;
+    let lines = traffic::lines(world);
+    let queues = traffic::queues(world, 3);
+    let waiting = world.trains.values().filter(|train| train.waits()).count();
+    let about = match (world.trains.len(), waiting) {
+        (0, _) => "No trains yet".to_string(),
+        (1, 0) => "One train, not waiting".into(),
+        (count, 0) => format!("{count} trains, none waits now"),
+        (count, waiting) => format!("{count} trains, {waiting} waiting now"),
+    };
+    let shown = lines.len().min(5);
+    let waits = match queues.len() {
+        0 => 0.0,
+        count => 30.0 + 26.0 * count as f32,
+    };
+    let height = 78.0 + 40.0 * shown as f32 + 86.0 + waits + 56.0;
+    let (mut area, closed) = side_panel(ui, height, "Traffic", &about);
+    for line in lines.iter().take(shown) {
+        let mut row = area.row(40.0);
+        ui.text(row.row(18.0), &line.name, 14.0, PAPER, Align::Left);
+        let share = line.sum.waiting();
+        let trains = match line.trains.len() {
+            1 => "1 train".to_string(),
+            count => format!("{count} trains"),
+        };
+        let mut row = row.row(16.0);
+        ui.text(
+            row.right(92.0),
+            &format!("{:.0}% waiting", share * 100.0),
+            13.0,
+            busy(share),
+            Align::Right,
+        );
+        let text = format!("{trains}, {:.0} units a month", line.carried());
+        ui.text(row, &text, 13.0, FADED, Align::Left);
+    }
+    area.row(4.0);
+    let months = traffic::carried(world);
+    let label = "Units delivered, month by month";
+    ui.text(area.row(LINE), label, 14.0, BRASS, Align::Left);
+    bars(ui, area.row(56.0), &months);
+    if !queues.is_empty() {
+        area.row(8.0);
+        let label = "Where trains wait longest";
+        ui.text(area.row(LINE), label, 14.0, BRASS, Align::Left);
+    }
+    let mut picked = None;
+    for queue in &queues {
+        let mut row = area.row(26.0);
+        row.size.y = 23.0;
+        if row.contains(ui.pointer) {
+            ui.fill(row, 4.0, 0x36424a, 1.0);
+        }
+        if ui.take(row) {
+            picked = Some(queue.node);
+        }
+        let seconds = format!("{} s", queue.seconds);
+        ui.text(row.right(60.0), &seconds, 14.0, PAPER, Align::Right);
+        ui.text(row, &queue.name, 14.0, PAPER, Align::Left);
+    }
+    area.row(6.0);
+    let worst = lines
+        .iter()
+        .max_by(|a, b| a.sum.waiting().total_cmp(&b.sum.waiting()));
+    let advice = if let Some(line) = worst.filter(|line| line.sum.waiting() > 0.25) {
+        [
+            "Trains stand still much of their time.",
+            if !line.is_double {
+                "A second track and signals let more by."
+            } else if world.network.signals().next().is_none() {
+                "Signals let them follow each other."
+            } else {
+                "More signals may help, or fewer trains."
+            },
+        ]
+    } else {
+        [
+            "On the map: red is held by a train, amber",
+            "closed with it, other colours are free.",
+        ]
+    };
+    for text in advice {
+        ui.text(area.row(19.0), text, 13.0, FADED, Align::Left);
+    }
+    if let Some(at) = picked.and_then(|id| Some(world.network.nodes.get(&id)?.at)) {
+        game.camera.wanted = (at, game.camera.wanted.1.min(500.0));
+    }
+    if closed {
+        game.traffic = false;
+    }
+}
+
+/// The colour of a share of time spent waiting.
+fn busy(share: f64) -> u32 {
+    match share {
+        ..0.12 => GREEN,
+        ..0.3 => BRASS,
+        _ => RED,
+    }
+}
+
+/// A column for each month, as high as what it brought and coloured by the waiting in it.
+fn bars(ui: &mut Ui, mut area: Area, months: &[Month]) {
+    let most = months.iter().map(|month| month.carried).max().unwrap_or(0);
+    let labels = area.row(14.0);
+    let text = format!("most: {most}");
+    ui.text(labels, &text, 12.0, FADED, Align::Right);
+    let width = area.size.x / railhead_sim::traffic::REMEMBERED as f32;
+    for month in months {
+        let slot = area.column(width);
+        let high = slot.size.y * month.carried as f32 / most.max(1) as f32;
+        let bar = Area {
+            at: slot.at + Vec2::new(1.0, slot.size.y - high.max(2.0)),
+            size: Vec2::new(width - 3.0, high.max(2.0)),
+        };
+        ui.fill(bar, 2.0, busy(month.waiting()), 1.0);
+    }
 }
 
 /// The names of the places and stations over the map, and money as it is earned.
@@ -552,29 +937,6 @@ fn station(ui: &mut Ui, game: &mut Game, id: StationId) -> bool {
     closed
 }
 
-/// What a train is doing.
-fn status(world: &World, train: &Train) -> (String, u32) {
-    let next = train.route.get(train.next);
-    let next = next.and_then(|stop| world.stations.get(&stop.station));
-    let next = next.map_or("?", |station| station.name.as_str());
-    match (train.hold, train.doing) {
-        (Some(Hold::NoWay), _) => (format!("No track leads to {next}"), RED),
-        (Some(Hold::Line), _) => ("Waiting for the line ahead".into(), BRASS),
-        (None, Doing::Travelling) => (format!("On the way to {next}"), GREEN),
-        (None, Doing::Standing { station, .. }) => {
-            let here = world.stations.get(&station);
-            let here = here.map_or("a station", |station| station.name.as_str());
-            if train.route.len() < 2 {
-                (format!("Has no route yet, stands at {here}"), BRASS)
-            } else if train.running {
-                (format!("Loading at {here}"), GREEN)
-            } else {
-                (format!("Stopped at {here}"), FADED)
-            }
-        }
-    }
-}
-
 fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
     let world = &game.session.world;
     let train = &world.trains[&id];
@@ -583,7 +945,10 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
     let about = format!("{} {kind}, {units} of {room} units", train.wagons.len());
     let editing = game.route.as_ref().filter(|(of, _)| *of == id);
     let stops: Vec<Stop> = editing.map_or_else(|| train.route.clone(), |(_, stops)| stops.clone());
-    let height = 226.0 + 30.0 * stops.len().max(1) as f32;
+    // In a station it has nowhere to turn back to.
+    let waits = train.waits() && train.standing_at().is_none();
+    let extra = if waits { 36.0 } else { 0.0 };
+    let height = 226.0 + LINE + extra + 30.0 * stops.len().max(1) as f32;
     let (mut area, closed) = side_panel(ui, height, &train.name, &about);
     let (doing, color) = status(world, train);
     ui.text(area.row(LINE), &doing, 15.0, color, Align::Left);
@@ -596,6 +961,32 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
             pounds(account.spent)
         );
         ui.text(area.row(LINE), &text, 15.0, PAPER, Align::Left);
+    }
+    let (all, months) = sum(&train.months, 12);
+    let (all, months) = if months == 0 {
+        (train.month, 1)
+    } else {
+        (all, months)
+    };
+    let carried = f64::from(all.carried) / months as f64;
+    let share = all.waiting();
+    let text = format!(
+        "{carried:.0} units a month, waits {:.0}% of its time",
+        share * 100.0
+    );
+    let color = if share < 0.12 { PAPER } else { busy(share) };
+    ui.text(area.row(LINE), &text, 15.0, color, Align::Left);
+    let mut order = None;
+    if waits {
+        area.row(6.0);
+        let mut row = area.row(30.0);
+        if ui.button(row.column(110.0), "Turn back", train.locked) {
+            order = Some(Command::TurnBack(id));
+        }
+        row.column(6.0);
+        if train.locked && ui.button(row.column(120.0), "Lift it off", false) {
+            order = Some(Command::SellTrain(id));
+        }
     }
     area.row(8.0);
     let mut change: Option<Vec<Stop>> = None;
@@ -632,7 +1023,6 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
         game.route = (!adding).then(|| (id, stops.clone()));
     }
     row.column(6.0);
-    let mut order = None;
     if routed {
         let label = if running { "Stop" } else { "Start" };
         if ui.button(row.column(84.0), label, !running) {
@@ -882,7 +1272,7 @@ fn title(ui: &mut Ui, game: &mut Game) {
 }
 
 fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options) {
-    let mut area = middle(ui, 640.0, 426.0);
+    let mut area = middle(ui, 690.0, 536.0);
     let mut head = area.row(34.0);
     if ui.button(head.right(80.0), "Close", true) {
         game.page = Page::Play;
@@ -898,6 +1288,10 @@ fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options
         "Steep track costs less to build but slows a heavy train and burns more coal.".into(),
         "A bridge goes from bank to bank in one piece; it costs more the longer and higher it is.".into(),
         "Two trains never share a piece of track. On a single line they meet at stations and loops.".into(),
+        "A second track gives each way its own. It carries more trains once signals divide it: they".into(),
+        "follow each other, one to a block. A signal faces one way and closes the track to the other.".into(),
+        "Before a junction, a crossing or a station use a junction signal: it holds a train back until".into(),
+        "it can also leave the block, so that it never stands in the way of others.".into(),
         String::new(),
         "Drag the map to move it, drag with the right button to turn it, scroll to come nearer.".into(),
         format!(
@@ -906,12 +1300,16 @@ fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options
             key("turn_left"), key("turn_right"), key("pause")
         ),
         format!(
-            "{} lays track, {} builds a station, {} a passing loop, {} takes track up.",
-            key("track"), key("station"), key("loop"), key("remove")
+            "{} lays track, {} builds a station, {} a passing loop, {} takes track up, {} places signals.",
+            key("track"), key("station"), key("loop"), key("remove"), key("signal")
         ),
         format!(
-            "{} changes the steepest climb, {} turns a new station, {} drops what is in hand.",
-            key("gradient"), key("rotate"), key("cancel")
+            "{} lays a second track, {} joins two tracks, {} shows the traffic and the blocks.",
+            key("second"), key("crossover"), key("traffic")
+        ),
+        format!(
+            "{} changes the steepest climb, {} and {} the other choices, {} drops what is in hand.",
+            key("gradient"), key("rotate"), key("option"), key("cancel")
         ),
         "The game saves itself.".into(),
     ];

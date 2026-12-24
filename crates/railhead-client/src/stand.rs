@@ -104,12 +104,6 @@ impl Strip {
         }
     }
 
-    /// Where its middle is.
-    #[must_use]
-    pub fn middle(&self, world: &Drawn) -> Vec3 {
-        world.instance(self.shown).world_from_local.w_axis.xyz()
-    }
-
     pub fn focus(&self, world: &mut Drawn, levels: &Levels, eye: Vec3) {
         let mut place = world.instance(self.shown);
         let distance = place.world_from_local.w_axis.xyz().distance(eye) - self.half;

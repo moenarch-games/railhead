@@ -2,13 +2,16 @@
 use std::collections::BTreeMap;
 
 use glam::{DVec2, DVec3, Mat3, Mat4, Quat, Vec3, Vec4};
+use railhead_sim::command::Plan;
+use railhead_sim::double::SPACING;
 use railhead_sim::geometry::perp;
 use railhead_sim::places::SiteKind;
-use railhead_sim::survey::Survey;
+use railhead_sim::signal::{Post, SignalKind};
 use railhead_sim::terrain::{MAP_SIZE, Terrain};
-use railhead_sim::track::{Segment, SegmentId, TrainId};
+use railhead_sim::track::{Network, Segment, SegmentId, StationId, TrainId};
+use railhead_sim::traffic::Aspect;
 use railhead_sim::train::{Doing, ENGINE_LENGTH, TICKS_PER_SECOND, Train, WAGON_LENGTH};
-use railhead_sim::world::World;
+use railhead_sim::world::{Platform, World};
 use render_engine::material::{AlphaMode, Sampler, StandardMaterial, TextureData};
 use render_engine::mesh::MeshData;
 use render_engine::scene::{Ambient, Fog, FogFalloff, Scene, ShadowMapSizes, Sun, SunShadows};
@@ -17,9 +20,9 @@ use render_engine::world::{
     Appearance, Instance, InstanceId, MaterialId, MeshId, ShadowCasting, World as Drawn,
 };
 
-use crate::bridges;
+use crate::bridges::{self, Deck};
 use crate::camera::Camera;
-use crate::ground::{self, CHUNKS};
+use crate::ground::{self, Bed, CHUNKS};
 use crate::kit::{self, Kit};
 use crate::models::{self, PLATFORM_ASIDE, PLATFORM_UNIT};
 use crate::stand::{Stand, Strip, copy, seen};
@@ -35,6 +38,10 @@ const TOWER: f64 = 9.0;
 /// How far a water tower and a lever stand from the track they serve.
 const TOWER_ASIDE: f64 = 7.5;
 const LEVER_ASIDE: f64 = 4.5;
+/// How far a signal stands from its track, on the left of the trains it is for.
+const SIGNAL_ASIDE: f64 = 4.6;
+/// How far from the middle of a station the footbridge between its platforms stands.
+const FOOTBRIDGE_ALONG: f64 = 33.0;
 /// The camera moves this far before the levels are chosen again.
 const STEP: f32 = 2.0;
 /// Between trees that stand in a wood.
@@ -46,10 +53,47 @@ const PUFFS: usize = 160;
 /// How long a puff lasts, in game seconds.
 const PUFF_LIFE: f32 = 3.2;
 
+/// What decides how a segment is drawn.
+#[derive(PartialEq)]
+struct Look {
+    length: f64,
+    /// The station whose platform it has, on which side the platform is, which of the station's
+    /// platforms it is and how many there are.
+    platform: Option<(StationId, bool, usize, usize)>,
+    /// For each of its bridges the segment whose bridge stands on the same supports.
+    twins: Vec<Option<SegmentId>>,
+}
+
+impl Look {
+    fn of(sim: &World, id: SegmentId) -> Self {
+        let segment = &sim.network.segments[&id];
+        let platform = segment.station.and_then(|station| {
+            let platforms = &sim.stations.get(&station)?.platforms;
+            let index = platforms.iter().position(|p| p.segment == id)?;
+            Some((station, platforms[index].left, index, platforms.len()))
+        });
+        let twin = |index| bridges::twin(&sim.network, id, index).map(|(other, _)| other);
+        Self {
+            length: segment.length(),
+            platform,
+            twins: (0..segment.bridges.len()).map(twin).collect(),
+        }
+    }
+}
+
+/// A signal as drawn: its post, and the arm for each thing it can show.
+struct Semaphore {
+    post: Post,
+    stands: Stand,
+    danger: Stand,
+    clear: Stand,
+}
+
 /// A segment as drawn: what it looked like and its pieces.
 struct Laid {
-    length: f64,
-    station: bool,
+    look: Look,
+    /// The chunks of the ground it reshapes.
+    chunks: Vec<(usize, usize)>,
     pieces: Vec<Strip>,
     /// The platform, the station's buildings and the parts of bridges.
     parts: Vec<Stand>,
@@ -91,13 +135,18 @@ pub struct View {
     laid: BTreeMap<SegmentId, Laid>,
     /// Buffer stops where a line ends and levers where it branches.
     fittings: Vec<Stand>,
+    signals: Vec<Semaphore>,
+    /// The network's shape when it was drawn.
+    shape: Option<u64>,
     /// The rolling stock's instances, reused every frame.
     stock: Vec<InstanceId>,
     puffs: Vec<Puff>,
     drawn_puffs: Vec<InstanceId>,
     /// Game seconds until each engine's next puff.
     chuffs: BTreeMap<TrainId, f32>,
-    marks: Vec<(Mark, MeshId, MaterialId, InstanceId)>,
+    marks: Vec<(Mark, MeshId, InstanceId)>,
+    /// The materials of the marks by their colour.
+    inks: BTreeMap<u32, MaterialId>,
     /// What is planned and not built, in a colour one sees through.
     ghost: MaterialId,
     ghosts: Vec<InstanceId>,
@@ -156,11 +205,14 @@ impl View {
             trees: Vec::new(),
             laid: BTreeMap::new(),
             fittings: Vec::new(),
+            signals: Vec::new(),
+            shape: None,
             stock: Vec::new(),
             puffs: Vec::new(),
             drawn_puffs: Vec::new(),
             chuffs: BTreeMap::new(),
             marks: Vec::new(),
+            inks: BTreeMap::new(),
         };
         view.settle(world, sim);
         Ok(view)
@@ -181,6 +233,8 @@ impl View {
         for mut stand in stands.chain(self.fittings.drain(..)) {
             stand.show(world, false);
         }
+        self.take_signals(world);
+        self.shape = None;
         for mesh in self.owned.drain(..) {
             world.remove_mesh(mesh);
         }
@@ -300,50 +354,46 @@ impl View {
 
     /// Brings the track, the stations and the ground under them up to date.
     fn lay(&mut self, world: &mut Drawn, sim: &World) {
+        if self.shape == Some(sim.network.shape) {
+            return;
+        }
+        self.shape = Some(sim.network.shape);
         let segments = &sim.network.segments;
+        let looks: BTreeMap<SegmentId, Look> = segments
+            .keys()
+            .map(|id| (*id, Look::of(sim, *id)))
+            .collect();
         let mut changed: Vec<(usize, usize)> = Vec::new();
-        let same = |laid: &Laid, segment: &Segment| {
-            laid.length == segment.length() && laid.station == segment.station.is_some()
-        };
         let gone: Vec<SegmentId> = self
             .laid
             .iter()
-            .filter(|(id, laid)| segments.get(id).is_none_or(|segment| !same(laid, segment)))
+            .filter(|(id, laid)| looks.get(id) != Some(&laid.look))
             .map(|(id, _)| *id)
             .collect();
-        if gone.is_empty() && self.laid.len() == segments.len() {
-            return;
-        }
         for id in gone {
             let laid = self.laid.remove(&id).expect("it was just found");
-            for piece in &laid.pieces {
-                let at = piece.middle(world);
-                let chunk =
-                    |v: f32| ((f64::from(v) + MAP_SIZE / 2.0) / MAP_SIZE * CHUNKS as f64) as usize;
-                // A piece's origin is its middle: the chunks around it hold all of it.
-                let (column, row) = (chunk(at.x), chunk(at.z));
-                for row in row.saturating_sub(1)..=(row + 1).min(CHUNKS - 1) {
-                    for column in column.saturating_sub(1)..=(column + 1).min(CHUNKS - 1) {
-                        changed.push((column, row));
-                    }
-                }
-            }
+            changed.extend(&laid.chunks);
             lift(world, laid);
         }
-        for (id, segment) in segments {
-            if self.laid.contains_key(id) {
+        for (id, look) in looks {
+            if self.laid.contains_key(&id) {
                 continue;
             }
-            changed.extend(ground::touched(segment));
-            let laid = self.put(world, sim, segment);
-            self.laid.insert(*id, laid);
+            let laid = self.put(world, sim, id, look);
+            changed.extend(&laid.chunks);
+            self.laid.insert(id, laid);
         }
         changed.sort_unstable();
         changed.dedup();
         for (column, row) in changed {
-            let near: Vec<&Segment> = segments
-                .values()
-                .filter(|segment| ground::touched(segment).contains(&(column, row)))
+            let near: Vec<Bed> = self
+                .laid
+                .iter()
+                .filter(|(_, laid)| laid.chunks.contains(&(column, row)))
+                .map(|(id, laid)| {
+                    let side = laid.look.platform.map(|(_, left, ..)| left);
+                    (&segments[id], side)
+                })
                 .collect();
             let (mesh, _) = self.chunks[row * CHUNKS + column];
             let ground = ground::chunk(&sim.land, &sim.sites, &near, (column, row));
@@ -353,7 +403,8 @@ impl View {
         self.fit_out(world, sim);
     }
 
-    fn put(&self, world: &mut Drawn, sim: &World, segment: &Segment) -> Laid {
+    fn put(&self, world: &mut Drawn, sim: &World, id: SegmentId, look: Look) -> Laid {
+        let segment = &sim.network.segments[&id];
         let length = segment.length();
         let count = (length / PIECE).ceil().max(1.0) as usize;
         let pieces = (0..count)
@@ -376,59 +427,35 @@ impl View {
             })
             .collect();
         let mut parts = Vec::new();
-        for bridge in &segment.bridges {
-            for (name, place) in bridges::parts(|along| segment.rails(along), bridge, &sim.land) {
+        for (index, bridge) in segment.bridges.iter().enumerate() {
+            // Of two bridges on the same supports the older segment's has them.
+            let twin = bridges::twin(&sim.network, id, index);
+            let places = twin.as_ref().map(|(_, places)| places);
+            let beside = |support: usize| places.expect("it has a twin")[support];
+            let deck = match &twin {
+                None => Deck::Alone,
+                Some((other, _)) if id < *other => Deck::First(&beside),
+                Some(_) => Deck::Second,
+            };
+            let rails = |along| segment.rails(along);
+            for (name, place) in bridges::parts(rails, bridge, &sim.land, &deck) {
                 parts.push(self.stand(name, place));
             }
         }
-        if segment.station.is_some() {
-            // The platform is on the left of the way the segment runs.
-            let mut beside = |name: &str, along: f64, aside: f64, turned: bool, stretch: f64| {
-                let (at, _) = segment.rails(along);
-                let (_, heading) = segment.path.at(along);
-                let left = -perp(heading) * aside;
-                let at = at + DVec3::new(left.x, 0.0, left.y);
-                let facing = if turned { -heading } else { heading };
-                let size = Mat4::from_scale(Vec3::new(stretch as f32, 1.0, 1.0));
-                parts.push(self.stand(name, placed(at, facing) * size));
-            };
-            let (from, to) = (RAMP, length - RAMP - TOWER);
-            let count = ((to - from) / PLATFORM_UNIT).round().max(1.0);
-            let unit = (to - from) / count;
-            let middle = (count / 2.0).floor() + 0.5;
-            beside(
-                kit::STATION,
-                from + unit * middle,
-                PLATFORM_ASIDE,
-                false,
-                1.0,
-            );
-            for index in 0..count as usize {
-                let along = from + unit * (index as f64 + 0.5);
-                beside(
-                    kit::PLATFORM,
-                    along,
-                    PLATFORM_ASIDE,
-                    false,
-                    unit / PLATFORM_UNIT,
-                );
+        if let Some((station, left, index, _)) = look.platform {
+            for (name, place) in platform(segment, left, index == 0) {
+                parts.push(self.stand(name, place));
             }
-            beside(kit::PLATFORM_END, from, PLATFORM_ASIDE, true, 1.0);
-            beside(kit::PLATFORM_END, to, PLATFORM_ASIDE, false, 1.0);
-            beside(
-                kit::WATER_TOWER,
-                length - TOWER / 2.0,
-                TOWER_ASIDE,
-                false,
-                1.0,
-            );
+            if let Some(place) = footbridge(&sim.network, &sim.stations[&station].platforms, id) {
+                parts.push(self.stand(kit::FOOTBRIDGE, place));
+            }
         }
         for part in &mut parts {
             part.show(world, true);
         }
         Laid {
-            length,
-            station: segment.station.is_some(),
+            look,
+            chunks: ground::touched(segment),
             pieces,
             parts,
         }
@@ -486,9 +513,43 @@ impl View {
                         (kit::LEVER, placed(at, -perp(side)))
                     }
                 };
-                let mut fitting = self.stand(place.0, place.1);
-                fitting.show(world, true);
-                self.fittings.push(fitting);
+                self.fittings.push(self.stand(place.0, place.1));
+            }
+        }
+        for diamond in &sim.network.diamonds {
+            let [segment, _] = diamond.segments;
+            let (at, _) = sim.network.segments[&segment].rails(diamond.along[0]);
+            let (_, heading) = sim.network.segments[&segment].path.at(diamond.along[0]);
+            self.fittings
+                .push(self.stand(kit::DIAMOND, placed(at, heading)));
+        }
+        for fitting in &mut self.fittings {
+            fitting.show(world, true);
+        }
+        self.take_signals(world);
+        for (post, signal) in sim.network.signals() {
+            let (place, arm) = self.semaphore(&sim.network, post, signal.kind);
+            let mut stands = self.stand(kit::signal(signal.kind), place);
+            stands.show(world, true);
+            self.signals.push(Semaphore {
+                post,
+                stands,
+                danger: self.stand(kit::ARM_DANGER, arm),
+                clear: self.stand(kit::ARM_CLEAR, arm),
+            });
+        }
+    }
+
+    /// Where the signal at `post` stands and where its arm hangs.
+    fn semaphore(&self, network: &Network, post: Post, kind: SignalKind) -> (Mat4, Mat4) {
+        let place = signal_place(network, post);
+        (place, place * Mat4::from_translation(self.kit.arm(kind)))
+    }
+
+    fn take_signals(&mut self, world: &mut Drawn) {
+        for mut signal in self.signals.drain(..) {
+            for stand in [&mut signal.stands, &mut signal.danger, &mut signal.clear] {
+                stand.show(world, false);
             }
         }
     }
@@ -502,7 +563,9 @@ impl View {
         let trees = self.trees.iter_mut().map(|tree| &mut tree.stand);
         let parts = self.laid.values_mut().flat_map(|laid| &mut laid.parts);
         let others = self.buildings.iter_mut().chain(&mut self.fittings);
-        for stand in trees.chain(parts).chain(others) {
+        let signals = self.signals.iter_mut();
+        let signals = signals.flat_map(|s| [&mut s.stands, &mut s.danger, &mut s.clear]);
+        for stand in trees.chain(parts).chain(others).chain(signals) {
             stand.focus(world, eye);
         }
         for piece in self.laid.values().flat_map(|laid| &laid.pieces) {
@@ -515,6 +578,11 @@ impl View {
     pub fn update(&mut self, world: &mut Drawn, sim: &World, ahead: f64, seconds: f32, eye: DVec3) {
         self.focus(world, eye.as_vec3());
         self.lay(world, sim);
+        for signal in &mut self.signals {
+            let is_clear = sim.aspect(signal.post) == Aspect::Clear;
+            signal.clear.show(world, is_clear);
+            signal.danger.show(world, !is_clear);
+        }
         let mut shown = Vec::new();
         for (id, train) in &sim.trains {
             let first = shown.len();
@@ -605,15 +673,27 @@ impl View {
         });
     }
 
-    /// Shows the bridges of a plan where they would stand.
-    pub fn plan(&mut self, world: &mut Drawn, survey: Option<&Survey>, land: &Terrain) {
-        let bridges = survey.into_iter().flat_map(|survey| {
-            survey
-                .bridges
-                .iter()
-                .flat_map(|bridge| bridges::parts(|along| survey.rails(along), bridge, land))
-        });
-        let wanted: Vec<Instance> = bridges
+    /// Shows the bridges and the signals of a plan where they would stand.
+    pub fn plan(&mut self, world: &mut Drawn, plan: Option<&Plan>, land: &Terrain) {
+        let mut wanted = Vec::new();
+        for survey in plan.into_iter().flat_map(|plan| &plan.surveys) {
+            for bridge in &survey.bridges {
+                let rails = |along| survey.rails(along);
+                wanted.extend(bridges::parts(rails, bridge, land, &Deck::Alone));
+            }
+        }
+        if let Some(works) = plan.and_then(|plan| plan.works.as_ref()) {
+            for post in &works.posts {
+                let Some(signal) = works.network.signal(*post) else {
+                    continue;
+                };
+                let (place, arm) = self.semaphore(&works.network, *post, signal.kind);
+                wanted.push((kit::signal(signal.kind), place));
+                wanted.push((kit::ARM_CLEAR, arm));
+            }
+        }
+        let wanted: Vec<Instance> = wanted
+            .into_iter()
             .map(|(name, place)| Instance {
                 shadow: ShadowCasting::NONE,
                 material: self.ghost,
@@ -628,27 +708,132 @@ impl View {
         if self.marks.iter().map(|(mark, ..)| mark).eq(marks) {
             return;
         }
-        for (_, mesh, material, instance) in self.marks.drain(..) {
+        let mut before = std::mem::take(&mut self.marks);
+        for mark in marks.iter().filter(|mark| mark.points.len() > 1) {
+            let inks = &mut self.inks;
+            let ink = *inks.entry(mark.color).or_insert_with(|| {
+                world.add_material(&StandardMaterial {
+                    base_color: rgb(mark.color).extend(0.72),
+                    alpha_mode: AlphaMode::Blend,
+                    unlit: true,
+                    double_sided: true,
+                    ..StandardMaterial::default()
+                })
+            });
+            // What lies there already may only change its colour.
+            let same = |(old, ..): &(Mark, MeshId, InstanceId)| {
+                old.half == mark.half && old.points == mark.points
+            };
+            let (mesh, instance) = match before.iter().position(same) {
+                Some(index) => {
+                    let (old, mesh, instance) = before.swap_remove(index);
+                    if old.color != mark.color {
+                        let mut place = world.instance(instance);
+                        place.material = ink;
+                        world.set_instance(instance, place);
+                    }
+                    (mesh, instance)
+                }
+                None => {
+                    let mesh = world.add_mesh(&models::band(&mark.points, mark.half));
+                    let instance = world.add_instance(Instance {
+                        shadow: ShadowCasting::NONE,
+                        ..copy(mesh, ink, Mat4::IDENTITY)
+                    });
+                    (mesh, instance)
+                }
+            };
+            self.marks.push((mark.clone(), mesh, instance));
+        }
+        for (_, mesh, instance) in before {
             world.remove_instance(instance);
             world.remove_mesh(mesh);
-            world.remove_material(material);
-        }
-        for mark in marks.iter().filter(|mark| mark.points.len() > 1) {
-            let mesh = world.add_mesh(&models::band(&mark.points, mark.half));
-            let material = world.add_material(&StandardMaterial {
-                base_color: rgb(mark.color).extend(0.72),
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                double_sided: true,
-                ..StandardMaterial::default()
-            });
-            let instance = world.add_instance(Instance {
-                shadow: ShadowCasting::NONE,
-                ..copy(mesh, material, Mat4::IDENTITY)
-            });
-            self.marks.push((mark.clone(), mesh, material, instance));
         }
     }
+}
+
+/// Where the signal at `post` stands, its x the way the trains it is for go.
+#[must_use]
+pub fn signal_place(network: &Network, post: Post) -> Mat4 {
+    let node = &network.nodes[&post.node];
+    let way = node.out(post.ahead);
+    let at = node.at - perp(way) * SIGNAL_ASIDE;
+    placed(DVec3::new(at.x, node.height, at.y), way)
+}
+
+/// The parts of the platform beside `segment`, on its left or its right; the station's `first`
+/// has the house.
+fn platform(segment: &Segment, left: bool, first: bool) -> Vec<(&'static str, Mat4)> {
+    let length = segment.length();
+    let mut parts = Vec::new();
+    // Along the track seen so that the platform lies on its left.
+    let mut beside = |name, along: f64, aside: f64, turned: bool, stretch: f64| {
+        let (along, sign) = if left {
+            (along, 1.0)
+        } else {
+            (length - along, -1.0)
+        };
+        let (at, _) = segment.rails(along);
+        let heading = segment.path.at(along).1 * sign;
+        let out = -perp(heading) * aside;
+        let at = at + DVec3::new(out.x, 0.0, out.y);
+        let facing = if turned { -heading } else { heading };
+        let size = Mat4::from_scale(Vec3::new(stretch as f32, 1.0, 1.0));
+        parts.push((name, placed(at, facing) * size));
+    };
+    let (from, to) = (RAMP, length - RAMP - TOWER);
+    let count = ((to - from) / PLATFORM_UNIT).round().max(1.0);
+    let unit = (to - from) / count;
+    let middle = (count / 2.0).floor();
+    // A shelter stands where two units meet, clear of their lamps.
+    let (house, along) = if first {
+        (kit::STATION, middle + 0.5)
+    } else {
+        (kit::SHELTER, middle)
+    };
+    beside(house, from + unit * along, PLATFORM_ASIDE, false, 1.0);
+    for index in 0..count as usize {
+        let along = from + unit * (index as f64 + 0.5);
+        let stretch = unit / PLATFORM_UNIT;
+        beside(kit::PLATFORM, along, PLATFORM_ASIDE, false, stretch);
+    }
+    beside(kit::PLATFORM_END, from, PLATFORM_ASIDE, true, 1.0);
+    beside(kit::PLATFORM_END, to, PLATFORM_ASIDE, false, 1.0);
+    beside(
+        kit::WATER_TOWER,
+        length - TOWER / 2.0,
+        TOWER_ASIDE,
+        false,
+        1.0,
+    );
+    parts
+}
+
+/// Where the footbridge of a station with these `platforms` stands, if `last` is the second of two
+/// whose tracks lie side by side between them.
+fn footbridge(network: &Network, platforms: &[Platform], last: SegmentId) -> Option<Mat4> {
+    let [first, second] = platforms else {
+        return None;
+    };
+    if second.segment != last {
+        return None;
+    }
+    let [one, other] = [first, second].map(|platform| &network.segments[&platform.segment]);
+    let along = one.length() / 2.0 - FOOTBRIDGE_ALONG;
+    let (at, _) = one.rails(along);
+    let (_, heading) = one.path.at(along);
+    let (across, _) = other.path.nearest(DVec2::new(at.x, at.z));
+    let (opposite, _) = other.rails(across);
+    let to_other = DVec2::new(opposite.x - at.x, opposite.z - at.z);
+    // Each platform lies on the far side of its own track.
+    let is_out = |segment: &Segment, along: f64, left: bool, to_other: DVec2| {
+        let right = perp(segment.path.at(along).1);
+        (right.dot(to_other) > 0.0) == left
+    };
+    let fits = (to_other.length() - SPACING).abs() < 0.5
+        && is_out(one, along, first.left, to_other)
+        && is_out(other, across, second.left, -to_other);
+    fits.then(|| placed((at + opposite) / 2.0, heading))
 }
 
 /// Makes `instances` show exactly `wanted`.

@@ -8,17 +8,22 @@
 
 pub mod autoplay;
 pub mod bridge;
+pub mod build;
 pub mod cargo;
 pub mod command;
+pub mod crossing;
 pub mod dispatch;
+pub mod double;
 pub mod geometry;
 pub mod hash;
 pub mod places;
 pub mod replay;
 mod river;
 pub mod scenario;
+pub mod signal;
 pub mod survey;
 pub mod terrain;
 pub mod track;
+pub mod traffic;
 pub mod train;
 pub mod world;

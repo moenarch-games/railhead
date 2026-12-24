@@ -1,154 +1,20 @@
 //! Whole sessions, scripted: what the milestone promises, checked by playing it.
 
+mod common;
+
+use common::*;
 use glam::DVec2;
 use railhead_sim::autoplay::{self, Manager};
-use railhead_sim::cargo::{Cargo, PerCargo, Wagon};
+use railhead_sim::cargo::{Cargo, Wagon};
 use railhead_sim::command::{Anchor, Command, StationSite};
-use railhead_sim::places::{Site, SiteKind};
+use railhead_sim::places::SiteKind;
 use railhead_sim::replay::{Record, Session};
 use railhead_sim::scenario::{Outcome, Scenario};
 use railhead_sim::survey::{POUND, Refusal};
 use railhead_sim::terrain::Terrain;
-use railhead_sim::track::{Spot, StationId};
-use railhead_sim::train::{Doing, Stop};
+use railhead_sim::track::Spot;
+use railhead_sim::train::Doing;
 use railhead_sim::world::{Event, MONTH, World};
-
-const RICH: Scenario = Scenario {
-    cash: 10_000_000 * POUND,
-    target: i64::MAX,
-    years: 1000,
-};
-
-fn site(kind: SiteKind, x: f64, y: f64) -> Site {
-    Site {
-        kind,
-        name: format!("{kind:?}"),
-        at: DVec2::new(x, y),
-        facing: DVec2::X,
-        people: 0,
-        houses: Vec::new(),
-        made: PerCargo::default(),
-        stock: PerCargo::default(),
-    }
-}
-
-/// A mine in the west and works in the east of the given land.
-fn chain(land: Terrain) -> Session {
-    let sites = vec![
-        site(SiteKind::Mine, -1000.0, 90.0),
-        site(SiteKind::Works, 1000.0, 90.0),
-    ];
-    Session::of(World::with(1, RICH, land, sites))
-}
-
-fn level() -> Terrain {
-    Terrain::from_fn(-100.0, |_| 0.0)
-}
-
-/// Level ground cut by a river 120 m wide in the middle, too long a way round.
-fn river() -> Terrain {
-    Terrain::from_fn(0.0, |at| if at.x.abs() < 60.0 { -5.0 } else { 6.0 })
-}
-
-fn station(session: &mut Session, x: f64, y: f64) -> StationId {
-    let site = StationSite::Ground {
-        at: DVec2::new(x, y),
-        heading: 0.0,
-    };
-    session.apply(Command::BuildStation(site)).unwrap();
-    *session.world.stations.last_key_value().unwrap().0
-}
-
-fn end(session: &World, station: StationId, end: usize) -> Anchor {
-    Anchor::Node(session.network.segments[&session.stations[&station].segment].nodes[end])
-}
-
-fn stop(station: StationId) -> Stop {
-    Stop {
-        station,
-        full_load: false,
-    }
-}
-
-/// Stations at both sites and a straight line between them, joined in the middle.
-fn straight_line(session: &mut Session) -> [StationId; 2] {
-    line_joined_at(session, 0.0)
-}
-
-fn line_joined_at(session: &mut Session, joint: f64) -> [StationId; 2] {
-    let west = station(session, -1000.0, 0.0);
-    let east = station(session, 1000.0, 0.0);
-    let (from, to) = (end(&session.world, west, 1), end(&session.world, east, 0));
-    let middle = Anchor::Ground(DVec2::new(joint, 0.0));
-    session
-        .apply(Command::LayTrack {
-            from,
-            to: middle,
-            gradient: 0.03,
-        })
-        .unwrap();
-    let laid = session
-        .world
-        .network
-        .segments
-        .last_key_value()
-        .unwrap()
-        .1
-        .nodes[1];
-    session
-        .apply(Command::LayTrack {
-            from: Anchor::Node(laid),
-            to,
-            gradient: 0.03,
-        })
-        .unwrap();
-    [west, east]
-}
-
-/// Stations in the west and the east at `y` and a line between them on level ground.
-fn line_at(session: &mut Session, y: f64) -> [StationId; 2] {
-    let west = station(session, -1000.0, y);
-    let east = station(session, 1000.0, y);
-    let (from, to) = (end(&session.world, west, 1), end(&session.world, east, 0));
-    let middle = DVec2::new(0.0, y);
-    for (from, to) in [(from, Anchor::Ground(middle)), (to, Anchor::Ground(middle))] {
-        let to = session
-            .world
-            .network
-            .nearest_node(middle, 1.0)
-            .map_or(to, Anchor::Node);
-        let gradient = 0.03;
-        session
-            .apply(Command::LayTrack { from, to, gradient })
-            .unwrap();
-    }
-    [west, east]
-}
-
-fn earned(world: &World) -> i64 {
-    world.trains.values().map(|train| train.total.earned).sum()
-}
-
-/// No two trains on one stretch, and none on track it does not hold.
-fn check_blocks(world: &World) {
-    let mut taken = std::collections::BTreeMap::new();
-    for (id, train) in &world.trains {
-        for leg in &train.trail {
-            assert_eq!(world.network.segments[&leg.segment].holder, Some(*id));
-            assert_eq!(
-                taken.insert(leg.segment, *id),
-                None,
-                "two trains on {leg:?}"
-            );
-        }
-        assert!(train.front <= train.trail_length(&world.network) + 1e-6);
-        assert!(
-            train.front - train.length() >= -1e-6,
-            "{}",
-            train.front - train.length()
-        );
-    }
-}
 
 #[test]
 fn a_train_on_a_route_delivers_and_is_paid() {
@@ -214,23 +80,11 @@ fn a_detour_and_a_steep_climb_earn_less() {
         let to = end(&session.world, east, 0);
         for (x, y) in points {
             let next = Anchor::Ground(DVec2::new(*x, *y));
-            session
-                .apply(Command::LayTrack {
-                    from,
-                    to: next,
-                    gradient: 0.04,
-                })
-                .unwrap();
+            session.apply(lay(from, next, 0.04)).unwrap();
             let laid = session.world.network.segments.last_key_value().unwrap().1;
             from = Anchor::Node(laid.nodes[1]);
         }
-        session
-            .apply(Command::LayTrack {
-                from,
-                to,
-                gradient: 0.04,
-            })
-            .unwrap();
+        session.apply(lay(from, to, 0.04)).unwrap();
         autoplay::add_train(&mut session, &[Wagon::Hopper; 6], &[stop(west), stop(east)]).unwrap();
         for _ in 0..24 * MONTH {
             session.world.tick();
@@ -340,10 +194,8 @@ fn trains_that_cannot_pass_say_so() {
 fn illegal_track_is_refused_and_costs_nothing() {
     let mut session = chain(Terrain::from_fn(-100.0, |at| (at.x * 0.15).max(0.0)));
     let before = (session.world.cash, session.world.hash());
-    let lay = |from: (f64, f64), to: (f64, f64)| Command::LayTrack {
-        from: Anchor::Ground(from.into()),
-        to: Anchor::Ground(to.into()),
-        gradient: 0.04,
+    let lay = |from: (f64, f64), to: (f64, f64)| {
+        lay(Anchor::Ground(from.into()), Anchor::Ground(to.into()), 0.04)
     };
     let refusal = session.apply(lay((-200.0, 0.0), (600.0, 0.0))).unwrap_err();
     assert!(matches!(refusal, Refusal::TooSteep { .. }), "{refusal}");
@@ -361,10 +213,11 @@ fn illegal_track_is_refused_and_costs_nothing() {
     );
     assert_eq!(before, (session.world.cash, session.world.hash()));
 
+    // Along other track there is no room; across it there is (tests/traffic.rs).
     session.apply(lay((-800.0, 0.0), (-200.0, 0.0))).unwrap();
     assert_eq!(
         session
-            .apply(lay((-500.0, -200.0), (-500.0, 200.0)))
+            .apply(lay((-700.0, 4.0), (-300.0, 4.0)))
             .unwrap_err(),
         Refusal::TrackInTheWay
     );
@@ -388,11 +241,11 @@ fn a_bridge_is_planned_built_crossed_and_replayed() {
     // Nothing is cut on it, and what stands beside it is refused with the reason.
     let spot = world.network.nearest(DVec2::ZERO, 5.0).unwrap();
     assert!(world.network.segments[&id].is_bridge(spot.along));
-    let branch = Command::LayTrack {
-        from: Anchor::Track(spot),
-        to: Anchor::Ground(DVec2::new(300.0, 100.0)),
-        gradient: 0.04,
-    };
+    let branch = lay(
+        Anchor::Track(spot),
+        Anchor::Ground(DVec2::new(300.0, 100.0)),
+        0.04,
+    );
     assert_eq!(world.plan(&branch).unwrap_err(), Refusal::OnABridge);
     let halt = Command::BuildStation(StationSite::Track(spot));
     assert_eq!(world.plan(&halt).unwrap_err(), Refusal::OnABridge);
@@ -401,11 +254,11 @@ fn a_bridge_is_planned_built_crossed_and_replayed() {
         heading: 1.5,
     });
     assert_eq!(world.plan(&afloat).unwrap_err(), Refusal::Water);
-    let short = Command::LayTrack {
-        from: Anchor::Ground(DVec2::new(-300.0, 300.0)),
-        to: Anchor::Ground(DVec2::new(0.0, 300.0)),
-        gradient: 0.04,
-    };
+    let short = lay(
+        Anchor::Ground(DVec2::new(-300.0, 300.0)),
+        Anchor::Ground(DVec2::new(0.0, 300.0)),
+        0.04,
+    );
     assert_eq!(world.plan(&short).unwrap_err(), Refusal::EndsInWater);
 
     autoplay::add_train(&mut session, &[Wagon::Hopper; 4], &[stop(west), stop(east)]).unwrap();
@@ -560,11 +413,7 @@ fn a_junction_can_be_cut_under_a_running_train() {
             .nearest(DVec2::new(x, 0.0), 5.0)
             .unwrap();
         let to = Anchor::Ground(DVec2::new(x + 200.0, 90.0));
-        let command = Command::LayTrack {
-            from: Anchor::Track(spot),
-            to,
-            gradient: 0.03,
-        };
+        let command = lay(Anchor::Track(spot), to, 0.03);
         let _ = session.apply(command);
         check_blocks(&session.world);
     }
@@ -585,7 +434,8 @@ fn a_station_can_go_on_track_that_is_there() {
         .apply(Command::BuildStation(StationSite::Track(spot)))
         .unwrap();
     let halt = *session.world.stations.last_key_value().unwrap().0;
-    let platform = &session.world.network.segments[&session.world.stations[&halt].segment];
+    let platform =
+        &session.world.network.segments[&session.world.stations[&halt].platforms[0].segment];
     assert!((platform.length() - 150.0).abs() < 1e-6);
     let route = [stop(west), stop(halt), stop(east)];
     autoplay::add_train(&mut session, &[Wagon::Hopper; 2], &route).unwrap();
@@ -665,4 +515,31 @@ fn the_same_seed_and_commands_give_the_same_state() {
     let again = Session::resume(read).unwrap();
     assert_eq!(again.world.hash(), session.world.hash());
     assert_eq!(again.record(), record);
+}
+
+#[test]
+fn a_train_whose_new_route_lies_behind_it_turns_at_the_next_station() {
+    let mut session = chain(level());
+    let [west, east] = straight_line(&mut session);
+    let stops = [stop(west), stop(east)];
+    let train = autoplay::add_train(&mut session, &[Wagon::Hopper; 2], &stops).unwrap();
+    while session.world.trains[&train].front < 400.0 {
+        session.world.tick();
+    }
+    session
+        .apply(Command::SetRoute {
+            train,
+            stops: stops.to_vec(),
+        })
+        .unwrap();
+    let mut called = Vec::new();
+    for _ in 0..4 * MONTH {
+        session.world.tick();
+        for event in session.world.take_events() {
+            if let Event::Departed { station, .. } = event {
+                called.push(station);
+            }
+        }
+    }
+    assert!(called.starts_with(&[west, east, west]), "{called:?}");
 }

@@ -28,6 +28,10 @@ const ARCH: f64 = 16.0;
 const GIRDER: f64 = 30.0;
 /// Two bridges with less ground between them are one.
 const APART: f64 = 30.0;
+/// How far a bridge over other track goes on beyond the opening, so that the bank's foot keeps off.
+const APPROACH: f64 = 14.0;
+/// Between two openings there is a support only where this much is left for it.
+const SLIVER: f64 = 5.0;
 
 /// What carries the track from one support to the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -133,6 +137,32 @@ impl Bridge {
     }
 }
 
+/// A part of a track, in metres along it, where nothing may stand under the rails: other track
+/// passes there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opening {
+    pub from: f64,
+    pub to: f64,
+}
+
+/// What the parts of a bridge cost in pounds: its decks, and its supports, whose height and
+/// whether they stand in water `support` tells.
+pub(crate) fn price(spans: &[Span], support: impl Fn(f64) -> (f64, bool)) -> (f64, f64) {
+    let decks = spans
+        .iter()
+        .map(|span| (span.to - span.from) * span.kind.rate(span.to - span.from))
+        .sum();
+    let last = spans.last().map(|span| span.to);
+    let ends = spans.iter().map(|span| span.from).chain(last);
+    let supports = ends
+        .map(|along| {
+            let (height, wet) = support(along);
+            400.0 + 55.0 * height.max(0.0) + if wet { 900.0 } else { 0.0 }
+        })
+        .sum();
+    (decks, supports)
+}
+
 /// The ground under a track at evenly spaced places, and the rails over it.
 pub(crate) struct Section<'a> {
     /// Metres between two places.
@@ -140,6 +170,7 @@ pub(crate) struct Section<'a> {
     pub ground: &'a [f64],
     pub rails: &'a [f64],
     pub water_level: f64,
+    pub openings: &'a [Opening],
 }
 
 impl Section<'_> {
@@ -162,7 +193,10 @@ impl Section<'_> {
                 index += 1;
                 continue;
             }
-            let carried = |index: usize| self.is_wet(index) || self.fill(index) > ABUTMENT;
+            let along = |index: usize| index as f64 * self.step;
+            let carried = |index: usize| {
+                self.is_wet(index) || self.fill(index) > ABUTMENT || self.is_open(along(index))
+            };
             let (mut from, mut to) = (index, index);
             while from > 0 && carried(from) {
                 from -= 1;
@@ -170,16 +204,27 @@ impl Section<'_> {
             while to < last && carried(to) {
                 to += 1;
             }
-            match runs.last_mut() {
-                Some(run) if from as f64 * self.step - run.1 as f64 * self.step < APART => {
-                    run.1 = to;
-                }
-                _ => runs.push((from, to)),
-            }
+            runs.push((from, to));
             index = to + 1;
         }
+        // Over other track a bridge is only as long as the banks' feet ask for.
+        for opening in self.openings {
+            let from = ((opening.from - APPROACH) / self.step).floor().max(0.0) as usize;
+            let to = ((opening.to + APPROACH) / self.step).ceil() as usize;
+            runs.push((from, to.min(last)));
+        }
+        runs.sort_unstable();
+        let mut joined: Vec<(usize, usize)> = Vec::new();
+        for (from, to) in runs {
+            match joined.last_mut() {
+                Some(run) if from as f64 * self.step - run.1 as f64 * self.step < APART => {
+                    run.1 = run.1.max(to);
+                }
+                _ => joined.push((from, to)),
+            }
+        }
         let mut price = 0.0;
-        let bridges = runs
+        let bridges = joined
             .into_iter()
             .map(|run| {
                 let (bridge, pounds) = self.bridge(path, run)?;
@@ -220,18 +265,10 @@ impl Section<'_> {
                 return Err(Refusal::BridgeTooTight { radius, limit });
             }
         }
-        let decks: f64 = spans
-            .iter()
-            .map(|span| (span.to - span.from) * span.kind.rate(span.to - span.from))
-            .sum();
-        let ends = spans.iter().map(|span| span.from).chain([along(to)]);
-        let supports: f64 = ends
-            .map(|place| {
-                let index = ((place / self.step).round() as usize).min(self.ground.len() - 1);
-                let wet = if self.is_wet(index) { 900.0 } else { 0.0 };
-                400.0 + 55.0 * self.fill(index).max(0.0) + wet
-            })
-            .sum();
+        let (decks, supports) = price(&spans, |place| {
+            let index = ((place / self.step).round() as usize).min(self.ground.len() - 1);
+            (self.fill(index), self.is_wet(index))
+        });
         let bridge = Bridge {
             from: along(from),
             to: along(to),
@@ -241,32 +278,12 @@ impl Section<'_> {
         Ok((bridge, decks + supports))
     }
 
-    /// Divides a bridge into spans: one over each stretch of deep water, even ones between.
+    /// Divides a bridge into spans: one over each stretch where no support can stand, which is deep
+    /// water or other track, and even ones between.
     fn spans(&self, from: usize, to: usize) -> Vec<Span> {
         let deep = |index: usize| self.water_level - self.ground[index] > DEEP;
         let along = |index: usize| index as f64 * self.step;
-        let mut spans = Vec::new();
-        let mut even = |from: usize, to: usize| {
-            if from == to {
-                return;
-            }
-            let wet = (from..=to).any(|index| self.is_wet(index));
-            let (kind, most) = if wet {
-                (SpanKind::Girder, GIRDER)
-            } else {
-                (SpanKind::Arch, ARCH)
-            };
-            let (start, length) = (along(from), along(to) - along(from));
-            let count = (length / most).ceil().max(1.0) as usize;
-            let place = |index: usize| start + length * index as f64 / count as f64;
-            spans.extend((0..count).map(|index| Span {
-                from: place(index),
-                to: place(index + 1),
-                kind,
-            }));
-        };
-        let mut start = from;
-        let mut trusses = Vec::new();
+        let mut free: Vec<(f64, f64, bool)> = Vec::new();
         let mut index = from;
         while index <= to {
             if !deep(index) {
@@ -278,18 +295,73 @@ impl Section<'_> {
             while deep(index) {
                 index += 1;
             }
-            even(start, before);
-            trusses.push(Span {
-                from: along(before),
-                to: along(index),
-                kind: SpanKind::Truss,
-            });
-            start = index;
+            free.push((along(before), along(index), true));
         }
-        even(start, to);
-        spans.extend(trusses);
+        let (start, end) = (along(from), along(to));
+        for opening in self.openings {
+            let clamped = (opening.from.max(start), opening.to.min(end));
+            if clamped.0 < clamped.1 {
+                free.push((clamped.0, clamped.1, false));
+            }
+        }
+        free.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64, bool)> = Vec::new();
+        for (from, to, wet) in free {
+            match merged.last_mut() {
+                Some(last) if from - last.1 < SLIVER => {
+                    *last = (last.0, last.1.max(to), last.2 || wet);
+                }
+                _ => merged.push((from, to, wet)),
+            }
+        }
+        let mut spans = Vec::new();
+        let mut even = |from: f64, to: f64| {
+            if to - from < 1e-6 {
+                return;
+            }
+            let wet = |index: usize| {
+                (from - 1e-6..=to + 1e-6).contains(&along(index)) && self.is_wet(index)
+            };
+            let (kind, most) = if (0..self.ground.len()).any(wet) {
+                (SpanKind::Girder, GIRDER)
+            } else {
+                (SpanKind::Arch, ARCH)
+            };
+            let length = to - from;
+            let count = (length / most).ceil().max(1.0) as usize;
+            let place = |index: usize| from + length * index as f64 / count as f64;
+            spans.extend((0..count).map(|index| Span {
+                from: place(index),
+                to: if index + 1 == count {
+                    to
+                } else {
+                    place(index + 1)
+                },
+                kind,
+            }));
+        };
+        let mut at = start;
+        for (from, to, _) in &merged {
+            even(at, *from);
+            at = *to;
+        }
+        even(at, end);
+        spans.extend(merged.into_iter().map(|(from, to, wet)| Span {
+            from,
+            to,
+            kind: if wet || to - from > GIRDER {
+                SpanKind::Truss
+            } else {
+                SpanKind::Girder
+            },
+        }));
         spans.sort_by(|a, b| a.from.total_cmp(&b.from));
         spans
+    }
+
+    fn is_open(&self, along: f64) -> bool {
+        let holds = |opening: &Opening| opening.from <= along && along <= opening.to;
+        self.openings.iter().any(holds)
     }
 }
 

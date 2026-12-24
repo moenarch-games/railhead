@@ -4,14 +4,16 @@ use std::collections::BTreeMap;
 
 use glam::DVec2;
 
+use crate::build::Works;
 use crate::cargo::{Cargo, PerCargo, Wagon};
-use crate::dispatch::{self, Answer, Seat};
+use crate::dispatch::{self, Answer, Holders, Seat};
 use crate::hash::Hasher;
 use crate::places::{Site, SiteKind, settle};
 use crate::scenario::{FIRST_YEAR, Outcome, PATIENCE, Scenario};
 use crate::survey::{Money, POUND, Refusal};
 use crate::terrain::Terrain;
-use crate::track::{Leg, Network, SegmentId, StationId, TrainId};
+use crate::track::{Leg, Network, NodeId, SegmentId, StationId, TrainId};
+use crate::traffic::{self, Month};
 use crate::train::{Account, Doing, Hold, Load, Stop, TICKS_PER_SECOND, Train, price_of};
 
 /// How far a station serves the land around it.
@@ -37,10 +39,19 @@ const OFFICE: Money = 250 * POUND;
 /// Debt beyond which no bank waits.
 const DEBT_LIMIT: Money = -60_000 * POUND;
 
+/// A track of a station and the platform beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Platform {
+    pub segment: SegmentId,
+    /// Whether the platform lies on the left of the way the segment runs.
+    pub left: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Station {
     pub name: String,
-    pub segment: SegmentId,
+    /// Its tracks, at least one.
+    pub platforms: Vec<Platform>,
     pub at: DVec2,
     /// The way its track runs.
     pub heading: DVec2,
@@ -93,6 +104,10 @@ pub enum Event {
         train: TrainId,
         hold: Hold,
     },
+    /// These trains wait for each other and will not come loose by themselves.
+    Locked {
+        trains: Vec<TrainId>,
+    },
     InDebt {
         months_left: u32,
     },
@@ -118,6 +133,11 @@ pub struct World {
     /// Every year's money, the open one last.
     pub books: Vec<Year>,
     pub outcome: Outcome,
+    /// The traffic of this month, and of the ones before, the last one first.
+    pub month: Month,
+    pub months: Vec<Month>,
+    /// The seconds trains have waited before each node, this month and the last.
+    pub waits: [BTreeMap<NodeId, u32>; 2],
     months_in_debt: u32,
     /// Steam not yet charged, a fraction of the smallest coin for each train.
     steam: BTreeMap<TrainId, f64>,
@@ -149,6 +169,9 @@ impl World {
             cash: scenario.cash,
             books: vec![Year::default()],
             outcome: Outcome::Open,
+            month: Month::default(),
+            months: Vec::new(),
+            waits: Default::default(),
             months_in_debt: 0,
             steam: BTreeMap::new(),
             next: 0,
@@ -241,7 +264,7 @@ impl World {
                 serving += 1;
                 if fetches(id) {
                     fetching += 1;
-                    here |= other.segment == station.segment;
+                    here |= other.at == station.at;
                 }
             }
         }
@@ -265,31 +288,34 @@ impl World {
             );
         }
         let next = stations.iter().cycle().skip(1);
-        if stations
-            .iter()
-            .zip(next)
-            .any(|(a, b)| a.segment == b.segment)
-        {
+        if stations.iter().zip(next).any(|(a, b)| a.at == b.at) {
             return Err(Refusal::ShortRoute);
         }
-        let both = |segment| [true, false].map(|forward| Leg { segment, forward });
+        // From any platform, to either side.
+        let out = |station: &Station| -> Vec<Leg> {
+            let sides = |platform: &Platform| {
+                let segment = platform.segment;
+                [true, false].map(|forward| Leg { segment, forward })
+            };
+            station.platforms.iter().flat_map(sides).collect()
+        };
+        let reaches = |from: &Station, to: &Station| {
+            let to = self.network.segments[&to.platforms[0].segment].station;
+            to.is_some_and(|to| dispatch::is_reachable(&self.network, &out(from), to))
+        };
         let no_way = |from: &str, to: &str| Refusal::NoWay {
             from: from.into(),
             to: to.into(),
         };
         if let Some(at) = train.standing_at() {
             let here = &self.stations[&at];
-            let known = stations
-                .iter()
-                .any(|station| station.segment == here.segment);
-            if !known
-                && !dispatch::is_reachable(&self.network, &both(here.segment), stations[0].segment)
-            {
+            let known = stations.iter().any(|station| station.at == here.at);
+            if !known && !reaches(here, stations[0]) {
                 return Err(no_way(&here.name, &stations[0].name));
             }
         }
         for (from, to) in stations.iter().zip(stations.iter().cycle().skip(1)) {
-            if !dispatch::is_reachable(&self.network, &both(from.segment), to.segment) {
+            if !reaches(from, to) {
                 return Err(no_way(&from.name, &to.name));
             }
         }
@@ -301,16 +327,64 @@ impl World {
         self.next
     }
 
-    pub(crate) fn open_station(&mut self, segment: SegmentId) {
+    /// A platform of the station that no train holds.
+    #[must_use]
+    pub fn free_platform(&self, station: &Station) -> Option<SegmentId> {
+        let mut segments = station.platforms.iter().map(|platform| platform.segment);
+        segments.find(|id| self.network.segments[id].holder.is_none())
+    }
+
+    /// The station a train that stands on the line would go back to.
+    pub(crate) fn way_back(&self, train: &Train) -> Result<StationId, Refusal> {
+        if train.standing_at().is_some() || train.speed > 0.5 {
+            return Err(Refusal::Moving);
+        }
+        let tail = train.trail.first().expect("a train stands on track");
+        dispatch::next_station(&self.network, tail.reversed()).ok_or(Refusal::NoWayBack)
+    }
+
+    /// Makes what was worked out the railway.
+    pub(crate) fn take_over(&mut self, works: Works) {
+        for (cut, rest) in &works.cuts {
+            for train in self.trains.values_mut() {
+                train.follow_split(*cut, *rest);
+            }
+        }
+        let before = std::mem::replace(&mut self.network, works.network);
+        let mut platform = |id: SegmentId, station: StationId| {
+            let segment = self.network.segments.get_mut(&id);
+            segment.expect("known segment").station = Some(station);
+        };
+        for (id, gained) in &works.platforms {
+            platform(gained.segment, *id);
+            let station = self.stations.get_mut(id).expect("known station");
+            station.platforms.push(*gained);
+        }
+        for (segment, left) in works.turned {
+            let all = self.stations.values_mut().flat_map(|s| &mut s.platforms);
+            for platform in all.filter(|platform| platform.segment == segment) {
+                platform.left = left;
+            }
+        }
+        if !works.opened.is_empty() {
+            self.open_station(works.opened);
+        }
+        for id in works.removed {
+            if let Some(station) = before.segments.get(&id).and_then(|s| s.station) {
+                self.close_platform(station, id);
+            }
+        }
+        self.network.settle();
+    }
+
+    fn open_station(&mut self, platforms: Vec<Platform>) {
         let id = StationId(self.fresh());
-        let track = self
-            .network
-            .segments
-            .get_mut(&segment)
-            .expect("known segment");
-        track.station = Some(id);
+        for platform in &platforms {
+            let segment = self.network.segments.get_mut(&platform.segment);
+            segment.expect("known segment").station = Some(id);
+        }
+        let track = &self.network.segments[&platforms[0].segment];
         let (at, heading) = track.path.at(track.length() / 2.0);
-        self.network.epoch += 1;
         let serves: Vec<(usize, f64)> = self
             .sites
             .iter()
@@ -321,7 +395,7 @@ impl World {
         let name = self.name_station(at, &serves);
         let station = Station {
             name,
-            segment,
+            platforms,
             at,
             heading,
             serves,
@@ -359,13 +433,20 @@ impl World {
         .expect("numbers do not run out")
     }
 
-    pub(crate) fn remove_track(&mut self, id: SegmentId) {
-        let segment = self.network.remove(id).expect("checked");
-        let Some(station) = segment.station else {
+    fn close_platform(&mut self, id: StationId, segment: SegmentId) {
+        let station = self.stations.get_mut(&id).expect("known station");
+        station
+            .platforms
+            .retain(|platform| platform.segment != segment);
+        if !station.platforms.is_empty() {
             return;
-        };
+        }
+        let station = id;
         self.stations.remove(&station);
         for train in self.trains.values_mut() {
+            if train.refuge == Some(station) {
+                train.refuge = None;
+            }
             if !train.route.iter().any(|stop| stop.station == station) {
                 continue;
             }
@@ -380,7 +461,8 @@ impl World {
 
     pub(crate) fn add_train(&mut self, station: StationId, wagons: &[Wagon]) {
         let id = TrainId(self.fresh());
-        let segment = self.stations[&station].segment;
+        let segment = self.free_platform(&self.stations[&station]);
+        let segment = segment.expect("a platform is free");
         let track = self
             .network
             .segments
@@ -410,6 +492,11 @@ impl World {
             speed: 0.0,
             year: Account::default(),
             total: Account::default(),
+            refuge: None,
+            locked: false,
+            locking: 0,
+            month: Month::default(),
+            months: Vec::new(),
             asked: None,
         };
         train.front = (length + train.length()) / 2.0;
@@ -437,6 +524,8 @@ impl World {
         }
         if self.tick.is_multiple_of(u64::from(TICKS_PER_SECOND)) {
             self.trade_second();
+            let events = traffic::watch(self);
+            self.events.extend(events);
         }
         if self.tick.is_multiple_of(MONTH) {
             self.close_month();
@@ -461,27 +550,32 @@ impl World {
         self.trains.insert(id, train);
     }
 
-    /// The platform of the train's next stop.
-    fn target(&self, train: &Train) -> Option<SegmentId> {
-        let stop = train.route.get(train.next)?;
-        Some(self.stations[&stop.station].segment)
+    /// The station the train goes to.
+    fn target(train: &Train) -> Option<StationId> {
+        let next = || train.route.get(train.next).map(|stop| stop.station);
+        train.refuge.or_else(next)
+    }
+
+    /// Whether the furthest track the train holds is where it goes.
+    fn is_bound_in(&self, train: &Train) -> bool {
+        let last = train.trail.last().expect("a train stands on track").segment;
+        let station = self.network.segments[&last].station;
+        station.is_some() && station == Self::target(train)
     }
 
     fn travel(&mut self, train: &mut Train, id: TrainId) {
-        let target = self.target(train);
-        let last = train.trail.last().expect("a train stands on track").segment;
-        let mut halt = train.halt(&self.network, target);
-        if Some(last) != target
+        let mut halt = train.halt(&self.network, Self::target(train));
+        if !self.is_bound_in(train)
             && train.running
             && train.nears(halt)
             && self.tick.is_multiple_of(10)
         {
             self.go_on(train, id);
-            halt = train.halt(&self.network, self.target(train));
+            halt = train.halt(&self.network, Self::target(train));
         }
         let steam = train.run(&mut self.network, id, halt);
         *self.steam.entry(id).or_default() += steam;
-        if Some(last) == target && train.speed < 0.5 && halt - train.front < 0.6 {
+        if self.is_bound_in(train) && train.speed < 0.5 && halt - train.front < 0.6 {
             self.arrive(train, id);
         }
     }
@@ -499,7 +593,11 @@ impl World {
             seats.push(self.seat(train, id));
             seats[0].settled = train.trail.len() == 1 && train.speed < 0.01;
             seats.extend(self.trains.iter().map(|(id, train)| self.seat(train, *id)));
-            match dispatch::ask(&self.network, &seats, 0) {
+            let mut holders = Holders::new();
+            for (id, train) in self.trains.iter().chain([(&id, &*train)]) {
+                holders.extend(train.trail.iter().map(|leg| (leg.segment, (*id, *leg))));
+            }
+            match dispatch::ask(&self.network, &seats, 0, &holders) {
                 Answer::Go(legs) => {
                     if let Doing::Standing { station, .. } = train.doing {
                         train.doing = Doing::Travelling;
@@ -514,8 +612,12 @@ impl World {
                     train.hold = None;
                     return;
                 }
-                Answer::Wait => Self::hold(train, Hold::Line, self.tick),
-                Answer::NoWay => Self::hold(train, Hold::NoWay, self.tick),
+                Answer::Wait(hold) => {
+                    if train.hold.is_none() {
+                        train.held_since = self.tick;
+                    }
+                    train.hold = Some(hold);
+                }
             }
         }
         let waited = self.tick - train.held_since;
@@ -529,32 +631,28 @@ impl World {
         }
     }
 
-    fn hold(train: &mut Train, hold: Hold, tick: u64) {
-        if train.hold != Some(hold) {
-            train.hold = Some(hold);
-            train.held_since = tick;
-        }
-    }
-
-    fn seat(&self, train: &Train, id: TrainId) -> Seat {
+    pub(crate) fn seat(&self, train: &Train, id: TrainId) -> Seat {
         Seat {
             train: id,
             at: *train.trail.last().expect("a train stands on track"),
             length: train.length(),
-            stops: train
-                .route
-                .iter()
-                .map(|stop| self.stations[&stop.station].segment)
-                .collect(),
+            stops: train.route.iter().map(|stop| stop.station).collect(),
             next: train.next,
+            refuge: train.refuge,
             running: train.running,
             settled: true,
         }
     }
 
     fn arrive(&mut self, train: &mut Train, id: TrainId) {
-        let station = train.route[train.next].station;
-        train.next = (train.next + 1) % train.route.len();
+        let station = match train.refuge.take() {
+            Some(refuge) => refuge,
+            None => {
+                let next = train.next;
+                train.next = (next + 1) % train.route.len();
+                train.route[next].station
+            }
+        };
         train.speed = 0.0;
         train.doing = Doing::Standing {
             station,
@@ -591,6 +689,8 @@ impl World {
             self.books.last_mut().expect("a year is open").earned[cargo.index()] += money;
             train.year.earned += money;
             train.total.earned += money;
+            train.month.carried += units;
+            self.month.carried += units;
             self.events.push(Event::Paid {
                 train: id,
                 station,
@@ -721,6 +821,7 @@ impl World {
     }
 
     fn close_month(&mut self) {
+        traffic::close_month(self);
         let year = self.books.last_mut().expect("a year is open");
         for (id, train) in &mut self.trains {
             let steam = self.steam.remove(id).unwrap_or(0.0) as Money;
@@ -798,6 +899,7 @@ impl World {
             .values()
             .map(|segment| segment.price)
             .sum();
+        // Signals are small change.
         self.cash + trains + track
     }
 

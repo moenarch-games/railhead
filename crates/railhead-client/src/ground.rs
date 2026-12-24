@@ -27,6 +27,9 @@ const TILE: f32 = 40.0;
 /// How deep the map's cut edge shows.
 const EDGE: f32 = 70.0;
 
+/// A segment, and on which side a platform stands beside it: true for the left of the way it runs.
+pub type Bed<'a> = (&'a Segment, Option<bool>);
+
 /// The chunks within `reach` of the segment's bounding box.
 pub fn touched(segment: &Segment) -> Vec<(usize, usize)> {
     let length = segment.length();
@@ -64,14 +67,14 @@ impl Works {
     }
 
     /// The earthworks of `segments` in the chunk with the given corner, if any reach it.
-    fn new(land: &Terrain, segments: &[&Segment], corner: DVec2) -> Option<Self> {
+    fn new(land: &Terrain, segments: &[Bed], corner: DVec2) -> Option<Self> {
         if segments.is_empty() {
             return None;
         }
         // The nearest track of every sample: its distance and the height of its bed there.
         let mut nearest = vec![(f64::INFINITY, 0.0); WIDE * WIDE];
         let reach = (WORKS / STEP).ceil() as i64;
-        for segment in segments {
+        for (segment, platform) in segments {
             let length = segment.length();
             let count = (length / STEP).ceil() as usize;
             for index in 0..=count {
@@ -90,9 +93,9 @@ impl Works {
                         let sample =
                             corner + DVec2::new(column as f64 - 1.0, row as f64 - 1.0) * STEP;
                         let distance = sample.distance(at);
-                        // A station stands on the left of its track, on the level of the bed.
-                        let beside = (at - sample).dot(perp(direction));
-                        let distance = if segment.station.is_some() && beside > 0.0 {
+                        // A station stands beside its track, on the level of the bed.
+                        let is_left = (at - sample).dot(perp(direction)) > 0.0;
+                        let distance = if *platform == Some(is_left) {
                             (distance - STATION_YARD).max(0.0)
                         } else {
                             distance
@@ -158,7 +161,7 @@ impl Works {
 pub fn chunk(
     land: &Terrain,
     sites: &[Site],
-    segments: &[&Segment],
+    segments: &[Bed],
     (column, row): (usize, usize),
 ) -> MeshData {
     let (first_column, first_row) = (column * CELLS, row * CELLS);
@@ -423,6 +426,7 @@ pub fn grain() -> (u32, Vec<Vec<u8>>) {
 mod tests {
     use super::*;
     use railhead_sim::command::{Anchor, Command};
+    use railhead_sim::crossing::Crossing;
     use railhead_sim::scenario::Scenario;
     use railhead_sim::world::World;
 
@@ -435,10 +439,12 @@ mod tests {
             from: Anchor::Ground(DVec2::new(60.0, 250.0)),
             to: Anchor::Ground(DVec2::new(400.0, 250.0)),
             gradient: 0.005,
+            crossing: Crossing::Level,
+            double: false,
         };
         world.apply(&lay).expect("the line is laid");
-        let segments: Vec<&Segment> = world.network.segments.values().collect();
-        assert_eq!(touched(segments[0]), [(4, 4)]);
+        let segments: Vec<Bed> = world.network.segments.values().map(|s| (s, None)).collect();
+        assert_eq!(touched(segments[0].0), [(4, 4)]);
         let mesh = chunk(&world.land, &[], &segments, (4, 4));
         for corner in mesh.indices.chunks(3) {
             let [a, b, c] = [0, 1, 2].map(|i| mesh.positions[corner[i] as usize]);
@@ -451,9 +457,10 @@ mod tests {
             .filter(|(at, _)| (at.z - 250.0).abs() < 1.0 && (70.0..390.0).contains(&at.x))
         {
             let (along, _) = segments[0]
+                .0
                 .path
                 .nearest(DVec2::new(f64::from(at.x), f64::from(at.z)));
-            let bed = segments[0].profile.height(along) as f32;
+            let bed = segments[0].0.profile.height(along) as f32;
             assert!((at.y - bed).abs() < 0.2, "{at} over a bed at {bed}");
         }
     }
