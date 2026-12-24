@@ -60,6 +60,11 @@ impl Stand {
         }
     }
 
+    #[cfg(test)]
+    pub fn is_shown(&self) -> bool {
+        self.shown.is_some()
+    }
+
     /// Draws it as it is seen from `eye`.
     pub fn focus(&mut self, world: &mut Drawn, eye: Vec3) {
         let mesh = seen(&self.model, self.place.world_from_local, eye).mesh;

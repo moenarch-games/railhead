@@ -287,6 +287,7 @@ impl View {
                 Tree { at, stand }
             })
             .collect();
+        self.clear_trees(world, sim);
         self.lay(world, sim);
     }
 
@@ -736,5 +737,20 @@ pub fn scene(camera: &Camera, shadows: bool) -> Scene {
         }),
         overlay: Vec::new(),
         time: 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use railhead_sim::scenario::Scenario;
+
+    #[test]
+    fn a_map_without_a_railway_has_its_trees() {
+        let sim = World::new(4, Scenario::FIRST_PAYING_LINE);
+        let mut world = Drawn::mirrored();
+        let view = View::new(&mut world, &sim, &kit::read().unwrap()).unwrap();
+        assert!(view.trees.len() > 1_000);
+        assert!(view.trees.iter().all(|tree| tree.stand.is_shown()));
     }
 }
