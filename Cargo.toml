@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/railhead-sim"]
+members = ["crates/railhead-client", "crates/railhead-sim"]
 resolver = "3"
 
 [workspace.package]
@@ -10,6 +10,13 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+railhead-sim = { path = "crates/railhead-sim" }
+# web/webgl.js draws this revision's scene with the matching three-lighting build
+# (scripts/fetch-webgl.sh checks that they fit).
+render-engine = { git = "https://github.com/moritzbrantner/render-engine.git", rev = "5a89c3b62b5a2e34b9fb113bbfcb10f33e94fb21" }
+input-bindings-core = { git = "https://github.com/moritzbrantner/input-bindings.git", rev = "60e7699519dd7a5ff5040ba14f62bd130a9914e5" }
+settings-core = { git = "https://github.com/moritzbrantner/settings.git", rev = "873b4ffb2cd2de1650d02f17a79e6ba78a3aa355" }
+game-audio = { git = "https://github.com/moritzbrantner/game-audio.git", rev = "7a4955e597ff5665b5d5ce3aaafb87313ac9c59a" }
 # The land: worldgen's regional relief, read through `railhead_sim::terrain`.
 worldgen-core = { git = "https://github.com/moritzbrantner/worldgen", rev = "23555dfd0e70017955a092751cef1e0f22ac6167" }
 # On its branch, as worldgen names it: Cargo.lock pins the commit, and one copy serves both.

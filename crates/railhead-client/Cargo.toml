@@ -1,0 +1,41 @@
+[package]
+name = "railhead-client"
+description = "Railhead's client: native (wgpu) and browser (WebGPU or WebGL 2) from one crate, drawn by render-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+railhead-sim.workspace = true
+render-engine.workspace = true
+input-bindings-core.workspace = true
+settings-core.workspace = true
+glam.workspace = true
+serde_json.workspace = true
+# The drawn UI's font (`ui`): glyphs rasterized into an atlas, metrics for layout.
+fontdue = "0.9.5"
+winit = "0.30.13"
+web-time = "1.1.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Linux builds need ALSA headers (libasound2-dev) for kira's cpal output.
+game-audio = { workspace = true, features = ["kira"] }
+pollster = "1.0.1"
+png = "0.18.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+game-audio = { workspace = true, features = ["web"] }
+# The wasm-bindgen CLI must match the version in Cargo.lock (scripts/build-web.sh installs it).
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Document", "Element", "Location", "Storage", "UrlSearchParams", "Window", "console"] }
+console_error_panic_hook = "0.1.7"
+
+[lints]
+workspace = true

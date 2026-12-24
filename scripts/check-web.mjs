@@ -1,0 +1,69 @@
+// Opens web/dist (or a URL) in headless Chromium, starts a game, and writes pictures of it.
+//
+//   node scripts/check-web.mjs PLAYWRIGHT_DIRECTORY OUTPUT_DIRECTORY [URL]
+//
+// Fails if the page reports an error or never draws. Chromium has no WebGPU here, so this looks at
+// the WebGL 2 page, drawn on the CPU.
+import { createServer } from "node:http";
+import { mkdir, readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { extname, join, resolve } from "node:path";
+
+const [playwright, output, given] = process.argv.slice(2);
+if (!output) throw new Error("usage: check-web.mjs PLAYWRIGHT_DIRECTORY OUTPUT_DIRECTORY [URL]");
+const { chromium } = createRequire(join(resolve(playwright), "x.js"))("playwright-core");
+await mkdir(output, { recursive: true });
+
+const types = {
+  ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm",
+  ".ttf": "font/ttf", ".ktx2": "image/ktx2",
+};
+const root = resolve(import.meta.dirname, "../web/dist");
+const server = createServer(async (request, response) => {
+  const path = new URL(request.url, "http://x").pathname.replace(/\/$/, "/index.html");
+  try {
+    const body = await readFile(join(root, path));
+    response.writeHead(200, { "content-type": types[extname(path)] ?? "application/octet-stream" });
+    response.end(body);
+  } catch {
+    response.writeHead(404).end();
+  }
+});
+if (!given) await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const url = given ?? `http://127.0.0.1:${server.address().port}/`;
+
+const browser = await chromium.launch({
+  args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
+});
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const problems = [];
+  page.on("pageerror", (error) => {
+    if (!String(error).includes("Using exceptions for control flow")) problems.push(String(error));
+  });
+  page.on("console", (message) => console.log(`console ${message.type()}: ${message.text()}`));
+  page.on("response", (response) => {
+    if (response.status() >= 400) problems.push(`${response.status()} ${response.url()}`);
+  });
+  const begun = Date.now();
+  await page.goto(url);
+  await page.waitForSelector("body[data-ready]", { timeout: 90_000 });
+  console.log(`ready after ${Date.now() - begun} ms`);
+  const picture = async (name) => {
+    await page.waitForTimeout(3_000);
+    await page.screenshot({ path: join(output, `${name}.png`), timeout: 90_000 });
+  };
+  await picture("title");
+  // The button that begins a game, then the track tool.
+  await page.mouse.move(640, 470);
+  await page.mouse.click(640, 505);
+  await picture("play");
+  const failure = await page.textContent("#failure");
+  if (failure) problems.push(failure);
+  const renderer = await page.evaluate(() => document.querySelector("canvas")?.dataset.renderer);
+  console.log(`renderer: ${renderer ?? "webgpu"}`);
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+} finally {
+  await browser.close();
+  server.close();
+}
