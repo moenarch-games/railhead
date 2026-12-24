@@ -9,7 +9,7 @@ pin=assets/railway-kit.pin.json
 kit=target/railway.kit.tar
 field() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$pin" "$1"; }
 digest="$(field sha256)"
-matches() { echo "$digest  $1" | sha256sum --check --status 2>/dev/null; }
+matches() { echo "$digest  $1" | sha256sum --check --status >/dev/null 2>&1; }
 
 matches "$kit" && exit 0
 mkdir -p target
