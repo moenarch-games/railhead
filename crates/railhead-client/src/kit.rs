@@ -1,18 +1,29 @@
-//! The models by name. The names are those of asset-tooling's railway kit; a model the kit does
-//! not have is drawn as the plain solid of the same name in `models`.
+//! The models, by the names asset-tooling's railway kit gives them, each with the coarser levels it
+//! is drawn with from afar. `scripts/fetch-kit.sh` fetches the kit.
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use railhead_sim::cargo::{Cargo, Wagon};
 use railhead_sim::places::SiteKind;
 use render_engine::material::StandardMaterial;
+use render_engine::mesh::MeshData;
 use render_engine::world::{MaterialId, MeshId, World as Drawn};
+use render_engine_kits::Loader;
+use render_engine_kits::lod::{LodChain, LodView, Tier};
+use render_engine_kits::texture::Encoding;
 
+use crate::camera;
 use crate::models;
 
 pub const ENGINE: &str = "railway.engine";
 pub const TENDER: &str = "railway.tender";
+const TRACK: &str = "railway.track.straight";
+pub const BUFFER_STOP: &str = "railway.track.buffer-stop";
+pub const LEVER: &str = "railway.track.lever";
 pub const PLATFORM: &str = "railway.station.platform";
+pub const PLATFORM_END: &str = "railway.station.platform-end";
+pub const WATER_TOWER: &str = "railway.station.water-tower";
 pub const STATION: &str = "railway.station.house";
 pub const CHURCH: &str = "railway.town.church";
 pub const ARCH: &str = "railway.bridge.arch";
@@ -20,16 +31,21 @@ pub const GIRDER: &str = "railway.bridge.girder";
 pub const TRUSS: &str = "railway.bridge.truss";
 pub const PIER: &str = "railway.bridge.pier";
 pub const ABUTMENT: &str = "railway.bridge.abutment";
-pub const PUFF: &str = "smoke";
 
 /// A town's houses.
-pub const HOUSES: [&str; 3] = [
+pub const HOUSES: [&str; 6] = [
     "railway.town.house-1",
     "railway.town.house-2",
     "railway.town.house-3",
+    "railway.town.house-4",
+    "railway.town.house-5",
+    "railway.town.house-6",
 ];
-/// Conifers, then leafy trees.
-pub const TREES: [&str; 2] = ["railway.tree.conifer-1", "railway.tree.broadleaf-1"];
+/// Two conifers, then two leafy trees.
+pub const TREES: [[&str; 2]; 2] = [
+    ["railway.tree.conifer-1", "railway.tree.conifer-2"],
+    ["railway.tree.broadleaf-1", "railway.tree.broadleaf-2"],
+];
 
 #[must_use]
 pub fn wagon(kind: Wagon) -> &'static str {
@@ -67,47 +83,199 @@ pub fn site(kind: SiteKind) -> Option<&'static str> {
 }
 
 /// A model in the renderer's world.
-#[derive(Clone, Copy)]
 pub struct Model {
-    pub mesh: MeshId,
+    /// From the finest to the coarsest.
+    meshes: Vec<MeshId>,
+    levels: Levels,
     pub material: MaterialId,
 }
 
+impl Model {
+    /// The mesh to draw a copy `scale` times as large `distance` metres away with.
+    #[must_use]
+    pub fn mesh(&self, distance: f32, scale: f32) -> MeshId {
+        self.meshes[self.levels.at(distance, scale)]
+    }
+}
+
+/// Which level of a model a distance asks for.
+#[derive(Clone)]
+pub struct Levels(LodChain);
+
+impl Levels {
+    #[must_use]
+    pub fn at(&self, distance: f32, scale: f32) -> usize {
+        let view = LodView {
+            tier: Tier::High,
+            fov_y: camera::FIELD,
+            scale,
+        };
+        self.0.select(distance, view).unwrap_or(0)
+    }
+}
+
 pub struct Kit {
-    models: BTreeMap<&'static str, Model>,
+    models: BTreeMap<String, Rc<Model>>,
+    /// A straight unit of track at each of its levels, to be bent along a line.
+    pub track: Vec<MeshData>,
+    pub track_levels: Levels,
+    /// The kit's one material.
+    pub material: MaterialId,
     /// Coloured by its vertices alone, for what is made in code.
     pub plain: MaterialId,
+    pub puff: MeshId,
+    /// Where an engine's smoke leaves it.
+    pub chimney: Vec3,
 }
 
 impl Kit {
-    /// Puts every model into `world`.
-    pub fn new(world: &mut Drawn) -> Self {
+    /// Puts every model of the kit in `tar` into `world`.
+    ///
+    /// # Errors
+    ///
+    /// If `tar` is not the railway kit.
+    pub fn new(world: &mut Drawn, tar: &[u8]) -> Result<Self, String> {
+        let kit = render_engine_kits::Kit::open(unpack(tar)?).map_err(|error| error.to_string())?;
+        let mut loader = Loader::new(Encoding::Rgba8);
+        let mut material = None;
+        let mut models = BTreeMap::new();
+        let mut track = None;
+        let keys: Vec<String> = kit.keys().map(str::to_owned).collect();
+        for key in keys {
+            let chain = kit
+                .lod_chain(&key)
+                .ok_or_else(|| format!("{key} has no levels"))?;
+            let mut meshes = Vec::new();
+            for level in &chain.levels {
+                let scene = kit
+                    .scene(&key, &level.variant)
+                    .map_err(|error| error.to_string())?;
+                let [part] = <[_; 1]>::try_from(scene.parts)
+                    .map_err(|parts| format!("{key} has {} parts, not one", parts.len()))?;
+                if material.is_none() {
+                    let standard = loader
+                        .material(world, &kit, &part.material)
+                        .map_err(|error| error.to_string())?;
+                    material = Some(world.add_material(&standard));
+                }
+                meshes.push(part.mesh);
+            }
+            if key == TRACK {
+                track = Some((meshes, Levels(chain)));
+            } else {
+                let model = Model {
+                    meshes: meshes.iter().map(|mesh| world.add_mesh(mesh)).collect(),
+                    levels: Levels(chain),
+                    material: material.expect("a piece has a level"),
+                };
+                models.insert(key, Rc::new(model));
+            }
+        }
+        if let Some(missing) = names().find(|name| !models.contains_key(*name)) {
+            return Err(format!("the kit has no {missing}"));
+        }
+        let (track, track_levels) = track.ok_or("the kit has no track")?;
+        let engine = kit.piece(ENGINE).ok_or("the kit describes no engine")?;
+        let chimney = [0, 1, 2].map(|axis| engine.json["chimney"][axis].as_f64().unwrap_or(0.0));
         let plain = world.add_material(&StandardMaterial {
             perceptual_roughness: 0.85,
             reflectance: 0.25,
             ..StandardMaterial::color(Vec3::ONE)
         });
-        let mut kit = Self {
-            models: BTreeMap::new(),
+        Ok(Self {
+            models,
+            track,
+            track_levels,
+            material: material.ok_or("the kit is empty")?,
             plain,
-        };
-        for (name, mesh) in models::all() {
-            let model = Model {
-                mesh: world.add_mesh(&mesh),
-                material: plain,
-            };
-            kit.models.insert(name, model);
-        }
-        kit
+            puff: world.add_mesh(&models::puff()),
+            chimney: DVec3::from(chimney).as_vec3(),
+        })
     }
 
     /// # Panics
     ///
-    /// If no model has the name, which `models::all` rules out for the names here.
+    /// If no model has the name, which `new` rules out for the names here.
     #[must_use]
-    pub fn get(&self, name: &str) -> Model {
-        self.models[name]
+    pub fn get(&self, name: &str) -> Rc<Model> {
+        self.models[name].clone()
     }
+}
+
+/// Every name the game draws.
+fn names() -> impl Iterator<Item = &'static str> {
+    let single = [
+        ENGINE,
+        TENDER,
+        BUFFER_STOP,
+        LEVER,
+        PLATFORM,
+        PLATFORM_END,
+        STATION,
+        WATER_TOWER,
+        CHURCH,
+        ARCH,
+        GIRDER,
+        TRUSS,
+        PIER,
+        ABUTMENT,
+    ];
+    single
+        .into_iter()
+        .chain(HOUSES)
+        .chain(TREES.into_iter().flatten())
+        .chain(Wagon::ALL.map(wagon))
+        .chain(Cargo::ALL.into_iter().filter_map(load))
+        .chain(SiteKind::ALL.into_iter().filter_map(site))
+}
+
+/// The files of a tar archive as asset-tooling packs them (ustar: regular files, short names).
+fn unpack(tar: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    const BLOCK: usize = 512;
+    let text = |field: &[u8]| {
+        let end = field.iter().position(|byte| *byte == 0);
+        String::from_utf8_lossy(&field[..end.unwrap_or(field.len())]).into_owned()
+    };
+    let mut files = BTreeMap::new();
+    let mut at = 0;
+    while let Some(header) = tar.get(at..at + BLOCK).filter(|header| header[0] != 0) {
+        let name = text(&header[..100]);
+        let size = usize::from_str_radix(text(&header[124..136]).trim(), 8)
+            .map_err(|_| format!("the kit's archive is damaged at {name:?}"))?;
+        at += BLOCK;
+        let file = tar
+            .get(at..at + size)
+            .ok_or_else(|| format!("the kit's archive ends within {name:?}"))?;
+        if matches!(header[156], 0 | b'0') {
+            let folder = text(&header[345..500]);
+            let path = if folder.is_empty() {
+                name
+            } else {
+                format!("{folder}/{name}")
+            };
+            files.insert(path.trim_start_matches("./").to_owned(), file.to_vec());
+        }
+        at += size.next_multiple_of(BLOCK);
+    }
+    Ok(files)
+}
+
+/// The kit's archive: beside the program, or where the script puts it.
+///
+/// # Errors
+///
+/// If it is in neither place.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read() -> Result<Vec<u8>, String> {
+    const FETCHED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/railway.kit.tar");
+    let beside = std::env::current_exe()
+        .ok()
+        .map(|program| program.with_file_name("railway.kit.tar"));
+    beside
+        .into_iter()
+        .chain([FETCHED.into()])
+        .find_map(|path| std::fs::read(path).ok())
+        .ok_or_else(|| "the models are missing: run scripts/fetch-kit.sh".to_owned())
 }
 
 #[cfg(test)]
@@ -115,18 +283,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_name_has_a_model() {
-        let known: Vec<&str> = models::all().into_iter().map(|(name, _)| name).collect();
-        let wanted = [ENGINE, TENDER, PLATFORM, STATION, CHURCH, PUFF]
-            .into_iter()
-            .chain([ARCH, GIRDER, TRUSS, PIER, ABUTMENT])
-            .chain(HOUSES)
-            .chain(TREES)
-            .chain(Wagon::ALL.map(wagon))
-            .chain(Cargo::ALL.into_iter().filter_map(load))
-            .chain(SiteKind::ALL.into_iter().filter_map(site));
-        for name in wanted {
-            assert!(known.contains(&name), "{name}");
+    fn the_kit_has_every_model_and_fits_the_simulation() {
+        let tar = read().expect("the kit is fetched");
+        let mut world = Drawn::mirrored();
+        let kit = Kit::new(&mut world, &tar).unwrap();
+        for name in names() {
+            let model = kit.get(name);
+            let levels: Vec<usize> = [10.0, 300.0, 1_000.0, 4_000.0]
+                .map(|distance| model.levels.at(distance, 1.0))
+                .into();
+            assert!(levels.is_sorted() && levels[0] == 0, "{name}: {levels:?}");
         }
+        assert!(kit.chimney.y > 4.0);
+
+        // What `models` and `bridges` say of the parts' sizes is what the kit says.
+        let kit = render_engine_kits::Kit::open(unpack(&tar).unwrap()).unwrap();
+        let measures = &kit.descriptor().unwrap()["measures"];
+        let is = |value: &serde_json::Value, wanted: f64| {
+            let value = value.as_f64().unwrap();
+            assert!((value - wanted).abs() < 1e-6, "{value}, not {wanted}");
+        };
+        is(&measures["railTop"], f64::from(models::RAIL_TOP));
+        is(&measures["track"], models::TRACK_UNIT);
+        is(&measures["platform"]["unit"], models::PLATFORM_UNIT);
+        is(&measures["platform"]["trackMiddle"], models::PLATFORM_ASIDE);
+        is(
+            &measures["lengths"]["wagon"],
+            railhead_sim::train::WAGON_LENGTH,
+        );
+        let engine = &measures["lengths"];
+        let long = engine["engine"].as_f64().unwrap() + engine["tender"].as_f64().unwrap();
+        assert!((long - railhead_sim::train::ENGINE_LENGTH).abs() < 1e-6);
+        let bridge = &measures["bridge"];
+        is(&bridge["arch"], crate::bridges::ARCH);
+        is(&bridge["girder"], crate::bridges::GIRDER);
+        is(&bridge["truss"], crate::bridges::TRUSS_BAY);
+        is(&bridge["pier"], crate::bridges::PIER);
+        is(&bridge["archSeat"], crate::bridges::ARCH_SEAT);
+        is(&bridge["girderSeat"], crate::bridges::GIRDER_SEAT);
+    }
+
+    #[test]
+    fn a_damaged_archive_is_refused() {
+        assert!(unpack(&[b'x'; 700]).is_err());
+        assert!(unpack(&[]).unwrap().is_empty());
+        assert!(Kit::new(&mut Drawn::mirrored(), &[]).is_err());
     }
 }

@@ -4,7 +4,7 @@ use railhead_sim::terrain::{MAP_SIZE, Terrain};
 use render_engine::scene::{Camera as SceneCamera, ShadowFilter, Tonemapping};
 
 /// The vertical field of view in radians.
-const FIELD: f32 = 0.66;
+pub const FIELD: f32 = 0.66;
 const NEAR: f32 = 2.0;
 const DISTANCE: (f64, f64) = (70.0, 5_000.0);
 const PITCH: (f64, f64) = (0.38, 1.5);
@@ -79,6 +79,12 @@ impl Camera {
         self.eye = self.target + back * self.distance;
         let floor = ground(DVec2::new(self.eye.x, self.eye.z)) + 25.0;
         self.eye.y = self.eye.y.max(floor);
+    }
+
+    /// Where it is.
+    #[must_use]
+    pub fn eye(&self) -> DVec3 {
+        self.eye
     }
 
     /// The ways right, up and ahead in the picture.

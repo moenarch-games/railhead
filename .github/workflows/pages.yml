@@ -5,9 +5,11 @@ on:
     branches:
       - main
     paths:
+      - "assets/**"
       - "crates/**"
       - "web/**"
       - "scripts/build-web.sh"
+      - "scripts/fetch-kit.sh"
       - "scripts/*webgl*"
       - "Cargo.toml"
       - "Cargo.lock"

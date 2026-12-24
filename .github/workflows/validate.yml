@@ -26,7 +26,7 @@ jobs:
       apt_packages: libasound2-dev
       format_command: cargo fmt --all -- --check
       lint_command: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      test_command: cargo test --workspace --all-features --locked
+      test_command: scripts/fetch-kit.sh && cargo test --workspace --all-features --locked
       # The native build, then the same scripted session on native and wasm32, compared tick by tick.
       build_command: cargo build --workspace --locked && scripts/cross-build-hashes.sh
       artifact_paths: ""

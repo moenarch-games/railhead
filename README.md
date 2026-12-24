@@ -47,6 +47,7 @@ The game saves itself: in the browser's storage, or under `~/.config/railhead` o
 `rust-toolchain.toml` names the toolchain. On Linux the sound needs ALSA's headers
 (`libasound2-dev`).
 
+- `scripts/fetch-kit.sh`: the models, which the client needs before it runs.
 - `cargo run --release -p railhead-client`: the desktop game.
 - `scripts/build-web.sh`: the browser game into `web/dist`; then `python3 -m http.server -d web/dist`.
   It uses WebGPU where the browser has it and WebGL 2 elsewhere.
@@ -58,5 +59,6 @@ The game saves itself: in the browser's storage, or under `~/.config/railhead` o
   one line each.
 
 `crates/railhead-sim` holds the rules, `crates/railhead-client` the picture, the panels and the input.
-It is built on render-engine, worldgen, input-bindings, settings and game-audio.
+It is built on render-engine, worldgen, input-bindings, settings and game-audio. The models are
+asset-tooling's railway kit, made in Blender.
 The typeface is Barlow Semi Condensed under the SIL Open Font License.

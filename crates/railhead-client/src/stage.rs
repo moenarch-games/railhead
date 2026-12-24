@@ -7,6 +7,7 @@ use glam::{DVec2, DVec3, Vec2};
 use railhead_sim::autoplay::Manager;
 use railhead_sim::command::{Anchor, Command};
 use railhead_sim::geometry::turned;
+use railhead_sim::places::SiteKind;
 use railhead_sim::track::Spot;
 use railhead_sim::train::Doing;
 use railhead_sim::world::{MONTH, World};
@@ -44,7 +45,7 @@ impl Stage {
         }
         game.session.world.take_events();
         game.page = Page::Play;
-        let view = View::new(&mut gpu.world, &game.session.world);
+        let view = View::new(&mut gpu.world, &game.session.world, &crate::kit::read()?)?;
         Ok(Self {
             gpu,
             view,
@@ -61,8 +62,8 @@ impl Stage {
         let sim = &self.game.session.world;
         self.game.camera.settle(&sim.land, 10.0);
         let world = &mut self.gpu.world;
-        self.view
-            .update(world, sim, self.game.ahead(), passed as f32);
+        let (ahead, eye) = (self.game.ahead(), self.game.camera.eye());
+        self.view.update(world, sim, ahead, passed as f32, eye);
     }
 
     fn draw(&mut self) -> Result<(), String> {
@@ -83,6 +84,16 @@ impl Stage {
         self.game.camera.yaw = yaw;
         self.game.camera.pitch = pitch;
         self.game.camera.settle(&self.game.session.world.land, 10.0);
+    }
+
+    /// Goes to the first place of a kind, seen from its front.
+    fn visit(&mut self, kind: SiteKind, distance: f64) {
+        let sites = &self.game.session.world.sites;
+        if let Some(site) = sites.iter().find(|site| site.kind == kind) {
+            let (at, front) = (site.at, site.facing);
+            let yaw = (-front.x).atan2(front.y) + 0.5;
+            self.look(at, distance, yaw, 0.6);
+        }
     }
 
     /// Two places on the screen, in a frame of 1280 by 720 as the game opens, between which the
@@ -144,6 +155,12 @@ impl Stage {
                 self.look(DVec2::ZERO, 1_900.0, 0.45, 0.8);
             }
             "overview" => self.look(DVec2::ZERO, 3_000.0, 0.45, 0.95),
+            "colliery" => self.visit(SiteKind::Colliery, 210.0),
+            "ironworks" => self.visit(SiteKind::Works, 210.0),
+            "mine" => self.visit(SiteKind::Mine, 210.0),
+            "sawmill" => self.visit(SiteKind::Sawmill, 210.0),
+            "forest" => self.visit(SiteKind::Forest, 210.0),
+            "town" => self.visit(SiteKind::Town, 380.0),
             "slope" => {
                 // Where the line climbs most, a train on it if there is one.
                 let steepest = world
@@ -272,8 +289,20 @@ impl Stage {
     }
 }
 
-const PICTURES: [&str; 7] = [
-    "overview", "slope", "station", "train", "bridge", "build", "title",
+const PICTURES: [&str; 13] = [
+    "overview",
+    "town",
+    "forest",
+    "sawmill",
+    "mine",
+    "colliery",
+    "ironworks",
+    "slope",
+    "station",
+    "train",
+    "bridge",
+    "build",
+    "title",
 ];
 
 /// Writes the pictures into `directory`, or only the one called `only`, and the game they show as the
