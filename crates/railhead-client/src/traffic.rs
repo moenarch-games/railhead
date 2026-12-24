@@ -2,12 +2,12 @@
 //! and where the railway is full.
 use std::collections::BTreeMap;
 
-use glam::DVec3;
-use railhead_sim::track::{NodeId, Segment, StationId, TrainId};
+use railhead_sim::track::{NodeId, StationId, TrainId};
 use railhead_sim::traffic::{Month, REMEMBERED, sum};
 use railhead_sim::train::{Doing, TICKS_PER_SECOND, Train, Why};
 use railhead_sim::world::World;
 
+use crate::tunnels::course_of;
 use crate::ui::{BRASS, FADED, GREEN, RED};
 use crate::view::Mark;
 
@@ -18,22 +18,6 @@ const CLOSED: u32 = 0xe6a33e;
 const FREE: [u32; 4] = [0x59b46a, 0x4aa3b8, 0x9cc24d, 0x7f8fd6];
 /// Track without signals.
 const OPEN: u32 = 0xb9bcb6;
-
-/// A band over all of `segment`.
-#[must_use]
-pub fn band(segment: &Segment, half: f32, color: u32) -> Mark {
-    let count = (segment.length() / 8.0).ceil().max(1.0) as usize;
-    let points = (0..=count).map(|index| {
-        let along = segment.length() * index as f64 / count as f64;
-        let (at, _) = segment.rails(along);
-        (at + DVec3::Y * 1.6, segment.path.at(along).1)
-    });
-    Mark {
-        points: points.collect(),
-        half,
-        color,
-    }
-}
 
 /// Every block as a band over its track, seen from `distance`: whether it is free, and what a
 /// train has of it.
@@ -74,7 +58,8 @@ pub fn blocks(world: &World, distance: f64) -> Vec<Mark> {
                 (None, true) => FREE[hue],
                 (None, false) => OPEN,
             };
-            marks.push(band(&network.segments[id], half, color));
+            let segment = &network.segments[id];
+            marks.extend(course_of(&world.land, segment, half, color));
         }
     }
     marks

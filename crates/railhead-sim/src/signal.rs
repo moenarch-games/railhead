@@ -259,6 +259,9 @@ impl Draft<'_> {
         if segment.is_bridge(spot.along) {
             return Err(Refusal::OnABridge);
         }
+        if segment.is_tunnel(spot.along) {
+            return Err(Refusal::InATunnel);
+        }
         if network.to_diamond(spot) < CROSSES {
             return Err(Refusal::SignalTooNear { needed: CROSSES });
         }
@@ -332,7 +335,10 @@ impl Draft<'_> {
             run = run.iter().rev().map(|leg| leg.reversed()).collect();
         }
         let line = network.path_of(&run);
-        let bridges = network.bridges_in(&run);
+        // Where no signal stands: on bridges and in tunnels.
+        let bridges = network.bridges_in(&run).into_iter().map(|b| (b.from, b.to));
+        let tunnels = network.tunnels_in(&run).into_iter().map(|t| (t.from, t.to));
+        let closed: Vec<(f64, f64)> = bridges.chain(tunnels).collect();
         // What the line comes from and runs into: its ends, and the crossings between.
         let ends = [
             (run[0], usize::from(!run[0].forward)),
@@ -391,10 +397,8 @@ impl Draft<'_> {
         }
         let mut places: Vec<(DVec2, DVec2, SignalKind)> = Vec::new();
         for (along, kind) in wanted {
-            let on = |bridge: &&crate::bridge::Bridge| {
-                bridge.from - 6.0 < along && along < bridge.to + 6.0
-            };
-            let along = bridges.iter().find(on).map_or(along, |b| b.from - 8.0);
+            let on = |part: &&(f64, f64)| part.0 - 6.0 < along && along < part.1 + 6.0;
+            let along = closed.iter().find(on).map_or(along, |part| part.0 - 8.0);
             if along < margins[0] || known.iter().any(|at| (at - along).abs() < 0.6 * SPARSE) {
                 continue;
             }

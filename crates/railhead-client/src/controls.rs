@@ -30,6 +30,10 @@ const ACTIONS: &[(&str, &str, &[KeyCode])] = &[
     ("rotate", "Turn or change what is in hand", &[KeyCode::KeyR]),
     ("option", "Change how much is built", &[KeyCode::KeyO]),
     ("gradient", "Change the gradient", &[KeyCode::KeyG]),
+    ("hill", "Change how a hill is passed", &[KeyCode::KeyU]),
+    ("lower", "End the track lower", &[KeyCode::Comma]),
+    ("raise", "End the track higher", &[KeyCode::Period]),
+    ("follow", "Follow the train", &[KeyCode::KeyJ]),
     ("pause", "Pause", &[KeyCode::Space]),
     ("speed_1", "Normal speed", &[KeyCode::Digit1]),
     ("speed_2", "Fast", &[KeyCode::Digit2]),
@@ -84,7 +88,11 @@ impl Default for Controls {
         let name = |code: KeyCode| {
             let name = format!("{code:?}");
             let plain = name.strip_prefix("Key").or(name.strip_prefix("Digit"));
-            plain.unwrap_or(&name).to_string()
+            match plain.unwrap_or(&name) {
+                "Comma" => ",".into(),
+                "Period" => ".".into(),
+                plain => plain.to_string(),
+            }
         };
         Self {
             runtime: InputRuntime::new(registry(), None, Default::default()),

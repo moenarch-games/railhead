@@ -129,11 +129,13 @@ pub fn track(
     mesh
 }
 
-/// A flat band over a line of points, for what is planned or marked.
+/// A flat band over a line of points, for what is planned or marked; every other piece of it if
+/// it is `dashed`.
 #[must_use]
-pub fn band(points: &[(DVec3, DVec2)], half: f32) -> MeshData {
+pub fn band(points: &[(DVec3, DVec2)], half: f32, dashed: bool) -> MeshData {
     let mut m = Mold::default();
-    for pair in points.windows(2) {
+    let pairs = points.windows(2).step_by(if dashed { 2 } else { 1 });
+    for pair in pairs {
         let [a, b] = [pair[0], pair[1]].map(|(at, direction)| {
             let right = Vec3::new(-direction.y as f32, 0.0, direction.x as f32) * half;
             (at.as_vec3() - right, at.as_vec3() + right)
@@ -196,7 +198,7 @@ mod tests {
     #[test]
     fn a_band_faces_up() {
         let points = [(DVec3::ZERO, DVec2::X), (DVec3::X * 5.0, DVec2::X)];
-        let mesh = band(&points, 1.0);
+        let mesh = band(&points, 1.0, false);
         assert!(mesh.normals.iter().all(|normal| normal.y > 0.9));
     }
 }

@@ -46,6 +46,28 @@ pub const ARCH_WIDE: &str = "railway.bridge.arch-wide";
 pub const PIER_WIDE: &str = "railway.bridge.pier-wide";
 pub const ABUTMENT_WIDE: &str = "railway.bridge.abutment-wide";
 
+/// A tunnel's portals for one bore and for two side by side, of stone and of brick; a bore behind
+/// them, which ends in the dark; the wall of the cutting before them, its top at the origin and its back to its
+/// z; and the tower of a shaft.
+pub const PORTAL_STONE: &str = "railway.tunnel.portal-stone";
+pub const PORTAL_BRICK: &str = "railway.tunnel.portal-brick";
+pub const PORTAL_WIDE_STONE: &str = "railway.tunnel.portal-wide-stone";
+pub const PORTAL_WIDE_BRICK: &str = "railway.tunnel.portal-wide-brick";
+pub const LINING: &str = "railway.tunnel.lining";
+pub const WALL_STONE: &str = "railway.tunnel.wall-stone";
+pub const WALL_BRICK: &str = "railway.tunnel.wall-brick";
+pub const SHAFT: &str = "railway.tunnel.shaft";
+const TUNNEL: [&str; 8] = [
+    PORTAL_STONE,
+    PORTAL_BRICK,
+    PORTAL_WIDE_STONE,
+    PORTAL_WIDE_BRICK,
+    LINING,
+    WALL_STONE,
+    WALL_BRICK,
+    SHAFT,
+];
+
 /// A town's houses.
 pub const HOUSES: [&str; 6] = [
     "railway.town.house-1",
@@ -200,6 +222,11 @@ impl Kit {
                 models.insert(key, Rc::new(model));
             }
         }
+        let plain = world.add_material(&StandardMaterial {
+            perceptual_roughness: 0.85,
+            reflectance: 0.25,
+            ..StandardMaterial::color(Vec3::ONE)
+        });
         if let Some(missing) = names().find(|name| !models.contains_key(*name)) {
             return Err(format!("the kit has no {missing}"));
         }
@@ -215,11 +242,6 @@ impl Kit {
                 kind,
                 post.map_or(Vec3::ZERO, |post| place(&post.json["arm"])),
             )
-        });
-        let plain = world.add_material(&StandardMaterial {
-            perceptual_roughness: 0.85,
-            reflectance: 0.25,
-            ..StandardMaterial::color(Vec3::ONE)
         });
         Ok(Self {
             models,
@@ -279,6 +301,7 @@ fn names() -> impl Iterator<Item = &'static str> {
         .into_iter()
         .chain(SignalKind::ALL.map(signal))
         .chain(HOUSES)
+        .chain(TUNNEL)
         .chain(TREES.into_iter().flatten())
         .chain(Wagon::ALL.map(wagon))
         .chain(Cargo::ALL.into_iter().filter_map(load))
@@ -377,6 +400,11 @@ mod tests {
         is(&bridge["truss"], crate::bridges::TRUSS_BAY);
         is(&bridge["over"], crate::bridges::OVER);
         is(&measures["spacing"], railhead_sim::double::SPACING);
+        let tunnel = &measures["tunnel"];
+        is(&tunnel["top"], crate::tunnels::TOP);
+        is(&tunnel["half"], crate::tunnels::HALF);
+        is(&tunnel["depth"], crate::tunnels::DEPTH);
+        is(&tunnel["wall"], crate::tunnels::WALL);
         is(&bridge["pier"], crate::bridges::PIER);
         is(&bridge["archSeat"], crate::bridges::ARCH_SEAT);
         is(&bridge["girderSeat"], crate::bridges::GIRDER_SEAT);

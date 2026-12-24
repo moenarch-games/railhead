@@ -1,7 +1,7 @@
 //! Double track: a second track beside one that is there, and crossovers between the two.
 //!
 //! The second track runs [`SPACING`] metres beside the first, at its height, over its crossings
-//! and on a deck of its own on its bridges. Where the first ends at a station the second runs on
+//! on a deck of its own on its bridges and through a bore of its own beside its tunnels. Where the first ends at a station the second runs on
 //! to a platform of its own; anywhere else it swings back to the first, or goes on from a second
 //! track that is there. Trains keep left: each track gets the way they run on it.
 
@@ -14,7 +14,8 @@ use crate::survey::{
     BANK, EARTH_PER_CUBIC_METRE, HALF_FORMATION, MAX_EARTH, MIN_RADIUS, Money, POUND, Profile,
     RAILS_PER_METRE, Refusal, Survey,
 };
-use crate::track::{Leg, NodeId, SegmentId, Spot, StationId};
+use crate::track::{Leg, Network, NodeId, SegmentId, Spot, StationId};
+use crate::tunnel::{self, Tunnel};
 use crate::world::Platform;
 
 /// Between the middles of the two tracks, in metres.
@@ -568,16 +569,29 @@ impl Draft<'_> {
             }
             bridges.push(bridge);
         }
-        let survey = self.widened(path, profile, bridges)?;
-        self.keep_off_sites(&survey.path)?;
-        network.passes(
-            &survey.path,
-            &survey.profile,
-            &survey.bridges,
-            &hits,
-            &shared,
-            &mine,
-        )?;
+        let mut tunnels = Vec::new();
+        for tunnel in network.tunnels_in(&legs) {
+            if tunnel.to < from || tunnel.from > to {
+                continue;
+            }
+            // The two bores begin side by side, where the tracks have reached their distance.
+            if tunnel.from < from + out || tunnel.to > to - back {
+                return Err(Refusal::InATunnel);
+            }
+            let tunnel = tunnel.mapped(along_at);
+            let limit = tunnel::MIN_RADIUS - 2.0 * SPACING;
+            let radius = path.tightest_between(tunnel.from, tunnel.to);
+            if radius < limit {
+                return Err(Refusal::TunnelTooTight { radius });
+            }
+            tunnels.push(Tunnel {
+                shafts: Vec::new(),
+                ..tunnel
+            });
+        }
+        let survey = self.widened(path, profile, bridges, tunnels)?;
+        self.keep_off_sites(&survey)?;
+        network.passes(&survey, &hits, &shared, &mine)?;
         let crossings = self.diamonds_price(&survey, &hits);
 
         // Platforms move to the outer sides, and the new ones lie beside them.
@@ -693,6 +707,7 @@ impl Draft<'_> {
         path: Path,
         profile: Profile,
         bridges: Vec<Bridge>,
+        tunnels: Vec<Tunnel>,
     ) -> Result<Survey, Refusal> {
         let steps = (path.length() / 10.0).ceil() as usize;
         let step = path.length() / steps as f64;
@@ -704,7 +719,9 @@ impl Draft<'_> {
         let (mut earth, mut deepest, mut highest) = (0.0, 0.0f64, 0.0f64);
         for index in 0..=steps {
             let along = step * index as f64;
-            if bridges.iter().any(|bridge| bridge.holds(along)) {
+            if bridges.iter().any(|bridge| bridge.holds(along))
+                || tunnels.iter().any(|tunnel| tunnel.holds(along))
+            {
                 continue;
             }
             let (fill, wet) = fill(along);
@@ -729,7 +746,9 @@ impl Draft<'_> {
                 decks + SUPPORTS * supports
             })
             .sum();
-        let pounds = path.length() * RAILS_PER_METRE + earth * EARTH_PER_CUBIC_METRE + spanned;
+        let bored: f64 = tunnels.iter().map(tunnel::second_price).sum();
+        let pounds =
+            path.length() * RAILS_PER_METRE + earth * EARTH_PER_CUBIC_METRE + spanned + bored;
         Ok(Survey {
             path,
             profile,
@@ -739,6 +758,8 @@ impl Draft<'_> {
             highest,
             bridges,
             bridge_price: (spanned * POUND as f64) as Money,
+            tunnels,
+            tunnel_price: (bored * POUND as f64) as Money,
         })
     }
 
@@ -794,13 +815,18 @@ impl Draft<'_> {
             let (low, high) = (network.height(from), network.height(to));
             let length = path.length();
             let profile = Profile::sampled(length, |along| low + (high - low) * along / length);
-            let is_over_bridge = (0..=10).any(|index| {
-                let at = path.at(length * f64::from(index) / 10.0).0;
-                let spot = network.nearest(at, SPACING);
-                spot.is_some_and(|spot| crate::build::is_bridge(network, spot))
-            });
-            if is_over_bridge {
+            let runs_through = |what: fn(&Network, Spot) -> bool| {
+                (0..=10).any(|index| {
+                    let at = path.at(length * f64::from(index) / 10.0).0;
+                    let spot = network.nearest(at, SPACING);
+                    spot.is_some_and(|spot| what(network, spot))
+                })
+            };
+            if runs_through(crate::build::is_bridge) {
                 return Err(Refusal::OnABridge);
+            }
+            if runs_through(crate::build::is_tunnel) {
+                return Err(Refusal::InATunnel);
             }
             surveys.push(Survey {
                 price: (length * RAILS_PER_METRE) as Money * POUND + 2 * POINTS_PRICE,
@@ -811,6 +837,8 @@ impl Draft<'_> {
                 highest: 0.0,
                 bridges: Vec::new(),
                 bridge_price: 0,
+                tunnels: Vec::new(),
+                tunnel_price: 0,
             });
         }
         if shape == Crossover::Both {
@@ -842,6 +870,13 @@ fn part_of(survey: &Survey, from: f64, to: f64) -> Survey {
             .map(|bridge| bridge.shifted(-from))
             .collect(),
         bridge_price: of(survey.bridge_price),
+        tunnels: survey
+            .tunnels
+            .iter()
+            .filter(|tunnel| tunnel.from >= from - 1.0 && tunnel.to <= to + 1.0)
+            .map(|tunnel| tunnel.mapped(|at| at - from))
+            .collect(),
+        tunnel_price: of(survey.tunnel_price),
     }
 }
 

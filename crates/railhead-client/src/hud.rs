@@ -5,20 +5,23 @@ use railhead_sim::bridge::SpanKind;
 use railhead_sim::build::Works;
 use railhead_sim::cargo::{Cargo, PerCargo, Wagon};
 use railhead_sim::command::{Command, StationSite};
+use railhead_sim::compare::{Comparison, Way};
 use railhead_sim::crossing::Crossing;
 use railhead_sim::double::Crossover;
 use railhead_sim::places::Recipe;
 use railhead_sim::scenario::Outcome;
 use railhead_sim::signal::SignalKind;
-use railhead_sim::survey::{Refusal, Survey};
+use railhead_sim::survey::{MAX_EARTH, Refusal, Survey};
 use railhead_sim::track::{StationId, TrainId};
-use railhead_sim::traffic::{Aspect, Month, sum};
+use railhead_sim::traffic::{Aspect, Bore, Month, sum};
 use railhead_sim::train::{Doing, MAX_WAGONS, Stop, price_of};
+use railhead_sim::tunnel::Through;
 use railhead_sim::world::{REACH, World};
 
 use crate::controls::Controls;
 use crate::game::{
-    Chosen, EVERY, GRADIENTS, Game, Page, STRETCH, Settings, Tool, front, post_at, pounds,
+    Chosen, EVERY, GRADIENTS, Game, LIFT_STEP, Page, STRETCH, Settings, Tool, front, post_at,
+    pounds,
 };
 use crate::store::Options;
 use crate::traffic::{self, status};
@@ -277,6 +280,16 @@ fn choices(game: &Game, controls: &Controls) -> Vec<Choice> {
                 &[("Over it", Crossing::Over), ("Level", Crossing::Level)],
                 |all, crossing| all.crossing = crossing,
             ),
+            one(
+                key("Hills", "hill"),
+                &[
+                    ("As it pays", Through::Auto),
+                    ("Tunnel", Through::Tunnel),
+                    ("No tunnel", Through::Open),
+                ],
+                |all, through| all.course.through = through,
+            ),
+            end_height(game, controls),
         ],
         Tool::Second => {
             let part = format!("{STRETCH:.0} m of it");
@@ -317,6 +330,34 @@ fn choices(game: &Game, controls: &Controls) -> Vec<Choice> {
     }
 }
 
+/// How far above or below the ground the next piece of track is to end.
+fn end_height(game: &Game, controls: &Controls) -> Choice {
+    let lift = game.settings.course.lift;
+    let by = |step: f64| -> Set {
+        let most = MAX_EARTH - 1.0;
+        let lift = (lift.unwrap_or(0.0) + step).clamp(-most, most);
+        Box::new(move |all| all.course.lift = Some(lift))
+    };
+    let now = match lift {
+        Some(lift) if lift < 0.0 => format!("{:.0} m deep", -lift),
+        Some(lift) if lift > 0.0 => format!("{lift:.0} m high"),
+        Some(_) => "Level".into(),
+        None => "Set".into(),
+    };
+    Choice {
+        label: "Ends".into(),
+        options: vec![
+            ("As it fits".into(), Box::new(|all| all.course.lift = None)),
+            (format!("-  {}", controls.name("lower")), by(-LIFT_STEP)),
+            (
+                now,
+                Box::new(move |all| all.course.lift = Some(lift.unwrap_or(0.0))),
+            ),
+            (format!("+  {}", controls.name("raise")), by(LIFT_STEP)),
+        ],
+    }
+}
+
 /// What a click here would do or why it cannot, beside the pointer.
 fn beside_pointer(ui: &mut Ui, game: &Game) {
     let Some((command, plan)) = &game.plan else {
@@ -326,6 +367,9 @@ fn beside_pointer(ui: &mut Ui, game: &Game) {
     match plan {
         Err(refusal) => {
             lines.push((refusal.to_string(), RED));
+            if let Some(plan) = &game.dear {
+                lines.extend(track_lines(&plan.surveys));
+            }
             if matches!(
                 (command, refusal),
                 (Command::LaySecond { .. }, Refusal::TrainInTheWay)
@@ -349,6 +393,9 @@ fn beside_pointer(ui: &mut Ui, game: &Game) {
                 lines.extend(works_lines(&game.session.world, command, works));
             }
         }
+    }
+    if let Some(compared) = &game.compared {
+        lines.extend(compared_lines(compared));
     }
     if let Command::BuildStation(site) = command {
         let world = &game.session.world;
@@ -420,10 +467,67 @@ fn track_lines(surveys: &[Survey]) -> Vec<(String, u32)> {
         let text = format!("{} of it for bridging", pounds(bridging));
         lines.push((text, FADED));
     }
+    let tunnels: Vec<_> = surveys.iter().flat_map(|survey| &survey.tunnels).collect();
+    for tunnel in tunnels.iter().take(3) {
+        let shafts = match tunnel.shafts.len() {
+            0 => String::new(),
+            1 => ", one shaft".into(),
+            count => format!(", {count} shafts"),
+        };
+        let text = format!(
+            "Tunnel of {:.0} m, {:.0} m deep{shafts}",
+            tunnel.length(),
+            tunnel.depth
+        );
+        lines.push((text, BRASS));
+    }
+    let boring = surveys.iter().map(|survey| survey.tunnel_price).sum();
+    if boring > 0 {
+        let text = format!("{} of it for boring", pounds(boring));
+        lines.push((text, FADED));
+    }
     let (deepest, highest) = (most(|survey| survey.deepest), most(|survey| survey.highest));
     if deepest > 1.0 || highest > 1.0 {
         let text = format!("Cutting {deepest:.0} m, embankment {highest:.0} m");
         lines.push((text, FADED));
+    }
+    lines
+}
+
+/// What a planned tunnel saves against the ways without one.
+fn compared_lines(compared: &Comparison) -> Vec<(String, u32)> {
+    let tunnel = &compared.tunnel;
+    let against = |name: &str, way: &Way| {
+        let (shorter, flatter) = (way.length - tunnel.length, way.climb - tunnel.climb);
+        let dearer = tunnel.price - way.price;
+        let mut saves = Vec::new();
+        if shorter.abs() >= 5.0 {
+            let word = if shorter > 0.0 { "shorter" } else { "longer" };
+            saves.push(format!("{:.0} m {word}", shorter.abs()));
+        }
+        if flatter.abs() >= 1.0 {
+            let word = if flatter > 0.0 { "less" } else { "more" };
+            saves.push(format!("{:.0} m {word} to climb", flatter.abs()));
+        }
+        if saves.is_empty() {
+            saves.push("much the same way".into());
+        }
+        let price = if dearer >= 0 {
+            format!("{} dearer", pounds(dearer))
+        } else {
+            format!("{} cheaper", pounds(-dearer))
+        };
+        let color = if dearer < 0 { GREEN } else { PAPER };
+        (format!("{name}: {}, {price}", saves.join(", ")), color)
+    };
+    let mut lines = Vec::new();
+    match &compared.over {
+        Ok(way) => lines.push(against("Than over the hill", way)),
+        Err(_) => lines.push(("Over the hill there is no way".into(), PAPER)),
+    }
+    match &compared.round {
+        Some((way, _)) => lines.push(against("Than round it", way)),
+        None => lines.push(("No short way round it".into(), PAPER)),
     }
     lines
 }
@@ -830,6 +934,7 @@ fn chosen(ui: &mut Ui, game: &mut Game) {
         }
         Some(Chosen::Station(id)) if world.stations.contains_key(&id) => station(ui, game, id),
         Some(Chosen::Train(id)) if world.trains.contains_key(&id) => train(ui, game, id),
+        Some(Chosen::Tunnel(bore)) if world.tunnel(bore).is_some() => tunnel(ui, game, bore),
         // It was sold or taken up.
         Some(_) => true,
     };
@@ -952,8 +1057,17 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
     let (mut area, closed) = side_panel(ui, height, &train.name, &about);
     let (doing, color) = status(world, train);
     ui.text(area.row(LINE), &doing, 15.0, color, Align::Left);
-    let speed = format!("{:.0} km/h", train.speed * 3.6);
-    ui.text(area.row(LINE), &speed, 15.0, PAPER, Align::Left);
+    let mut speed = format!("{:.0} km/h", train.speed * 3.6);
+    if !world.underground(id).is_empty() {
+        speed.push_str(", in a tunnel");
+    }
+    let mut row = area.row(LINE);
+    let is_followed = game.follow == Some(id);
+    let mut follow = None;
+    if ui.button(row.right(76.0), "Follow", is_followed) {
+        follow = Some((!is_followed).then_some(id));
+    }
+    ui.text(row, &speed, 15.0, PAPER, Align::Left);
     for (label, account) in [("This year", &train.year), ("In all", &train.total)] {
         let text = format!(
             "{label}: {} earned, {} spent",
@@ -1049,6 +1163,50 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
     if let Some(order) = order {
         game.give(order);
     }
+    if let Some(follow) = follow {
+        game.set_follow(follow);
+    }
+    closed
+}
+
+/// A tunnel, and the trains in it.
+fn tunnel(ui: &mut Ui, game: &mut Game, bore: Bore) -> bool {
+    let world = &game.session.world;
+    let tunnel = world.tunnel(bore).expect("it was just found");
+    let segment = &world.network.segments[&bore.segment];
+    let inside = world.trains_in(bore);
+    let mut lines = vec![format!("{:.0} m under the ground at most", tunnel.depth)];
+    let height = |along: f64| segment.profile.height(along);
+    let slope = (height(tunnel.to) - height(tunnel.from)).abs() / tunnel.length();
+    lines.push(format!("Climbs {:.1}%", slope * 100.0));
+    lines.push(match tunnel.shafts.len() {
+        0 => "No shafts".into(),
+        1 => "One shaft lets the smoke out".into(),
+        count => format!("{count} shafts let the smoke out"),
+    });
+    if inside.is_empty() {
+        lines.push("No train in it".into());
+    }
+    let about = format!("{:.0} m long", tunnel.length());
+    let height = 86.0 + LINE * lines.len() as f32 + 34.0 * inside.len() as f32;
+    let (mut area, closed) = side_panel(ui, height, "Tunnel", &about);
+    for line in lines {
+        ui.text(area.row(LINE), &line, 15.0, PAPER, Align::Left);
+    }
+    let mut picked = None;
+    for id in inside {
+        let train = &world.trains[&id];
+        let (doing, _) = status(world, train);
+        let mut row = area.row(34.0);
+        row.size.y = 28.0;
+        if ui.button(row, &format!("{}: {doing}", train.name), false) {
+            picked = Some(id);
+        }
+    }
+    if picked.is_some() {
+        game.choose(picked.map(Chosen::Train));
+        game.set_follow(picked);
+    }
     closed
 }
 
@@ -1099,6 +1257,9 @@ fn trains(ui: &mut Ui, game: &mut Game) {
         let at = world.network.segments[&leg.segment].path.at(along).0;
         game.camera.wanted = (at, game.camera.wanted.1.min(420.0));
         game.take_tool(Tool::Look);
+        if game.follow.is_some() {
+            game.set_follow(Some(id));
+        }
         game.chosen = Some(Chosen::Train(id));
         game.route = None;
     }
@@ -1272,7 +1433,7 @@ fn title(ui: &mut Ui, game: &mut Game) {
 }
 
 fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options) {
-    let mut area = middle(ui, 690.0, 536.0);
+    let mut area = middle(ui, 690.0, 602.0);
     let mut head = area.row(34.0);
     if ui.button(head.right(80.0), "Close", true) {
         game.page = Page::Play;
@@ -1287,6 +1448,8 @@ fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options
         "Pay grows with distance as the crow flies and falls with time: gentle, straight lines earn.".into(),
         "Steep track costs less to build but slows a heavy train and burns more coal.".into(),
         "A bridge goes from bank to bank in one piece; it costs more the longer and higher it is.".into(),
+        "Where a hill is too high for a cutting the track goes under it, if that pays: a tunnel is dear,".into(),
+        "but a line through a hill is shorter and flatter than one round it. You can ask for one.".into(),
         "Two trains never share a piece of track. On a single line they meet at stations and loops.".into(),
         "A second track gives each way its own. It carries more trains once signals divide it: they".into(),
         "follow each other, one to a block. A signal faces one way and closes the track to the other.".into(),
@@ -1310,6 +1473,10 @@ fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options
         format!(
             "{} changes the steepest climb, {} and {} the other choices, {} drops what is in hand.",
             key("gradient"), key("rotate"), key("option"), key("cancel")
+        ),
+        format!(
+            "{} says how track passes hills, {} and {} end it lower or higher. {} follows a train.",
+            key("hill"), key("lower"), key("raise"), key("follow")
         ),
         "The game saves itself.".into(),
     ];

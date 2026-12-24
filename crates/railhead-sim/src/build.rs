@@ -3,17 +3,23 @@
 
 use glam::DVec2;
 
-use crate::command::{Anchor, LOOP_ASIDE, LOOP_LENGTH, PLATFORM, STATION_PRICE, StationSite};
+use crate::command::{
+    Anchor, Course, LOOP_ASIDE, LOOP_LENGTH, PLATFORM, STATION_PRICE, StationSite,
+};
 use crate::crossing::{APART, Crossing};
 use crate::geometry::{Path, turned};
 use crate::signal::Post;
 use crate::survey::{
-    Ends, MAX_GRADIENT, MIN_GRADIENT, Money, POUND, Refusal, Survey, survey, survey_across,
-    survey_level,
+    Ends, MAX_EARTH, MAX_GRADIENT, MIN_GRADIENT, Money, POUND, Pin, Refusal, Survey, survey,
+    survey_across, survey_level,
 };
 use crate::terrain::Terrain;
 use crate::track::{Leg, Network, Node, NodeId, SegmentId, Spot, StationId};
+use crate::tunnel::Through;
 use crate::world::{Platform, World};
+
+/// How far along the line a shaft may be moved out of the way.
+const SHAFT_MOVES: [f64; 4] = [14.0, 28.0, 42.0, 60.0];
 
 /// How long a loop's track takes to get from the line to where it runs beside it.
 const LOOP_THROW: f64 = 110.0;
@@ -122,6 +128,10 @@ pub(crate) fn is_bridge(network: &Network, spot: Spot) -> bool {
     network.segments[&spot.segment].is_bridge(spot.along)
 }
 
+pub(crate) fn is_tunnel(network: &Network, spot: Spot) -> bool {
+    network.segments[&spot.segment].is_tunnel(spot.along)
+}
+
 impl<'a> Draft<'a> {
     pub fn new(world: &'a World) -> Self {
         Self {
@@ -205,6 +215,9 @@ impl<'a> Draft<'a> {
         if segment.is_bridge(spot.along) {
             return Err(Refusal::OnABridge);
         }
+        if segment.is_tunnel(spot.along) {
+            return Err(Refusal::InATunnel);
+        }
         self.network().off_diamonds(spot, APART)
     }
 
@@ -283,6 +296,7 @@ impl<'a> Draft<'a> {
         to: Anchor,
         gradient: f64,
         crossing: Crossing,
+        course: Course,
     ) -> Result<SegmentId, Refusal> {
         let end = self.anchor_place(to).ok_or(Refusal::NoTrackHere)?;
         let (start, leave, start_height) = self.resolve(from, end)?;
@@ -298,22 +312,29 @@ impl<'a> Draft<'a> {
             .map(|(_, at)| at)
             .collect();
         let hits = self.network().hits(&path, &shared);
-        let pins = self.network().pins(&hits, crossing)?;
+        let wanted = course.lift.filter(|_| matches!(to, Anchor::Ground(_)));
+        let wanted = wanted.map(|lift| self.land.height(end) + lift.clamp(-MAX_EARTH, MAX_EARTH));
         let ends = Ends {
             start: start_height,
-            end: end_height,
+            end: end_height.or(wanted),
         };
         let gradient = gradient.clamp(MIN_GRADIENT, MAX_GRADIENT);
-        let mut survey = survey_across(self.land, path, gradient, ends, &pins)?;
-        self.keep_off_sites(&survey.path)?;
-        let Survey {
-            path,
-            profile,
-            bridges,
-            ..
-        } = &survey;
-        self.network()
-            .passes(path, profile, bridges, &hits, &shared, &[])?;
+        let survey = |pins: &[Pin], through| -> Result<Survey, Refusal> {
+            let mut survey = survey_across(self.land, path.clone(), gradient, ends, pins, through)?;
+            self.place_shafts(&mut survey);
+            self.keep_off_sites(&survey)?;
+            self.network().passes(&survey, &hits, &shared, &[])?;
+            Ok(survey)
+        };
+        let over = || survey(&self.network().pins(&hits, crossing)?, course.through);
+        let under = || survey(&[], Through::Tunnel);
+        // Track in the way can be passed under as well as over.
+        let mut survey = match course.through {
+            _ if hits.is_empty() => over(),
+            Through::Open => over(),
+            Through::Auto => over().or_else(|why| under().map_err(|_| why)),
+            Through::Tunnel => under().or_else(|why| over().map_err(|_| why)),
+        }?;
         survey.price += self.diamonds_price(&survey, &hits);
         let end_of = |anchor: Anchor, at: DVec2| match anchor {
             Anchor::Ground(_) => End::Open,
@@ -321,6 +342,28 @@ impl<'a> Draft<'a> {
             Anchor::Track(_) => End::On(at),
         };
         Ok(self.lay(survey, end_of(from, start), end_of(to, end)))
+    }
+
+    /// Moves the shafts of a surveyed track that would come up in a building or other track a little
+    /// along it, where that helps.
+    fn place_shafts(&self, survey: &mut Survey) {
+        let path = &survey.path;
+        for tunnel in &mut survey.tunnels {
+            let ends = (tunnel.from + SHAFT_MOVES[0], tunnel.to - SHAFT_MOVES[0]);
+            for shaft in &mut tunnel.shafts {
+                let is_free = |along: &f64| {
+                    let at = path.at(*along).0;
+                    (ends.0..=ends.1).contains(along)
+                        && self.world.sites.iter().all(|site| !site.blocks(at))
+                        && self.network().is_free_for_shaft(at)
+                };
+                let moves = SHAFT_MOVES.iter().flat_map(|by| [*by, -by]);
+                let mut places = std::iter::once(0.0).chain(moves).map(|by| *shaft + by);
+                if let Some(place) = places.find(is_free) {
+                    *shaft = place;
+                }
+            }
+        }
     }
 
     /// What the level crossings of a surveyed track cost.
@@ -332,11 +375,16 @@ impl<'a> Draft<'a> {
         DIAMOND_PRICE * level.count() as Money
     }
 
-    /// Whether no building stands in the way of `path`.
-    pub fn keep_off_sites(&self, path: &Path) -> Result<(), Refusal> {
+    /// Whether no building stands in the way of the surveyed track. A tunnel runs under them; its
+    /// shafts do not.
+    pub fn keep_off_sites(&self, survey: &Survey) -> Result<(), Refusal> {
+        let path = &survey.path;
         let steps = (path.length() / 8.0).ceil() as usize;
-        for i in 0..=steps {
-            let at = path.at(path.length() * i as f64 / steps as f64).0;
+        let open = (0..=steps).map(|i| path.length() * i as f64 / steps as f64);
+        let open = open.filter(|along| !survey.is_tunnel(*along));
+        let shafts = survey.tunnels.iter().flat_map(|tunnel| &tunnel.shafts);
+        for along in open.chain(shafts.copied()) {
+            let at = path.at(along).0;
             if let Some(site) = self.world.sites.iter().find(|site| site.blocks(at)) {
                 return Err(Refusal::BuildingInTheWay(site.name.clone()));
             }
@@ -352,13 +400,12 @@ impl<'a> Draft<'a> {
                 let half = turned(DVec2::X, *heading) * (PLATFORM / 2.0);
                 let path = Path::straight(*at - half, *at + half).ok_or(Refusal::TooShort)?;
                 let survey = survey_level(self.land, path)?;
-                self.keep_off_sites(&survey.path)?;
+                self.keep_off_sites(&survey)?;
                 let hits = self.network().hits(&survey.path, &[]);
-                if !hits.is_empty() {
+                if hits.iter().any(|hit| !hit.buried) {
                     return Err(Refusal::TrackInTheWay);
                 }
-                self.network()
-                    .passes(&survey.path, &survey.profile, &[], &hits, &[], &[])?;
+                self.network().passes(&survey, &hits, &[], &[])?;
                 let segment = self.lay(survey, End::Open, End::Open);
                 self.works.opened.push(Platform {
                     segment,
@@ -393,6 +440,9 @@ impl<'a> Draft<'a> {
         let (from, to) = (stretch.from, stretch.to);
         if stretch.is_any(self.network(), (from, to), is_bridge) {
             return Err(Refusal::OnABridge);
+        }
+        if stretch.is_any(self.network(), (from, to), is_tunnel) {
+            return Err(Refusal::InATunnel);
         }
         if stretch.is_any(self.network(), (from, to), |network, spot| {
             network.to_diamond(spot) < APART
@@ -434,20 +484,13 @@ impl<'a> Draft<'a> {
             end: Some(height(*to)),
         };
         let survey = survey(self.land, path, MAX_GRADIENT, ends)?;
-        self.keep_off_sites(&survey.path)?;
+        self.keep_off_sites(&survey)?;
         let shared = [line.at(*from).0, line.at(*to).0];
         let hits = self.network().hits(&survey.path, &shared);
-        if !hits.is_empty() {
+        if hits.iter().any(|hit| !hit.buried) {
             return Err(Refusal::TrackInTheWay);
         }
-        self.network().passes(
-            &survey.path,
-            &survey.profile,
-            &survey.bridges,
-            &hits,
-            &shared,
-            &[],
-        )?;
+        self.network().passes(&survey, &hits, &shared, &[])?;
         let line = self.carve(&stretch);
         let nodes = self.network().segments[&line].nodes;
         self.lay(survey, End::Node(nodes[0]), End::Node(nodes[1]));
@@ -490,10 +533,13 @@ impl<'a> Draft<'a> {
         if parts.len() > 1 && parts.iter().any(held) {
             return Err(Refusal::TrainInTheWay);
         }
-        // It is cut out at both ends, and nothing is cut on a bridge or a crossing.
+        // It is cut out at both ends, and nothing is cut on a bridge, in a tunnel or on a crossing.
         for end in [stretch.from, stretch.to] {
             if stretch.is_any(network, (end, end), is_bridge) {
                 return Err(Refusal::OnABridge);
+            }
+            if stretch.is_any(network, (end, end), is_tunnel) {
+                return Err(Refusal::InATunnel);
             }
             network.off_diamonds(network.spot_in(&stretch.run, end), APART)?;
         }

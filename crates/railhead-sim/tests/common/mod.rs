@@ -3,7 +3,7 @@
 
 use glam::DVec2;
 use railhead_sim::cargo::PerCargo;
-use railhead_sim::command::{Anchor, Command, StationSite};
+use railhead_sim::command::{Anchor, Command, Course, StationSite};
 use railhead_sim::crossing::Crossing;
 use railhead_sim::places::{Site, SiteKind};
 use railhead_sim::replay::Session;
@@ -105,6 +105,7 @@ pub fn lay(from: Anchor, to: Anchor, gradient: f64) -> Command {
         gradient,
         crossing: Crossing::Level,
         double: false,
+        course: Course::default(),
     }
 }
 
@@ -147,4 +148,18 @@ pub fn line_at(session: &mut Session, y: f64) -> [StationId; 2] {
         session.apply(lay(from, to, gradient)).unwrap();
     }
     [west, east]
+}
+
+pub fn replayed(session: &Session, mut again: Session) -> World {
+    let record = session.record();
+    for (tick, command) in record.commands {
+        while again.world.tick < tick {
+            again.world.tick();
+        }
+        again.apply(command).unwrap();
+    }
+    while again.world.tick < record.ticks {
+        again.world.tick();
+    }
+    again.world
 }

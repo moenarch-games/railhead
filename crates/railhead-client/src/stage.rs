@@ -5,13 +5,18 @@ use std::time::Instant;
 
 use glam::{DVec2, DVec3, Vec2};
 use railhead_sim::autoplay::Manager;
-use railhead_sim::command::{Anchor, Command};
+use railhead_sim::cargo::Wagon;
+use railhead_sim::command::{Anchor, Command, Course, StationSite};
 use railhead_sim::crossing::Crossing;
 use railhead_sim::geometry::turned;
 use railhead_sim::places::SiteKind;
-use railhead_sim::survey::{Refusal, Survey};
-use railhead_sim::track::Spot;
-use railhead_sim::train::Doing;
+use railhead_sim::replay::Session;
+use railhead_sim::scenario::Scenario;
+use railhead_sim::survey::{POUND, Refusal, Survey};
+use railhead_sim::track::{Spot, StationId};
+use railhead_sim::traffic::Bore;
+use railhead_sim::train::{Doing, Stop};
+use railhead_sim::tunnel::Through;
 use railhead_sim::world::{MONTH, World};
 
 use crate::app::scale_of;
@@ -31,20 +36,161 @@ struct Stage {
     options: Options,
     size: Vec2,
     pointer: Vec2,
+    /// Where the line through a hill runs.
+    hill: Option<Hill>,
+}
+
+/// A straight track worth a look: its middle, the way it runs and its ends.
+#[derive(Clone, Copy)]
+struct Hill {
+    at: DVec2,
+    way: DVec2,
+    ends: [DVec2; 2],
+}
+
+fn lay([from, to]: [Anchor; 2], course: Course) -> Command {
+    Command::LayTrack {
+        from,
+        to,
+        gradient: 0.03,
+        crossing: Crossing::Over,
+        double: false,
+        course,
+    }
+}
+
+/// Where `scripts/check-web.mjs` clicks, in a frame of 1280 by 720 as the game opens, to build
+/// one after the other: a tunnel, asked for, a line over another, a bridge, a piece of track, the
+/// second track beside it and a signal on it.
+fn clicks(session: &Session) -> serde_json::Value {
+    const FRAME: Vec2 = Vec2::new(1280.0, 720.0);
+    let mut game = Game::new(session.world.seed);
+    game.session = session.clone();
+    game.page = Page::Play;
+    game.camera.settle(&game.session.world.land, 10.0);
+    fn point(game: &mut Game, at: Vec2, click: bool) {
+        let pointer = Pointer {
+            at,
+            click,
+            ..Pointer::default()
+        };
+        game.point(&pointer, FRAME, false);
+    }
+    // Clear of the panels.
+    let places = |step: usize| {
+        let columns = (0..640 / step).map(move |column| column * step);
+        let rows = (0..440 / step).map(move |row| row * step);
+        rows.flat_map(move |y| {
+            let at = move |x| Vec2::new(360.0 + x as f32, 90.0 + y as f32);
+            columns.clone().map(at)
+        })
+    };
+    // Lays the first piece of track that is as wanted, with the pointer moved from its begin.
+    let track = |game: &mut Game, moves: &[Vec2], wanted: fn(&World, &Survey) -> bool| {
+        let found = places(20).find_map(|from| {
+            moves.iter().find_map(|by| {
+                let to = from + *by;
+                game.take_tool(Tool::Track);
+                point(game, from, true);
+                point(game, to, false);
+                let survey = game.planned()?.surveys.first()?;
+                let is_right = wanted(&game.session.world, survey) && to.x < 1000.0 && to.y < 550.0;
+                is_right.then_some([from, to])
+            })
+        })?;
+        point(game, found[1], true);
+        Some(found.map(|at| at.to_array()))
+    };
+    // Builds with `tool` at the first place it can.
+    let build = |game: &mut Game, tool: Tool| {
+        game.take_tool(tool);
+        let found = places(5).find(|at| {
+            point(game, *at, false);
+            game.planned().is_some_and(|plan| plan.price > 0)
+        })?;
+        point(game, found, true);
+        Some(found.to_array())
+    };
+    let ways = [Vec2::X, Vec2::Y, Vec2::ONE.normalize()];
+    let moves = [40.0, 60.0, 90.0, 130.0].map(|far| ways.map(|way| way * far));
+    let far = [100.0, 150.0, 200.0, 260.0].map(|far| ways.map(|way| way * far));
+    game.settings.course.through = Through::Tunnel;
+    let tunnel = track(&mut game, far.as_flattened(), |_, survey| {
+        survey.tunnels.len() == 1 && survey.bridges.is_empty()
+    });
+    game.settings.course.through = Through::Auto;
+    let over = track(&mut game, moves.as_flattened(), |world, survey| {
+        let is_open = survey.bridges.len() == 1 && survey.tunnels.is_empty();
+        is_open && world.network.hits(&survey.path, &[]).len() == 1
+    });
+    let bridge = track(&mut game, moves.as_flattened(), |world, survey| {
+        survey.bridges.len() == 1 && world.network.hits(&survey.path, &[]).is_empty()
+    });
+    let track = track(&mut game, &[Vec2::X * 150.0], |_, survey| {
+        survey.bridges.is_empty()
+    });
+    let second = build(&mut game, Tool::Second);
+    let signal = build(&mut game, Tool::Signal);
+    serde_json::json!({
+        "tunnel": tunnel, "over": over, "bridge": bridge, "track": track, "second": second, "signal": signal,
+    })
+}
+
+/// Lets the scripted player run the company for half a year.
+fn run(session: &mut Session) {
+    let mut manager = Manager::default();
+    for tick in 0..6 * MONTH {
+        if tick % 200 == 0 {
+            manager.manage(session);
+        }
+        session.world.tick();
+    }
+}
+
+/// Lays a line along `hill` between two new stations.
+fn lay_hill(session: &mut Session, hill: &Hill) -> Result<Vec<StationId>, Refusal> {
+    let heading = hill.way.y.atan2(hill.way.x);
+    let mut stations = Vec::new();
+    for (end, side) in hill.ends.iter().zip([-75.0, 75.0]) {
+        let at = *end + hill.way * side;
+        session.apply(Command::BuildStation(StationSite::Ground { at, heading }))?;
+        stations.push(*session.world.stations.last_key_value().expect("built").0);
+    }
+    let network = &session.world.network;
+    let ends = hill.ends.map(|end| {
+        let node = network.nearest_node(end, 5.0).expect("the station's end");
+        Anchor::Node(node)
+    });
+    session.apply(lay(ends, Course::default()))?;
+    Ok(stations)
+}
+
+/// Whether a tunnel is worth its price here: it is of a middling length and well under the hill,
+/// and the way round is longer.
+fn is_worth_boring(world: &World, lay: &Command, survey: &Survey) -> bool {
+    let is_good = survey.bridges.is_empty()
+        && survey.tunnels.len() == 1
+        && (160.0..460.0).contains(&survey.tunnels[0].length())
+        && survey.tunnels[0].depth > 20.0;
+    is_good
+        && world.compare(lay).is_some_and(|compared| {
+            let round = compared.round.as_ref();
+            round.is_some_and(|(way, _)| way.length > compared.tunnel.length + 40.0)
+        })
+}
+
+/// Whether the track runs in a deep cutting and nothing else.
+fn is_cutting(_: &World, _: &Command, survey: &Survey) -> bool {
+    survey.bridges.is_empty() && survey.tunnels.is_empty() && survey.deepest > 9.0
 }
 
 impl Stage {
     /// The scripted player has run the company on `seed` for half a year.
-    fn new(seed: u64, size: (u32, u32)) -> Result<Self, String> {
+    fn new(seed: u64, scenario: Scenario, size: (u32, u32)) -> Result<Self, String> {
         let mut gpu = Gpu::offscreen(size)?;
         let mut game = Game::new(seed);
-        let mut manager = Manager::default();
-        for tick in 0..6 * MONTH {
-            if tick % 200 == 0 {
-                manager.manage(&mut game.session);
-            }
-            game.session.world.tick();
-        }
+        game.session = Session::new(seed, scenario);
+        run(&mut game.session);
         game.session.world.take_events();
         game.page = Page::Play;
         let view = View::new(&mut gpu.world, &game.session.world, &crate::kit::read()?)?;
@@ -55,6 +201,7 @@ impl Stage {
             options: Options::load(),
             size: Vec2::new(size.0 as f32, size.1 as f32),
             pointer: Vec2::ZERO,
+            hill: None,
         })
     }
 
@@ -98,78 +245,11 @@ impl Stage {
         }
     }
 
-    /// Where `scripts/check-web.mjs` clicks, in a frame of 1280 by 720 as the game opens, to build
-    /// one after the other: a piece of track, the second track beside it, a signal on it, and
-    /// track over a bridge.
-    fn clicks(&self) -> serde_json::Value {
-        const FRAME: Vec2 = Vec2::new(1280.0, 720.0);
-        let mut game = Game::new(self.game.session.world.seed);
-        game.session = self.game.session.clone();
-        game.page = Page::Play;
-        game.camera.settle(&game.session.world.land, 10.0);
-        fn point(game: &mut Game, at: Vec2, click: bool) {
-            let pointer = Pointer {
-                at,
-                click,
-                ..Pointer::default()
-            };
-            game.point(&pointer, FRAME, false);
-        }
-        // Clear of the panels.
-        let places = |step: usize| {
-            let columns = (0..640 / step).map(move |column| column * step);
-            let rows = (0..440 / step).map(move |row| row * step);
-            rows.flat_map(move |y| {
-                let at = move |x| Vec2::new(360.0 + x as f32, 90.0 + y as f32);
-                columns.clone().map(at)
-            })
-        };
-        // Lays the first piece of track that is as wanted, with the pointer moved from its begin.
-        let track = |game: &mut Game, moves: &[Vec2], wanted: fn(&Survey) -> bool| {
-            let found = places(20).find_map(|from| {
-                moves.iter().find_map(|by| {
-                    let to = from + *by;
-                    game.take_tool(Tool::Track);
-                    point(game, from, true);
-                    point(game, to, false);
-                    let survey = game.planned()?.surveys.first()?;
-                    let is_right = wanted(survey) && to.x < 1000.0 && to.y < 550.0;
-                    is_right.then_some([from, to])
-                })
-            })?;
-            point(game, found[1], true);
-            Some(found.map(|at| at.to_array()))
-        };
-        // Builds with `tool` at the first place it can.
-        let build = |game: &mut Game, tool: Tool| {
-            game.take_tool(tool);
-            let found = places(5).find(|at| {
-                point(game, *at, false);
-                game.planned().is_some_and(|plan| plan.price > 0)
-            })?;
-            point(game, found, true);
-            Some(found.to_array())
-        };
-        let ways = [Vec2::X, Vec2::Y, Vec2::ONE.normalize()];
-        let moves = [40.0, 60.0, 90.0, 130.0].map(|far| ways.map(|way| way * far));
-        let bridge = track(&mut game, moves.as_flattened(), |survey| {
-            survey.bridges.len() == 1
-        });
-        let track = track(&mut game, &[Vec2::X * 150.0], |survey| {
-            survey.bridges.is_empty()
-        });
-        let second = build(&mut game, Tool::Second);
-        let signal = build(&mut game, Tool::Signal);
-        serde_json::json!({
-            "bridge": bridge, "track": track, "second": second, "signal": signal,
-        })
-    }
-
     /// The first line of the railway as a busy main line: doubled and signalled with six trains on
     /// it, and another line over it. For the picture the money is given.
     fn main_line(&mut self) {
         let session = &mut self.game.session;
-        session.world.cash += 1_000_000 * railhead_sim::survey::POUND;
+        session.world.cash += 1_000_000 * POUND;
         for _ in 0..100 {
             let segments = session.world.network.segments.values();
             let open = segments.filter(|segment| segment.station.is_none());
@@ -237,6 +317,7 @@ impl Stage {
                         gradient: 0.04,
                         crossing,
                         double: false,
+                        course: Course::default(),
                     };
                     world.plan(&lay).is_ok().then_some((lay, at, way))
                 })
@@ -245,6 +326,205 @@ impl Stage {
         let (lay, at, way) = line?;
         self.game.session.apply(lay).ok()?;
         Some((at, way))
+    }
+
+    /// The first straight track over open ground, through a hill or in a deep cutting, that `wanted`
+    /// likes and that has room for a station at both ends.
+    fn find_hill(&self, reach: f64, wanted: fn(&World, &Command, &Survey) -> bool) -> Option<Hill> {
+        const SIDE: i32 = 22;
+        let world = &self.game.session.world;
+        let land = &world.land;
+        for cell in 0..SIDE * SIDE {
+            let place = DVec2::new(f64::from(cell % SIDE), f64::from(cell / SIDE));
+            let at = (place - DVec2::splat(f64::from(SIDE - 1) / 2.0)) * 140.0;
+            for turn in 0..6 {
+                let way = turned(DVec2::X, f64::from(turn) * std::f64::consts::PI / 6.0);
+                let ends = [at - way * reach, at + way * reach];
+                let ridge = land.height(at) - land.height(ends[0]).max(land.height(ends[1]));
+                if ridge < 8.0 {
+                    continue;
+                }
+                let lay = lay(ends.map(Anchor::Ground), Course::default());
+                let Ok(plan) = world.survey(&lay) else {
+                    continue;
+                };
+                let heading = way.y.atan2(way.x);
+                let has_room = [ends[0] - way * 75.0, ends[1] + way * 75.0]
+                    .iter()
+                    .all(|at| {
+                        let site = StationSite::Ground { at: *at, heading };
+                        world.survey(&Command::BuildStation(site)).is_ok()
+                    });
+                let hill = Hill { at, way, ends };
+                if has_room && wanted(world, &lay, &plan.surveys[0]) && self.takes_line(&hill) {
+                    return Some(hill);
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether a line with its stations can be laid there; the stations fix its ends' heights.
+    fn takes_line(&self, hill: &Hill) -> bool {
+        lay_hill(&mut self.game.session.clone(), hill).is_ok()
+    }
+
+    /// Lays a line along `hill` with a station at each end and a train.
+    fn hill_line(&mut self, hill: &Hill) -> Result<(), Refusal> {
+        let session = &mut self.game.session;
+        let stations = lay_hill(session, hill)?;
+        session.apply(Command::BuyTrain {
+            station: stations[0],
+            wagons: vec![Wagon::Coach; 4],
+        })?;
+        let train = *session.world.trains.last_key_value().expect("bought").0;
+        let stops = stations.iter().map(|station| Stop {
+            station: *station,
+            full_load: false,
+        });
+        let stops = stops.collect();
+        session.apply(Command::SetRoute { train, stops })?;
+        Ok(())
+    }
+
+    /// Lays a second track along the line through `hill`, once no train is in the way.
+    fn double_hill(&mut self, hill: &Hill) {
+        let session = &mut self.game.session;
+        for _ in 0..MONTH {
+            let network = &session.world.network;
+            let Some(at) = network.nearest(hill.at + hill.way * 396.0, 2.0) else {
+                break;
+            };
+            let second = |left| Command::LaySecond {
+                at,
+                left,
+                reach: None,
+            };
+            match session
+                .apply(second(true))
+                .or_else(|_| session.apply(second(false)))
+            {
+                Err(Refusal::TrainInTheWay) => {
+                    session.world.tick();
+                }
+                Err(refusal) => {
+                    println!("the tunnel is not doubled: {refusal}");
+                    return;
+                }
+                Ok(()) => return,
+            }
+        }
+        println!("the tunnel is not doubled");
+    }
+
+    /// The tunnel nearest to `at`.
+    fn bore_near(&self, at: DVec2) -> Option<Bore> {
+        let world = &self.game.session.world;
+        let far = |bore: &Bore| {
+            let segment = &world.network.segments[&bore.segment];
+            let tunnel = &segment.tunnels[bore.index];
+            let middle = (tunnel.from + tunnel.to) / 2.0;
+            segment.path.at(middle).0.distance(at)
+        };
+        let bores = world.bores().map(|(bore, _)| bore);
+        bores.min_by(|a, b| far(a).total_cmp(&far(b)))
+    }
+
+    /// Waits until a train is as far into the tunnel as `wanted` says, from none to all of it, and
+    /// goes before the mouth it came in by, or to the middle of the tunnel.
+    fn see_tunnel(&mut self, at: DVec2, wanted: std::ops::Range<f64>, distance: f64) {
+        let Some(bore) = self.bore_near(at) else {
+            println!("there is no tunnel");
+            return;
+        };
+        // The mouth that fewer trees hide, for a train on its way in.
+        let is_open_at_start = {
+            let world = &self.game.session.world;
+            let tunnel = world.tunnel(bore).expect("it stands");
+            let path = &world.network.segments[&bore.segment].path;
+            let woods = |along: f64, sign: f64| {
+                let (at, way) = path.at(along);
+                let before = |far: f64| world.land.woods(at + way * sign * far);
+                before(20.0) + before(50.0)
+            };
+            woods(tunnel.from, -1.0) <= woods(tunnel.to, 1.0)
+        };
+        for _ in 0..8 * MONTH {
+            let world = &self.game.session.world;
+            let tunnel = world.tunnel(bore).expect("it stands");
+            let segment = &world.network.segments[&bore.segment];
+            let share = tunnel.length() * 0.5;
+            let inside = world.trains.iter().find_map(|(id, train)| {
+                let (leg, along) = train.locate(&world.network, train.front);
+                let deep = if leg.forward {
+                    along - tunnel.from
+                } else {
+                    tunnel.to - along
+                };
+                let is_there = leg.segment == bore.segment
+                    && wanted.contains(&(deep / share))
+                    && (wanted.end > 0.9 || leg.forward == is_open_at_start);
+                is_there.then_some((*id, leg.forward))
+            });
+            if let Some((id, forward)) = inside {
+                if wanted.end > 0.9 {
+                    let (at, way) = segment.path.at(tunnel.from + share);
+                    self.look(at, distance, way.x.atan2(-way.y) + 1.1, 0.75);
+                    self.game.chosen = Some(Chosen::Train(id));
+                } else {
+                    let (along, sign) = if forward {
+                        (tunnel.from, -1.0)
+                    } else {
+                        (tunnel.to, 1.0)
+                    };
+                    let (at, way) = segment.path.at(along);
+                    let out = way * sign;
+                    let yaw = (-out.x).atan2(out.y) + 0.45;
+                    self.look(at + out * 18.0, distance, yaw, 0.32);
+                }
+                return;
+            }
+            self.game.session.world.tick();
+        }
+        println!("no train came through the tunnel");
+    }
+
+    /// Waits until a train passes within `reach` of `at`.
+    fn wait_near(&mut self, at: DVec2, reach: f64) {
+        for _ in 0..8 * MONTH {
+            let world = &self.game.session.world;
+            let is_near = world.trains.values().any(|train| {
+                let (leg, along) = train.locate(&world.network, train.front);
+                let path = &world.network.segments[&leg.segment].path;
+                path.at(along).0.distance(at) < reach
+            });
+            if is_near {
+                return;
+            }
+            self.game.session.world.tick();
+        }
+        println!("no train came by");
+    }
+
+    /// Points at where the piece of track along `hill` ends, begun at its other end.
+    fn plan_along(&mut self, hill: &Hill) {
+        self.game.take_tool(Tool::Track);
+        self.look(hill.at, 1_300.0, hill.way.x.atan2(-hill.way.y) - 1.7, 0.85);
+        self.game.start = Some(Anchor::Ground(hill.ends[0]));
+        let aim = hill.ends[1];
+        let world = &self.game.session.world;
+        let point = DVec3::new(aim.x, world.land.height(aim), aim.y);
+        if let Some(pixel) = self.game.camera.project(point, self.size) {
+            self.pointer = pixel;
+            let pointer = Pointer {
+                at: pixel,
+                ..Pointer::default()
+            };
+            // It is weighed against other ways once the pointer rests.
+            for _ in 0..3 {
+                self.game.point(&pointer, self.size, false);
+            }
+        }
     }
 
     fn save(&self, path: &Path) -> Result<(), String> {
@@ -439,6 +719,7 @@ impl Stage {
                             gradient: 0.03,
                             crossing: Crossing::Over,
                             double: false,
+                            course: Course::default(),
                         };
                         world.plan(&lay).is_ok()
                     });
@@ -457,12 +738,45 @@ impl Stage {
                     }
                 }
             }
+            "compare" => match self.hill {
+                Some(hill) => self.plan_along(&hill),
+                None => println!("no hill worth a tunnel"),
+            },
+            "tunnel" | "course" | "tunnel-double" => {
+                let Some(hill) = self.hill else {
+                    return;
+                };
+                if self.bore_near(hill.at).is_none()
+                    && let Err(refusal) = self.hill_line(&hill)
+                {
+                    println!("no line through the hill: {refusal}");
+                }
+                if name == "tunnel-double" {
+                    self.double_hill(&hill);
+                }
+                match name {
+                    "course" => self.see_tunnel(hill.at, 0.8..1.4, 620.0),
+                    "tunnel" => self.see_tunnel(hill.at, 0.1..0.3, 95.0),
+                    _ => self.see_tunnel(hill.at, 0.1..0.2, 105.0),
+                }
+            }
+            "cutting" => match self.find_hill(260.0, is_cutting) {
+                Some(hill) => {
+                    if let Err(refusal) = self.hill_line(&hill) {
+                        println!("no line through the cutting: {refusal}");
+                    }
+                    self.wait_near(hill.at, 45.0);
+                    let yaw = hill.way.x.atan2(-hill.way.y) + 0.35;
+                    self.look(hill.at, 130.0, yaw, 0.36);
+                }
+                None => println!("no hill for a cutting"),
+            },
             _ => {}
         }
     }
 }
 
-const PICTURES: [&str; 19] = [
+const PICTURES: [&str; 24] = [
     "overview",
     "town",
     "forest",
@@ -483,11 +797,19 @@ const PICTURES: [&str; 19] = [
     "traffic",
     "level",
     "over",
+    // And from here on the lines through the hills.
+    "compare",
+    "tunnel",
+    "course",
+    "tunnel-double",
+    "cutting",
 ];
 /// The first of the pictures that show the busy main line.
 const MAIN_LINE: usize = 13;
+/// The first of those of the hills.
+const HILLS: usize = 19;
 
-/// Writes the pictures into `directory`, or only the one called `only`, and the game they show as the
+/// Writes the pictures into `directory`, or only those `only` names, with commas between, and the game they show as the
 /// client saves it.
 ///
 /// # Errors
@@ -500,19 +822,33 @@ pub fn pictures(
     only: Option<&str>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    let mut stage = Stage::new(seed, size)?;
-    let record = serde_json::to_string(&stage.game.session.record());
+    let mut stage = Stage::new(seed, Scenario::FIRST_PAYING_LINE, size)?;
+    // The game `check-web.mjs` goes on with has the money for all it builds.
+    let mut rich = Session::new(
+        seed,
+        Scenario {
+            cash: 3_000_000 * POUND,
+            ..Scenario::FIRST_PAYING_LINE
+        },
+    );
+    run(&mut rich);
+    let record = serde_json::to_string(&rich.record());
     record.map_err(|error| error.to_string()).and_then(|text| {
         std::fs::write(directory.join("game.json"), text).map_err(|error| error.to_string())
     })?;
-    std::fs::write(directory.join("clicks.json"), stage.clicks().to_string())
+    std::fs::write(directory.join("clicks.json"), clicks(&rich).to_string())
         .map_err(|error| error.to_string())?;
     let mut busy = false;
     for (index, name) in PICTURES.into_iter().enumerate() {
-        if only.is_some_and(|only| only != name) {
+        if only.is_some_and(|only| only.split(',').all(|only| only != name)) {
             continue;
         }
-        if index >= MAIN_LINE && !std::mem::replace(&mut busy, true) {
+        if index >= HILLS && stage.hill.is_none() {
+            stage.game.page = Page::Play;
+            stage.game.session.world.cash += 2_000_000 * POUND;
+            stage.hill = stage.find_hill(440.0, is_worth_boring);
+        }
+        if (MAIN_LINE..HILLS).contains(&index) && !std::mem::replace(&mut busy, true) {
             stage.game.page = Page::Play;
             stage.main_line();
         }
@@ -540,7 +876,7 @@ pub fn pictures(
 /// If there is no adapter.
 pub fn frames(count: u64, seed: u64, size: (u32, u32)) -> Result<(), String> {
     let begun = Instant::now();
-    let mut stage = Stage::new(seed, size)?;
+    let mut stage = Stage::new(seed, Scenario::FIRST_PAYING_LINE, size)?;
     println!("built in {:.2} s", begun.elapsed().as_secs_f64());
     stage.look(DVec2::ZERO, 1_200.0, 0.45, 0.86);
     stage.draw()?;
