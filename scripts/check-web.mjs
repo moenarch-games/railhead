@@ -52,17 +52,28 @@ try {
   await page.goto(url);
   await page.waitForSelector("body[data-ready]", { timeout: 90_000 });
   console.log(`ready after ${Date.now() - begun} ms`);
+  // Frames take long on the CPU, and input counts in the frame after it: wait for frames, not time.
+  const frames = (count) => page.evaluate((count) => new Promise((done) => {
+    const next = () => count-- > 0 ? requestAnimationFrame(next) : done();
+    next();
+  }), count);
   const picture = async (name) => {
-    await page.waitForTimeout(3_000);
+    await frames(3);
+    console.log(`${name} after ${Date.now() - begun} ms`);
     await page.screenshot({ path: join(output, `${name}.png`), timeout: 90_000 });
   };
   await picture("title");
-  // Frames take long on the CPU, and a click counts in the frame after it.
   const click = async (x, y) => {
     await page.mouse.move(x, y);
-    await page.waitForTimeout(1_000);
-    await page.mouse.click(x, y, { delay: 200 });
-    await page.waitForTimeout(3_000);
+    await frames(2);
+    await page.mouse.down();
+    await frames(2);
+    await page.mouse.up();
+    await frames(3);
+  };
+  const press = async (key) => {
+    await page.keyboard.press(key, { delay: 50 });
+    await frames(3);
   };
   await click(640, 461);
   await picture("play");
@@ -74,19 +85,19 @@ try {
     await page.evaluate((text) => localStorage.setItem("railhead/game.json", text), save);
     await page.reload();
     await page.waitForSelector("body[data-ready]", { timeout: 90_000 });
-    await page.waitForTimeout(3_000);
+    await frames(3);
     await click(640, 395);
     await picture("resumed");
     // A station in the open, then the first train in the list.
-    await page.keyboard.press("KeyB");
+    await press("KeyB");
     await click(560, 300);
     await picture("built");
     // Track across the river, where --screenshot found a place for it. The money left shows that
     // it was built: the save the page writes holds the command.
     const crossing = await readFile(join(shots, "bridge.json"), "utf8").then(JSON.parse, () => null);
     if (crossing) {
-      await page.keyboard.press("Escape");
-      await page.keyboard.press("KeyT");
+      await press("Escape");
+      await press("KeyT");
       await click(...crossing[0]);
       await page.mouse.move(...crossing[1]);
       await picture("bridge-planned");
@@ -96,16 +107,15 @@ try {
         JSON.parse(localStorage.getItem("railhead/game.json")).commands
           .filter(([, command]) => command.LayTrack).length);
       const before = JSON.parse(save).commands.filter(([, command]) => command.LayTrack).length;
-      await page.waitForTimeout(2_000);
-      await page.keyboard.press("Digit1");
+      await press("Digit1");
       const until = Date.now() + 60_000;
       while ((await laid()) <= before && Date.now() < until) await page.waitForTimeout(1_000);
       if ((await laid()) <= before) problems.push("the bridge was not built");
     }
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Digit1");
+    await press("Escape");
+    await press("Digit1");
     await click(1100, 118);
-    await page.waitForTimeout(6_000);
+    await frames(12);
     await picture("train");
   }
   const failure = await page.textContent("#failure");
