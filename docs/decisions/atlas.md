@@ -42,9 +42,10 @@ Readings of the owner's words that they have not confirmed; open to correction.
   Refused where the curve is under 110 m, the gradient over 4 % or the earthwork over 12 m.
   *Recommendation:* keep it; finding a line through the hills is the game.
 - **Q2** Which era and look? *Interim:* early steam, the calendar starting in 1838, small tank engines
-  with up to eight wagons, plain low-detail shapes in muted colours. *Recommendation:* early steam;
-  it suits short lines, low speeds and little capital. The look is the owner's to pick once the
-  railway kit asked for on asset-tooling can be seen in the game.
+  with up to eight wagons. The Blender kit (I2) paints them in a low-detail style with clear outlines:
+  a green engine, a wagon and a colour for every cargo, brick and slate works, mixed small-town houses.
+  *Recommendation:* early steam; it suits short lines, low speeds and little capital. The owner has not
+  yet judged the kit's look; its review sheets are on asset-tooling's pull request.
 - **Q3** Which cargo chains? *Interim:* logs from a forest to a sawmill whose lumber sells in towns, ore
   from a mine to an ironworks whose iron sells in towns, passengers between towns, and coal (I1) from a
   colliery. Towns burn coal; an ironworks takes it as a second delivery: half a unit of coal to one of

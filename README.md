@@ -5,7 +5,9 @@ terrain, connect towns and industries, buy trains, set their routes and make the
 
 **Play it in the browser: <https://moenarch-games.github.io/railhead/>**
 
-![A train loading at a station](docs/station.png)
+![A train at a station by the river](docs/station.png)
+
+![Coal leaves a colliery's station](docs/coal.png)
 
 ## How to play
 
@@ -24,7 +26,8 @@ in debt end the company.
 4. **Watch it earn**, then grow. Ironware sells in the towns, a sawmill turns logs into lumber, people
    travel between towns. **Coal** from the colliery sells in the towns too, but an ironworks that gets it
    as well as ore makes nearly twice the ironware: bring both lines to one works and send its ironware
-   on. Goods come to the station a train fetches them from. A second train on a single line needs a passing loop (`L`) to meet the first.
+   on. Goods come to the station a train fetches them from. A second train on a single line needs a
+   passing loop (`L`) to meet the first.
 
 Pay grows with the distance as the crow flies and falls with the time taken, so gentle, straight
 lines earn. The title page picks the map: every number is another one, and `?seed=N` in the page's
@@ -47,6 +50,7 @@ The game saves itself: in the browser's storage, or under `~/.config/railhead` o
 `rust-toolchain.toml` names the toolchain. On Linux the sound needs ALSA's headers
 (`libasound2-dev`).
 
+- `scripts/fetch-kit.sh`: the models, which the client needs before it runs.
 - `cargo run --release -p railhead-client`: the desktop game.
 - `scripts/build-web.sh`: the browser game into `web/dist`; then `python3 -m http.server -d web/dist`.
   It uses WebGPU where the browser has it and WebGL 2 elsewhere.
@@ -58,5 +62,6 @@ The game saves itself: in the browser's storage, or under `~/.config/railhead` o
   one line each.
 
 `crates/railhead-sim` holds the rules, `crates/railhead-client` the picture, the panels and the input.
-It is built on render-engine, worldgen, input-bindings, settings and game-audio.
+It is built on render-engine, worldgen, input-bindings, settings and game-audio. The models are
+asset-tooling's railway kit, made in Blender.
 The typeface is Barlow Semi Condensed under the SIL Open Font License.

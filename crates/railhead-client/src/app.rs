@@ -18,8 +18,8 @@ use crate::ui::Ui;
 use crate::view::{self, View};
 use crate::{hud, log};
 
-/// The GPU arrives as an event: the browser hands it out asynchronously.
-type GpuReady = Result<Gpu, String>;
+/// The GPU and the kit's archive arrive as an event: the browser hands them out asynchronously.
+type Ready = Result<(Gpu, Vec<u8>), String>;
 
 /// Pixels a pressed pointer may move and still click.
 const SLACK: f32 = 5.0;
@@ -124,7 +124,7 @@ impl Hand {
 }
 
 struct App {
-    proxy: EventLoopProxy<GpuReady>,
+    proxy: EventLoopProxy<Ready>,
     window: Option<Arc<Window>>,
     gpu: Option<(Gpu, View)>,
     game: Game,
@@ -142,7 +142,7 @@ struct App {
 ///
 /// If there is no display.
 pub fn run(seed: Option<u64>) -> Result<(), String> {
-    let events = EventLoop::<GpuReady>::with_user_event()
+    let events = EventLoop::<Ready>::with_user_event()
         .build()
         .map_err(|error| error.to_string())?;
     let options = Options::load();
@@ -224,7 +224,8 @@ impl App {
         if std::mem::take(&mut self.game.replaced) {
             view.replace(&mut gpu.world, sim);
         }
-        view.update(&mut gpu.world, sim, self.game.ahead(), passed as f32);
+        let (ahead, eye) = (self.game.ahead(), self.game.camera.eye());
+        view.update(&mut gpu.world, sim, ahead, passed as f32, eye);
         view.mark(&mut gpu.world, &self.game.marks());
         let land = &self.game.session.world.land;
         view.plan(&mut gpu.world, self.game.planned(), land);
@@ -237,7 +238,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler<GpuReady> for App {
+impl ApplicationHandler<Ready> for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -263,8 +264,15 @@ impl ApplicationHandler<GpuReady> for App {
         self.window = Some(window.clone());
         let proxy = self.proxy.clone();
         let create = async move {
+            let ready = async {
+                #[cfg(target_arch = "wasm32")]
+                let kit = crate::web::fetch_kit().await?;
+                #[cfg(not(target_arch = "wasm32"))]
+                let kit = crate::kit::read()?;
+                Ok((Gpu::new(window).await?, kit))
+            };
             // The loop is gone only when the game is.
-            let _ = proxy.send_event(Gpu::new(window).await);
+            let _ = proxy.send_event(ready.await);
         };
         #[cfg(not(target_arch = "wasm32"))]
         pollster::block_on(create);
@@ -272,14 +280,17 @@ impl ApplicationHandler<GpuReady> for App {
         wasm_bindgen_futures::spawn_local(create);
     }
 
-    fn user_event(&mut self, events: &ActiveEventLoop, gpu: GpuReady) {
-        match gpu {
-            Ok(mut gpu) => {
+    fn user_event(&mut self, events: &ActiveEventLoop, ready: Ready) {
+        let drawn = ready.and_then(|(mut gpu, kit)| {
+            let view = View::new(&mut gpu.world, &self.game.session.world, &kit)?;
+            Ok((gpu, view))
+        });
+        match drawn {
+            Ok((mut gpu, view)) => {
                 if let Some(window) = &self.window {
                     let size = window.inner_size();
                     gpu.resize(size.width, size.height);
                 }
-                let view = View::new(&mut gpu.world, &self.game.session.world);
                 self.gpu = Some((gpu, view));
                 self.last = Instant::now();
                 #[cfg(target_arch = "wasm32")]

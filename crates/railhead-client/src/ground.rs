@@ -1,5 +1,6 @@
 //! The ground's meshes: the land in square chunks, reshaped along the railway's earthworks.
 use glam::{DVec2, Vec2, Vec3, Vec4};
+use railhead_sim::geometry::perp;
 use railhead_sim::places::{Site, SiteKind};
 use railhead_sim::survey::{BANK, HALF_FORMATION};
 use railhead_sim::terrain::{CELL, MAP_SIZE, SIDE, Terrain};
@@ -8,6 +9,8 @@ use render_engine::mesh::MeshData;
 
 use crate::ui::rgb;
 
+/// How far beyond its track's formation a station's ground is level.
+const STATION_YARD: f64 = 15.0;
 /// Cells along a chunk's side.
 const CELLS: usize = 64;
 /// Chunks along the map's side.
@@ -87,6 +90,13 @@ impl Works {
                         let sample =
                             corner + DVec2::new(column as f64 - 1.0, row as f64 - 1.0) * STEP;
                         let distance = sample.distance(at);
+                        // A station stands on the left of its track, on the level of the bed.
+                        let beside = (at - sample).dot(perp(direction));
+                        let distance = if segment.station.is_some() && beside > 0.0 {
+                            (distance - STATION_YARD).max(0.0)
+                        } else {
+                            distance
+                        };
                         let near = &mut nearest[row as usize * WIDE + column as usize];
                         if distance < near.0 {
                             *near = (distance, bed + gradient * (sample - at).dot(direction));

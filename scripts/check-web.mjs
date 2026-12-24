@@ -92,8 +92,8 @@ try {
     await press("KeyB");
     await click(560, 300);
     await picture("built");
-    // Track across the river, where --screenshot found a place for it. The money left shows that
-    // it was built: the save the page writes holds the command.
+    // Track across the river, where --screenshot found a place for it. The save, which the
+    // menu writes, shows that it was built.
     const crossing = await readFile(join(shots, "bridge.json"), "utf8").then(JSON.parse, () => null);
     if (crossing) {
       await press("Escape");
@@ -107,9 +107,9 @@ try {
         JSON.parse(localStorage.getItem("railhead/game.json")).commands
           .filter(([, command]) => command.LayTrack).length);
       const before = JSON.parse(save).commands.filter(([, command]) => command.LayTrack).length;
-      await press("Digit1");
-      const until = Date.now() + 60_000;
-      while ((await laid()) <= before && Date.now() < until) await page.waitForTimeout(1_000);
+      // The menu, and back to the game.
+      await click(1227, 33);
+      await click(640, 392);
       if ((await laid()) <= before) problems.push("the bridge was not built");
     }
     await press("Escape");

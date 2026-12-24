@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 railhead-sim.workspace = true
 render-engine.workspace = true
+render-engine-kits.workspace = true
 input-bindings-core.workspace = true
 settings-core.workspace = true
 glam.workspace = true
@@ -34,7 +35,7 @@ game-audio = { workspace = true, features = ["web"] }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Document", "Element", "Location", "Storage", "UrlSearchParams", "Window", "console"] }
+web-sys = { version = "0.3", features = ["Document", "Element", "Location", "Response", "Storage", "UrlSearchParams", "Window", "console"] }
 console_error_panic_hook = "0.1.7"
 
 [lints]

@@ -12,6 +12,7 @@ mod hud;
 mod kit;
 mod models;
 mod sound;
+mod stand;
 mod store;
 mod ui;
 mod view;
@@ -93,9 +94,9 @@ pub fn run() {
     }
     let done = match (pictures, frames) {
         (Some(directory), _) => {
-            stage::pictures(&directory, seed.unwrap_or(15), size, only.as_deref())
+            stage::pictures(&directory, seed.unwrap_or(20), size, only.as_deref())
         }
-        (None, Some(frames)) => stage::frames(frames, seed.unwrap_or(15), size),
+        (None, Some(frames)) => stage::frames(frames, seed.unwrap_or(20), size),
         (None, None) => app::run(seed),
     };
     if let Err(error) = done {
@@ -107,6 +108,7 @@ pub fn run() {
 #[cfg(target_arch = "wasm32")]
 mod web {
     use wasm_bindgen::prelude::*;
+    use wasm_bindgen_futures::JsFuture;
 
     #[wasm_bindgen(start)]
     pub fn start() {
@@ -126,6 +128,19 @@ mod web {
         web_sys::UrlSearchParams::new_with_str(&search)
             .ok()?
             .get(name)
+    }
+
+    /// The kit's archive, which the page has beside the program.
+    pub async fn fetch_kit() -> Result<Vec<u8>, String> {
+        let failed = |error: JsValue| format!("the models did not arrive: {error:?}");
+        let window = web_sys::window().ok_or("no window")?;
+        let response = JsFuture::from(window.fetch_with_str("./railway.kit.tar"));
+        let response: web_sys::Response = response.await.map_err(failed)?.unchecked_into();
+        if !response.ok() {
+            return Err(format!("the models did not arrive: {}", response.status()));
+        }
+        let bytes = JsFuture::from(response.array_buffer().map_err(failed)?);
+        Ok(js_sys::Uint8Array::new(&bytes.await.map_err(failed)?).to_vec())
     }
 
     /// Writes into the page's `#failure`.
