@@ -5,7 +5,9 @@ terrain, connect towns and industries, buy trains, set their routes and make the
 
 **Play it in the browser: <https://moenarch-games.github.io/railhead/>**
 
-![A train loading at a station](docs/station.png)
+![A train at a station by the river](docs/station.png)
+
+![Coal leaves a colliery's station](docs/coal.png)
 
 ## How to play
 
@@ -24,7 +26,8 @@ in debt end the company.
 4. **Watch it earn**, then grow. Ironware sells in the towns, a sawmill turns logs into lumber, people
    travel between towns. **Coal** from the colliery sells in the towns too, but an ironworks that gets it
    as well as ore makes nearly twice the ironware: bring both lines to one works and send its ironware
-   on. Goods come to the station a train fetches them from. A second train on a single line needs a passing loop (`L`) to meet the first.
+   on. Goods come to the station a train fetches them from. A second train on a single line needs a
+   passing loop (`L`) to meet the first.
 
 Pay grows with the distance as the crow flies and falls with the time taken, so gentle, straight
 lines earn. The title page picks the map: every number is another one, and `?seed=N` in the page's
