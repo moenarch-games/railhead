@@ -7,6 +7,7 @@ use railhead_sim::double::SPACING;
 use railhead_sim::geometry::perp;
 use railhead_sim::places::SiteKind;
 use railhead_sim::signal::{Post, SignalKind};
+use railhead_sim::survey::Survey;
 use railhead_sim::terrain::{MAP_SIZE, Terrain};
 use railhead_sim::track::{Network, Segment, SegmentId, StationId, TrainId};
 use railhead_sim::traffic::Aspect;
@@ -26,6 +27,7 @@ use crate::ground::{self, Bed, CHUNKS};
 use crate::kit::{self, Kit};
 use crate::models::{self, PLATFORM_ASIDE, PLATFORM_UNIT};
 use crate::stand::{Stand, Strip, copy, seen};
+use crate::tunnels;
 use crate::ui::rgb;
 
 /// Metres of track in one mesh, so that what is out of sight is not drawn.
@@ -48,6 +50,7 @@ const STEP: f32 = 2.0;
 const TREES_APART: f64 = 17.0;
 /// Trees keep this far from the track.
 const CLEARED: f64 = 13.0;
+const SHAFT_CLEARED: f64 = 8.0;
 /// Puffs of smoke in the air at once.
 const PUFFS: usize = 160;
 /// How long a puff lasts, in game seconds.
@@ -62,6 +65,8 @@ struct Look {
     platform: Option<(StationId, bool, usize, usize)>,
     /// For each of its bridges the segment whose bridge stands on the same supports.
     twins: Vec<Option<SegmentId>>,
+    /// For each mouth of its tunnels the segment whose tunnel ends in the same portal.
+    bores: Vec<Option<SegmentId>>,
 }
 
 impl Look {
@@ -77,6 +82,10 @@ impl Look {
             length: segment.length(),
             platform,
             twins: (0..segment.bridges.len()).map(twin).collect(),
+            bores: tunnels::twins(&sim.network, id)
+                .into_iter()
+                .map(|twin| twin.map(|(other, _)| other))
+                .collect(),
         }
     }
 }
@@ -110,6 +119,8 @@ pub struct Mark {
     pub points: Vec<(DVec3, DVec2)>,
     pub half: f32,
     pub color: u32,
+    /// Whether every other piece is left out, as where the track is under the ground.
+    pub dashed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -149,6 +160,8 @@ pub struct View {
     inks: BTreeMap<u32, MaterialId>,
     /// What is planned and not built, in a colour one sees through.
     ghost: MaterialId,
+    /// Trains under the ground.
+    shade: MaterialId,
     ghosts: Vec<InstanceId>,
 }
 
@@ -192,8 +205,15 @@ impl View {
             alpha_mode: AlphaMode::Blend,
             ..StandardMaterial::default()
         });
+        let shade = world.add_material(&StandardMaterial {
+            base_color: rgb(0xffe2a0).extend(0.6),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            ..StandardMaterial::default()
+        });
         let mut view = Self {
             ghost,
+            shade,
             ghosts: Vec::new(),
             kit,
             eye: Vec3::Y * 1_000.0,
@@ -442,6 +462,16 @@ impl View {
                 parts.push(self.stand(name, place));
             }
         }
+        let twins = tunnels::twins(&sim.network, id);
+        let Segment {
+            path,
+            profile,
+            tunnels,
+            ..
+        } = segment;
+        for (name, place) in tunnels::parts(path, profile, tunnels, &sim.land, id, &twins) {
+            parts.push(self.stand(name, place));
+        }
         if let Some((station, left, index, _)) = look.platform {
             for (name, place) in platform(segment, left, index == 0) {
                 parts.push(self.stand(name, place));
@@ -470,7 +500,19 @@ impl View {
                     from.dot(perp(station.heading)).abs() < 26.0
                 }
             });
-            let free = !station && sim.network.nearest(tree.at, CLEARED).is_none();
+            // A tunnel leaves the wood over it; only its shafts and portals come up.
+            let is_in_way = |segment: &Segment| {
+                let (along, off) = segment.path.nearest(tree.at);
+                let mut bores = segment.tunnels.iter();
+                match bores.find(|t| along > t.from + 8.0 && along < t.to - 8.0) {
+                    None => off < CLEARED,
+                    Some(tunnel) => tunnel
+                        .shafts
+                        .iter()
+                        .any(|shaft| segment.path.at(*shaft).0.distance(tree.at) < SHAFT_CLEARED),
+                }
+            };
+            let free = !station && !sim.network.segments.values().any(is_in_way);
             tree.stand.show(world, free);
         }
     }
@@ -587,7 +629,9 @@ impl View {
         for (id, train) in &sim.trains {
             let first = shown.len();
             self.couple(sim, train, ahead, &mut shown);
-            self.chuff(*id, train, shown[first].world_from_local, seconds);
+            let engine = shown[first].world_from_local;
+            let outlet = outlet(sim, *id, train);
+            self.chuff(*id, train, engine, outlet, seconds);
         }
         self.chuffs.retain(|id, _| sim.trains.contains_key(id));
         show(world, &mut self.stock, &shown);
@@ -633,10 +677,29 @@ impl View {
             let x = (front - rear).as_vec3().normalize_or(Vec3::X);
             let z = x.cross(Vec3::Y).normalize();
             let at = ((front + rear) / 2.0).as_vec3() + Vec3::Y * models::RAIL_TOP;
-            Mat4::from_translation(at) * Mat4::from_mat3(Mat3::from_cols(x, z.cross(x), z))
+            let place = Mat4::from_mat3(Mat3::from_cols(x, z.cross(x), z));
+            (middle, Mat4::from_translation(at) * place)
         };
-        let mut show = |name: &str, place: Mat4| {
-            shown.push(seen(&self.kit.get(name), place, self.eye));
+        // Under the ground a train is shown on the land over it as well, as one sees through it.
+        let buried = |from_front: f64| {
+            let (leg, along) =
+                train.locate(&sim.network, (train.front - back - from_front).max(0.0));
+            sim.network.segments[&leg.segment].is_tunnel(along)
+        };
+        let mut show = |name: &str, (middle, mut place): (f64, Mat4)| {
+            let model = self.kit.get(name);
+            if buried(middle) {
+                let at = place.w_axis;
+                let over = DVec2::new(f64::from(at.x), f64::from(at.z));
+                place.w_axis.y = sim.land.surface(over) as f32 + models::RAIL_TOP;
+                shown.push(Instance {
+                    shadow: ShadowCasting::NONE,
+                    material: self.shade,
+                    ..seen(&model, place, self.eye)
+                });
+            } else {
+                shown.push(seen(&model, place, self.eye));
+            }
         };
         show(kit::ENGINE, vehicle(0.0, ENGINE_LENGTH - TENDER_LENGTH));
         show(
@@ -654,7 +717,15 @@ impl View {
     }
 
     /// Lets the engine of `train` smoke, faster the faster it goes.
-    fn chuff(&mut self, id: TrainId, train: &Train, engine: Mat4, seconds: f32) {
+    /// In a tunnel its smoke comes out at the `outlet` given.
+    fn chuff(
+        &mut self,
+        id: TrainId,
+        train: &Train,
+        engine: Mat4,
+        outlet: Option<Vec3>,
+        seconds: f32,
+    ) {
         let wait = self.chuffs.entry(id).or_insert(0.0);
         *wait -= seconds;
         let standing = matches!(train.doing, Doing::Standing { .. }) || train.speed < 0.2;
@@ -666,6 +737,16 @@ impl View {
         } else {
             (3.2 / train.speed as f32).clamp(0.16, 0.7)
         };
+        if let Some(at) = outlet {
+            // Some of it finds its way.
+            *wait *= 2.0;
+            self.puffs.push(Puff {
+                at,
+                age: 0.0,
+                size: 1.0,
+            });
+            return;
+        }
         self.puffs.push(Puff {
             at: engine.transform_point3(self.kit.chimney),
             age: 0.0,
@@ -681,6 +762,14 @@ impl View {
                 let rails = |along| survey.rails(along);
                 wanted.extend(bridges::parts(rails, bridge, land, &Deck::Alone));
             }
+            let Survey {
+                path,
+                profile,
+                tunnels,
+                ..
+            } = survey;
+            let id = SegmentId(0);
+            wanted.extend(tunnels::parts(path, profile, tunnels, land, id, &[]));
         }
         if let Some(works) = plan.and_then(|plan| plan.works.as_ref()) {
             for post in &works.posts {
@@ -722,7 +811,7 @@ impl View {
             });
             // What lies there already may only change its colour.
             let same = |(old, ..): &(Mark, MeshId, InstanceId)| {
-                old.half == mark.half && old.points == mark.points
+                old.half == mark.half && old.dashed == mark.dashed && old.points == mark.points
             };
             let (mesh, instance) = match before.iter().position(same) {
                 Some(index) => {
@@ -735,7 +824,7 @@ impl View {
                     (mesh, instance)
                 }
                 None => {
-                    let mesh = world.add_mesh(&models::band(&mark.points, mark.half));
+                    let mesh = world.add_mesh(&models::band(&mark.points, mark.half, mark.dashed));
                     let instance = world.add_instance(Instance {
                         shadow: ShadowCasting::NONE,
                         ..copy(mesh, ink, Mat4::IDENTITY)
@@ -834,6 +923,20 @@ fn footbridge(network: &Network, platforms: &[Platform], last: SegmentId) -> Opt
         && is_out(one, along, first.left, to_other)
         && is_out(other, across, second.left, -to_other);
     fits.then(|| placed((at + opposite) / 2.0, heading))
+}
+
+/// Where the smoke of `train` comes out if its engine is in a tunnel: the nearest shaft or mouth.
+fn outlet(sim: &World, id: TrainId, train: &Train) -> Option<Vec3> {
+    let parts = sim.underground(id);
+    let (bore, ..) = parts.iter().find(|(_, front, _)| *front < 3.0)?;
+    let segment = &sim.network.segments[&bore.segment];
+    let (_, along) = train.locate(&sim.network, train.front - 3.0);
+    let outlets = tunnels::outlets(segment, sim.tunnel(*bore)?, &sim.land);
+    let near = outlets.into_iter().min_by(|a, b| {
+        let off = |outlet: &(f64, DVec3)| (outlet.0 - along).abs();
+        off(a).total_cmp(&off(b))
+    });
+    near.map(|(_, at)| at.as_vec3())
 }
 
 /// Makes `instances` show exactly `wanted`.

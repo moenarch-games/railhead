@@ -7,6 +7,8 @@ terrain, connect towns and industries, buy trains, set their routes and make the
 
 ![A junction signal lets a train out of a station with two tracks](docs/junction.jpg)
 
+![A train enters a tunnel with two bores](docs/tunnel-double.jpg)
+
 ![One line crosses over another](docs/over-crossing.jpg)
 
 ## How to play
@@ -22,6 +24,10 @@ in debt end the company.
    Every map has a river: **a bridge** carries the track over water and over ground too low for an
    embankment, from bank to bank in one piece. It is shown with its length, height and price before
    you click, and costs more the longer and higher it is; deep water needs one long span.
+   **Hills** are cut into up to 12 m and bored through where they are higher, if that pays; `U` lets you
+   ask for a tunnel or rule it out, and `,` and `.` end the piece lower or higher. A tunnel is shown with
+   its length and price, and what it saves against the way over the hill and the way round it. It is dear:
+   £240 a metre and £4,500 for each mouth, more with shafts. Other track may cross above it.
 3. **Click a station and buy a train**, choose its wagons, then click the other station: its route.
 4. **Watch it earn**, then grow. Ironware sells in the towns, a sawmill turns logs into lumber, people
    travel between towns. **Coal** from the colliery sells in the towns too, but an ironworks that gets it
@@ -58,11 +64,24 @@ address opens it.
 | Take track up | `X` |
 | Second track, crossover, signal | `N`, `C`, `F` |
 | Change what the tool builds | `R`, `O` |
+| Hills: as it pays, tunnel, no tunnel | `U` |
+| End the track lower, higher | `,` `.` |
+| Follow the chosen train, also underground | `J` |
 | Traffic and blocks | `V` |
 | Drop what is in hand | `Escape` |
 | Help, sound, shadows | `H` |
 
 The game saves itself: in the browser's storage, or under `~/.config/railhead` on the desktop.
+
+A plan compares the tunnel with the way round the hill, and a dashed line marks a train's way under it:
+
+![The plan of a tunnel with the way round the hill beside it](docs/tunnel-plan.jpg)
+
+![A line through a hill from above, its course marked on the land](docs/tunnel-course.jpg)
+
+A lower hill is cut open:
+
+![A train in a cutting](docs/cutting.jpg)
 
 ## Running it
 

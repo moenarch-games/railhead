@@ -15,6 +15,7 @@ mod sound;
 mod stand;
 mod store;
 mod traffic;
+mod tunnels;
 mod ui;
 mod view;
 
@@ -44,7 +45,7 @@ fn fail(message: &str) {
 
 #[cfg(not(target_arch = "wasm32"))]
 const USAGE: &str = "railhead-client [--seed N]
-railhead-client --screenshot DIRECTORY [--seed N] [--size WIDTHxHEIGHT] [--only NAME]
+railhead-client --screenshot DIRECTORY [--seed N] [--size WIDTHxHEIGHT] [--only NAME,…]
 railhead-client --frames N [--seed N] [--size WIDTHxHEIGHT]
 
 Without a window, WGPU_FORCE_FALLBACK_ADAPTER=1 draws on the CPU.";

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::bridge::{self, Bridge, Opening, Section};
 use crate::geometry::Path;
 use crate::terrain::Terrain;
+use crate::tunnel::{self, Through, Tunnel};
 
 /// Money, in hundredths of a pound.
 pub type Money = i64;
@@ -25,7 +26,8 @@ pub const MAX_TURN: f64 = 2.2;
 /// The shortest and longest stretch laid at once, in metres.
 pub const MIN_LENGTH: f64 = 20.0;
 pub const MAX_LENGTH: f64 = 1600.0;
-/// The deepest cutting and the highest embankment; where the rails are higher a bridge carries them.
+/// The deepest cutting and the highest embankment; where the rails are higher a bridge carries them,
+/// where they are deeper they run through a tunnel.
 pub const MAX_EARTH: f64 = 12.0;
 /// How far the map's edge track must stay.
 const EDGE: f64 = 40.0;
@@ -35,6 +37,9 @@ const SPACING: f64 = 10.0;
 pub const HALF_FORMATION: f64 = 4.0;
 pub const BANK: f64 = 1.5;
 
+/// What a metre of climbing there and back is held to be worth, in pounds, when a tunnel is weighed
+/// against the open line: the steam some years of trains burn on it.
+pub const CLIMB_WORTH: f64 = 400.0;
 pub(crate) const RAILS_PER_METRE: f64 = 45.0;
 pub(crate) const EARTH_PER_CUBIC_METRE: f64 = 0.8;
 
@@ -74,6 +79,33 @@ pub enum Refusal {
     },
     /// Nothing joins or stands on a bridge.
     OnABridge,
+    /// The rails would lie `depth` metres under the ground at the end of the track.
+    EndsInHill {
+        depth: f64,
+    },
+    /// A tunnel is asked for, but the rails are at most `depth` metres under the ground.
+    TunnelTooShallow {
+        depth: f64,
+    },
+    TunnelTooLong {
+        length: f64,
+    },
+    TunnelTooTight {
+        radius: f64,
+    },
+    /// The ground at a portal climbs `slope`.
+    PortalTooSteep {
+        slope: f64,
+    },
+    /// A tunnel would run under water, or its portal below the lakes' level.
+    UnderWater,
+    /// Nothing joins or stands in a tunnel.
+    InATunnel,
+    /// Only `apart` metres are between a tunnel's rails and those over it.
+    TooNearTunnel {
+        apart: f64,
+    },
+    ShaftInTheWay,
     OffTheMap,
     TrackInTheWay,
     /// It would cross other track at `angle` radians.
@@ -185,6 +217,41 @@ impl std::fmt::Display for Refusal {
                 "Too tight for a bridge: a {radius:.0} m curve, it needs {limit:.0} m here"
             ),
             Self::OnABridge => write!(f, "Not on a bridge: go to where the track is on the ground"),
+            Self::EndsInHill { depth } => write!(
+                f,
+                "Ends in the hill, {depth:.0} m under the ground: a tunnel is laid in one piece from portal to portal"
+            ),
+            Self::TunnelTooShallow { depth } => write!(
+                f,
+                "Too shallow for a tunnel: {depth:.0} m under the ground, it needs {:.0} m over {:.0} m; a cutting will do",
+                tunnel::PORTAL,
+                tunnel::MIN_LENGTH
+            ),
+            Self::TunnelTooLong { length } => write!(
+                f,
+                "Too long a tunnel: {length:.0} m, the limit is {:.0} m",
+                tunnel::MAX_LENGTH
+            ),
+            Self::TunnelTooTight { radius } => write!(
+                f,
+                "Too tight for a tunnel: a {radius:.0} m curve, it needs {:.0} m",
+                tunnel::MIN_RADIUS
+            ),
+            Self::PortalTooSteep { slope } => write!(
+                f,
+                "Too steep for a portal: the ground there climbs {:.0}%, the limit is {:.0}%",
+                slope * 100.0,
+                tunnel::STEEPEST * 100.0
+            ),
+            Self::UnderWater => write!(f, "Under water: a tunnel stays under dry land"),
+            Self::InATunnel => write!(f, "Not in a tunnel: go to where the track is in the open"),
+            Self::TooNearTunnel { apart } => write!(
+                f,
+                "Too little ground between the tracks: {:.0} m, over a tunnel it takes {:.0} m",
+                apart.abs(),
+                tunnel::APART
+            ),
+            Self::ShaftInTheWay => write!(f, "A tunnel's shaft is in the way"),
             Self::OffTheMap => write!(f, "The map ends here"),
             Self::TrackInTheWay => write!(f, "Other track is in the way: join it or keep clear"),
             Self::CrossesTooFlat { angle, least } => write!(
@@ -290,6 +357,15 @@ impl Profile {
             .fold(0.0, f64::max)
     }
 
+    /// The metres a train climbs on its way there and back.
+    #[must_use]
+    pub fn climb(&self) -> f64 {
+        self.heights
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .sum()
+    }
+
     /// The profile whose height `along` metres in is `height(along)`.
     #[must_use]
     pub fn sampled(length: f64, height: impl Fn(f64) -> f64) -> Self {
@@ -320,12 +396,14 @@ pub struct Survey {
     pub price: Money,
     /// Earth moved, in cubic metres.
     pub earth: f64,
-    /// The deepest cutting and the highest embankment.
+    /// The deepest cutting, tunnels apart, and the highest embankment.
     pub deepest: f64,
     pub highest: f64,
     pub bridges: Vec<Bridge>,
     /// The part of the price the bridges cost.
     pub bridge_price: Money,
+    pub tunnels: Vec<Tunnel>,
+    pub tunnel_price: Money,
 }
 
 impl Survey {
@@ -333,6 +411,18 @@ impl Survey {
     #[must_use]
     pub fn rails(&self, along: f64) -> (DVec3, DVec3) {
         rails(&self.path, &self.profile, along)
+    }
+
+    /// Whether the place `along` metres in is in a tunnel.
+    #[must_use]
+    pub fn is_tunnel(&self, along: f64) -> bool {
+        self.tunnels.iter().any(|tunnel| tunnel.holds(along))
+    }
+
+    /// What tells which of two ways through a hill is the better one.
+    #[must_use]
+    pub fn burden(&self) -> f64 {
+        self.price as f64 / POUND as f64 + CLIMB_WORTH * self.profile.climb()
     }
 }
 
@@ -371,14 +461,14 @@ const TRIES: [f64; 4] = [0.5, 0.7, 0.85, 1.0];
 /// water and where it is too high for an embankment.
 ///
 /// The heights lie between the ground's highest profile below it and its lowest profile above it
-/// that both keep to the gradient, high enough over water and deep enough nowhere to need a
-/// tunnel. Of a few such profiles the cheapest is taken.
+/// that both keep to the gradient, high enough over water. Of a few such profiles the cheapest is
+/// taken, and weighed against a few that go through the hills instead of over them.
 ///
 /// # Errors
 ///
 /// Why the track cannot be built.
 pub fn survey(land: &Terrain, path: Path, limit: f64, ends: Ends) -> Result<Survey, Refusal> {
-    survey_across(land, path, limit, ends, &[])
+    survey_across(land, path, limit, ends, &[], Through::Auto)
 }
 
 /// Two tracks crossed on the level may differ this much in height where the way between them is
@@ -396,6 +486,7 @@ pub fn survey_across(
     limit: f64,
     ends: Ends,
     pins: &[Pin],
+    through: Through,
 ) -> Result<Survey, Refusal> {
     let length = path.length();
     if length < MIN_LENGTH {
@@ -506,34 +597,37 @@ pub fn survey_across(
             bed[around].iter().sum::<f64>() / count
         })
         .collect();
+    let smooth = below.clone();
     let mut above = below.clone();
     settle(&mut below);
     lift(&mut above);
-    let mut least: Vec<f64> = (0..=steps)
-        .map(|i| {
-            if ground[i] < level {
-                over_water
-            } else {
-                ground[i] - MAX_EARTH
-            }
-        })
-        .collect();
-    for pin in pins {
-        if let Pin::Over { opening, height } = pin {
-            let from = (opening.from / step).floor() as usize;
-            let to = ((opening.to / step).ceil() as usize).min(steps);
-            for least in &mut least[from..=to] {
-                *least = least.max(*height);
+    // The lowest the rails may be, if they may be `deep` metres under the ground.
+    let floor = |deep: f64| {
+        let mut least: Vec<f64> = (0..=steps)
+            .map(|i| {
+                if ground[i] < level {
+                    over_water
+                } else {
+                    ground[i] - deep
+                }
+            })
+            .collect();
+        for pin in pins {
+            if let Pin::Over { opening, height } = pin {
+                let from = (opening.from / step).floor() as usize;
+                let to = ((opening.to / step).ceil() as usize).min(steps);
+                for least in &mut least[from..=to] {
+                    *least = least.max(*height);
+                }
             }
         }
-    }
-    lift(&mut least);
-
-    let mut best: Result<Survey, Refusal> = Err(Refusal::NoTrackHere);
-    for (index, share) in TRIES.into_iter().enumerate() {
-        let mut heights: Vec<f64> = (0..=steps)
-            .map(|i| (below[i] + (above[i] - below[i]) * share).max(least[i]))
-            .collect();
+        lift(&mut least);
+        least
+    };
+    let finish = |mut heights: Vec<f64>, least: &[f64], through: Through| {
+        for (height, least) in heights.iter_mut().zip(least) {
+            *height = height.max(*least);
+        }
         // Track that must meet other track bends towards it as steeply as it may.
         for (first, last, fixed, _) in &fixed {
             for (i, height) in heights.iter_mut().enumerate() {
@@ -551,10 +645,24 @@ pub fn survey_across(
                 over: over + crate::crossing::OVER,
             })
         });
-        let survey = match low {
+        match low {
             Some(refusal) => Err(refusal),
-            None => build(&path, &ground, heights, level, limit, &openings),
-        };
+            None => build(land, &path, &ground, heights, limit, &openings, through),
+        }
+    };
+
+    let mut best: Result<Survey, Refusal> = Err(Refusal::NoTrackHere);
+    let least = floor(MAX_EARTH);
+    let open = if through == Through::Tunnel {
+        &[][..]
+    } else {
+        &TRIES
+    };
+    for (index, share) in open.iter().enumerate() {
+        let heights = (0..=steps)
+            .map(|i| below[i] + (above[i] - below[i]) * share)
+            .collect();
+        let survey = finish(heights, &least, Through::Open);
         let better = match (&survey, &best) {
             (Ok(new), Ok(old)) => new.price < old.price,
             (Ok(_), Err(_)) => true,
@@ -564,7 +672,73 @@ pub fn survey_across(
             best = survey;
         }
     }
-    best
+    // Only where the lowest line of all is deep in the ground is there a hill to go through.
+    let is_hilly = || (0..=steps).any(|i| ground[i] - below[i] > tunnel::PORTAL);
+    if through == Through::Open || (through == Through::Auto && !is_hilly()) {
+        return best;
+    }
+    // Through the hill: as the lowest line goes, ever more level, a little nearer to the ground,
+    // and straight from end to end.
+    let least = floor(f64::INFINITY);
+    let level_at = |share: f64| {
+        let mut heights = smooth.clone();
+        let rise = rise * share;
+        for i in 1..=steps {
+            heights[i] = heights[i].min(heights[i - 1] + rise);
+        }
+        for i in (0..steps).rev() {
+            heights[i] = heights[i].min(heights[i + 1] + rise);
+        }
+        heights
+    };
+    let ends = [
+        fixed.first().map_or(smooth[0], |place| place.2),
+        fixed.last().map_or(smooth[steps], |place| place.2),
+    ];
+    let straight = |i: usize| ends[0] + (ends[1] - ends[0]) * i as f64 / steps as f64;
+    let nearer = |i: usize| below[i] + (above[i] - below[i]) * 0.25;
+    let mut ways = vec![
+        below.clone(),
+        level_at(0.5),
+        level_at(0.1),
+        (0..=steps).map(nearer).collect(),
+    ];
+    if (ends[1] - ends[0]).abs() <= limit * length {
+        ways.push((0..=steps).map(straight).collect());
+    }
+    let mut bored: Result<Survey, Refusal> = Err(Refusal::NoTrackHere);
+    for (index, heights) in ways.into_iter().enumerate() {
+        let survey = finish(heights, &least, through);
+        let better = match (&survey, &bored) {
+            (Ok(new), Ok(old)) => new.burden() < old.burden(),
+            (Ok(_), Err(_)) => true,
+            (Err(new), Err(old)) => index == 0 || (is_of_tunnel(new) && !is_of_tunnel(old)),
+            (Err(_), Ok(_)) => false,
+        };
+        if better {
+            bored = survey;
+        }
+    }
+    match (best, bored) {
+        (Ok(open), Ok(bored)) if open.burden() <= bored.burden() => Ok(open),
+        (_, Ok(bored)) => Ok(bored),
+        (Ok(open), Err(_)) => Ok(open),
+        // The hill is too much for a cutting: why no tunnel goes through it says more.
+        (Err(Refusal::TooSteep { .. }), Err(why)) if is_of_tunnel(&why) => Err(why),
+        (Err(_), Err(why)) if through == Through::Tunnel => Err(why),
+        (Err(why), Err(_)) => Err(why),
+    }
+}
+
+/// Whether the reason is one that only a tunnel has.
+fn is_of_tunnel(refusal: &Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::TunnelTooLong { .. }
+            | Refusal::TunnelTooTight { .. }
+            | Refusal::PortalTooSteep { .. }
+            | Refusal::UnderWater
+    )
 }
 
 /// Surveys `path` for a platform: level, and all of it on the ground.
@@ -578,7 +752,7 @@ pub fn survey_level(land: &Terrain, path: Path) -> Result<Survey, Refusal> {
     if places.any(|at| land.is_water(at)) {
         return Err(Refusal::Water);
     }
-    let survey = survey(land, path, 0.0, Ends::default())?;
+    let survey = survey_across(land, path, 0.0, Ends::default(), &[], Through::Open)?;
     match survey.bridges.first() {
         None => Ok(survey),
         Some(bridge) => Err(Refusal::TooSteep {
@@ -591,13 +765,15 @@ pub fn survey_level(land: &Terrain, path: Path) -> Result<Survey, Refusal> {
 
 /// The track along `path` with its rails at `heights` over the `ground`.
 fn build(
+    land: &Terrain,
     path: &Path,
     ground: &[f64],
     heights: Vec<f64>,
-    water_level: f64,
     limit: f64,
     openings: &[Opening],
+    through: Through,
 ) -> Result<Survey, Refusal> {
+    let water_level = land.water_level();
     let length = path.length();
     let last = heights.len() - 1;
     let step = length / last as f64;
@@ -606,8 +782,23 @@ fn build(
         limit,
         depth,
     };
-    let cut = heights.iter().zip(ground).map(|(rails, bed)| bed - rails);
-    let deepest = cut.fold(0.0, f64::max);
+    let (tunnels, bored) = tunnel::Section {
+        land,
+        path,
+        step,
+        ground,
+        rails: &heights,
+        through,
+    }
+    .tunnels()?;
+    let is_in = |index: usize| {
+        let along = step * index as f64;
+        tunnels.iter().any(|tunnel| tunnel.holds(along))
+    };
+    let cut = (0..=last).filter(|index| !is_in(*index));
+    let deepest = cut
+        .map(|index| ground[index] - heights[index])
+        .fold(0.0, f64::max);
     if deepest > MAX_EARTH {
         return Err(too_deep(deepest));
     }
@@ -630,7 +821,7 @@ fn build(
     let (mut earth, mut highest) = (0.0, 0.0f64);
     for (i, (rails, ground)) in heights.iter().zip(ground).enumerate() {
         let along = step * i as f64;
-        if bridges.iter().any(|bridge| bridge.holds(along)) {
+        if is_in(i) || bridges.iter().any(|bridge| bridge.holds(along)) {
             continue;
         }
         let fill = rails - ground;
@@ -638,7 +829,8 @@ fn build(
         let depth = fill.abs();
         earth += depth * (2.0 * HALF_FORMATION + BANK * depth) * step;
     }
-    let price = (length * RAILS_PER_METRE + earth * EARTH_PER_CUBIC_METRE + spanned) * POUND as f64;
+    let price =
+        (length * RAILS_PER_METRE + earth * EARTH_PER_CUBIC_METRE + spanned + bored) * POUND as f64;
     Ok(Survey {
         path: path.clone(),
         profile: Profile { heights, step },
@@ -648,6 +840,8 @@ fn build(
         highest,
         bridges,
         bridge_price: (spanned * POUND as f64) as Money,
+        tunnels,
+        tunnel_price: (bored * POUND as f64) as Money,
     })
 }
 

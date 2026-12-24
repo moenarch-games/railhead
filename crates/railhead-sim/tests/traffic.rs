@@ -8,7 +8,7 @@ use common::*;
 use glam::DVec2;
 use railhead_sim::autoplay::add_train;
 use railhead_sim::cargo::Wagon;
-use railhead_sim::command::{Anchor, Command, StationSite};
+use railhead_sim::command::{Anchor, Command, Course, StationSite};
 use railhead_sim::crossing::Crossing;
 use railhead_sim::double::{Crossover, SPACING};
 use railhead_sim::geometry::Path;
@@ -18,6 +18,7 @@ use railhead_sim::signal::{Post, SignalKind};
 use railhead_sim::survey::{Ends, POUND, Pin, Refusal, survey_across};
 use railhead_sim::track::{SegmentId, Spot, StationId, TrainId};
 use railhead_sim::train::Why;
+use railhead_sim::tunnel::Through;
 use railhead_sim::world::{Event, MONTH, World};
 
 fn spot(session: &Session, x: f64, y: f64) -> Spot {
@@ -43,6 +44,7 @@ fn across(from: (f64, f64), to: (f64, f64), crossing: Crossing) -> Command {
         gradient: 0.03,
         crossing,
         double: false,
+        course: Course::default(),
     }
 }
 
@@ -118,20 +120,6 @@ fn run(session: &mut Session, ticks: u64) -> Vec<Event> {
         events.extend(session.world.take_events());
     }
     events
-}
-
-fn replayed(session: &Session, mut again: Session) -> World {
-    let record = session.record();
-    for (tick, command) in record.commands {
-        while again.world.tick < tick {
-            again.world.tick();
-        }
-        again.apply(command).unwrap();
-    }
-    while again.world.tick < record.ticks {
-        again.world.tick();
-    }
-    again.world
 }
 
 // -- blocks ----------------------------------------------------------------------------------
@@ -667,6 +655,7 @@ fn double_track_is_laid_at_once_from_the_start_and_crossovers_join_it() {
         gradient: 0.03,
         crossing: Crossing::Level,
         double: true,
+        course: Course::default(),
     };
     let single = {
         let from = Anchor::Ground(DVec2::new(-800.0, 0.0));
@@ -746,6 +735,7 @@ fn crossed(crossing: Crossing) -> Session {
                 gradient,
                 crossing,
                 double: false,
+                course: Course::default(),
             })
             .unwrap();
         session
@@ -849,6 +839,7 @@ fn crossings_that_cannot_be_are_refused_with_the_reason() {
         gradient: 0.04,
         crossing: Crossing::Over,
         double: false,
+        course: Course::default(),
     });
     let short = short.unwrap_err();
     println!("{short}");
@@ -907,7 +898,7 @@ fn a_doubled_line_is_crossed_on_the_level_though_its_tracks_differ_a_little() {
         let path = Path::straight(DVec2::new(0.0, -200.0), DVec2::new(0.0, 200.0)).unwrap();
         let pins = [(197.75, heights[0]), (202.25, heights[1])]
             .map(|(along, height)| Pin::Level { along, height });
-        survey_across(&level(), path, 0.03, Ends::default(), &pins)
+        survey_across(&level(), path, 0.03, Ends::default(), &pins, Through::Auto)
     };
     let ground = level().height(DVec2::ZERO);
     let survey = network([ground, ground + 0.1]).expect("a little apart");

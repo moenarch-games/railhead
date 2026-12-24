@@ -160,7 +160,7 @@ pub fn twin(network: &Network, id: SegmentId, index: usize) -> Option<(SegmentId
 mod tests {
     use super::*;
     use glam::{DVec2, Vec4Swizzles};
-    use railhead_sim::command::{Anchor, Command};
+    use railhead_sim::command::{Anchor, Command, Course};
     use railhead_sim::crossing::Crossing;
     use railhead_sim::scenario::Scenario;
     use railhead_sim::world::World;
@@ -175,6 +175,7 @@ mod tests {
             gradient: 0.03,
             crossing: Crossing::Over,
             double: true,
+            course: Course::default(),
         };
         world.apply(&lay).expect("the bridge is built");
         let (id, segment) = world.network.segments.first_key_value().expect("track");

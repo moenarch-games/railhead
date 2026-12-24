@@ -4,8 +4,9 @@ use glam::DVec2;
 
 use crate::bridge::{DEEP, MAX_SPAN};
 use crate::cargo::{Cargo, PerCargo};
-use crate::geometry::{perp, turned};
+use crate::geometry::{Path, perp, turned};
 use crate::hash::Scatter;
+use crate::survey::{Ends, Money, POUND, survey};
 use crate::terrain::{MAP_SIZE, Terrain};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -256,6 +257,19 @@ const NAMES: [&str; 24] = [
     "Stanmere",
 ];
 
+/// How far apart two places are that a line pays between, how long a piece of the line is that is
+/// surveyed to find out its price, and what a company can spend on its first one.
+const LINE: std::ops::Range<f64> = 700.0..2_600.0;
+const PIECE: f64 = 450.0;
+/// The gradient such a line should do with.
+const GENTLE: f64 = 0.03;
+const AFFORDABLE: Money = 110_000 * POUND;
+/// What the lines a company can begin with should bring in a month between them, and how often
+/// the places are set down anew to find that. On a map with less the company never earns the
+/// price of its second line.
+const OPENINGS: Money = 10_000 * POUND;
+const TRIES: u64 = 6;
+
 const TOWNS: usize = 4;
 /// The least distance between two places.
 const APART: f64 = 620.0;
@@ -335,12 +349,29 @@ fn mainland(land: &Terrain) -> Vec<bool> {
     best
 }
 
-/// The towns and industries of `seed` on `land`. All stand on land that hangs together, and each
-/// industry's customer is a kilometre or two away.
+/// The towns and industries of `seed` on `land`. All stand on land that hangs together, each
+/// industry's customer is a kilometre or two away, and there is something to begin with: the first
+/// of a few ways to set them down that has [`OPENINGS`], or the one with most.
 #[must_use]
 pub fn settle(seed: u64, land: &Terrain) -> Vec<Site> {
-    let mut scatter = Scatter::new(seed, 0x5173);
     let mainland = mainland(land);
+    let mut best = (Money::MIN, Vec::new());
+    for attempt in 0..TRIES {
+        let sites = set_down(seed, attempt, land, &mainland);
+        let worth = openings(land, &sites);
+        if worth > best.0 {
+            best = (worth, sites);
+        }
+        if worth >= OPENINGS {
+            break;
+        }
+    }
+    best.1
+}
+
+/// One way to set the places down; each `attempt` gives another.
+fn set_down(seed: u64, attempt: u64, land: &Terrain, mainland: &[bool]) -> Vec<Site> {
+    let mut scatter = Scatter::new(seed, 0x5173 + attempt);
     let mut names = NAMES.to_vec();
     let mut sites: Vec<Site> = Vec::new();
     let plan = [
@@ -356,7 +387,7 @@ pub fn settle(seed: u64, land: &Terrain) -> Vec<Site> {
     .chain((2..TOWNS).map(|_| (SiteKind::Town, None)));
     for (kind, partner) in plan {
         let partner = partner.map(|index: usize| sites[index].at);
-        let at = place(&mut scatter, land, &mainland, &sites, kind, partner);
+        let at = place(&mut scatter, land, mainland, &sites, kind, partner);
         let facing = turned(DVec2::X, scatter.between(0.0, std::f64::consts::TAU));
         let name = names.swap_remove(scatter.below(names.len()));
         let mut site = Site {
@@ -379,6 +410,77 @@ pub fn settle(seed: u64, land: &Terrain) -> Vec<Site> {
         sites.push(site);
     }
     sites
+}
+
+/// The towns two of which a line could join, and the industries with something to carry off and
+/// the places that take it, a line's length apart.
+fn pairs(sites: &[Site]) -> impl Iterator<Item = (&Site, &Site)> {
+    let all = sites.iter().enumerate();
+    all.flat_map(move |(index, from)| {
+        sites.iter().enumerate().filter_map(move |(other, to)| {
+            let is_open = match from.kind {
+                SiteKind::Town => to.kind == SiteKind::Town && index < other,
+                _ => from.makes().is_some_and(|(cargo, _)| to.accepts(cargo)),
+            };
+            let far = LINE.contains(&from.at.distance(to.at));
+            (is_open && far).then_some((from, to))
+        })
+    })
+}
+
+/// About what a line between two places costs: the cheapest of a few that bow to a side.
+fn line_price(land: &Terrain, sites: &[Site], from: DVec2, to: DVec2) -> Option<Money> {
+    let across = perp(to - from);
+    let count = (from.distance(to) / PIECE).ceil() as usize;
+    let price = |bow: f64| {
+        let place = |index: usize| {
+            let share = index as f64 / count as f64;
+            from.lerp(to, share) + across * bow * 4.0 * share * (1.0 - share)
+        };
+        let (mut direction, mut height) = (None, None);
+        let mut sum = 0;
+        for index in 0..count {
+            let path = Path::between(place(index), direction, place(index + 1), None)?;
+            let ends = Ends {
+                start: height,
+                end: None,
+            };
+            let survey = survey(land, path, GENTLE, ends).ok()?;
+            let length = survey.path.length();
+            // Another place in the way; the line begins and ends beside its own.
+            let is_blocked = |along: f64| {
+                let at = survey.path.at(along).0;
+                let others = sites.iter().filter(|site| site.at != from && site.at != to);
+                others.into_iter().any(|site| site.blocks(at))
+            };
+            if (0..=(length / 20.0) as usize).any(|step| is_blocked(step as f64 * 20.0)) {
+                return None;
+            }
+            direction = Some(survey.path.at(length).1);
+            height = Some(survey.profile.height(length));
+            sum += survey.price;
+        }
+        Some(sum)
+    };
+    let bows = [0.0, 0.1, -0.1, 0.2, -0.2, 0.35, -0.35];
+    bows.into_iter().filter_map(price).min()
+}
+
+/// What the lines the company could begin with would bring in a month, all together, in money.
+#[must_use]
+pub fn openings(land: &Terrain, sites: &[Site]) -> Money {
+    let income = |(from, to): (&Site, &Site)| {
+        let price = line_price(land, sites, from.at, to.at)?;
+        let makes = [from, to].into_iter().filter_map(Site::makes);
+        let (cargo, _) = from.makes()?;
+        let units: f64 = makes
+            .filter(|made| made.0 == cargo)
+            .map(|made| made.1)
+            .sum();
+        let paid = cargo.payment(100, from.at.distance(to.at), 0.0) as f64 / 100.0;
+        (price <= AFFORDABLE).then_some((paid * units) as Money)
+    };
+    pairs(sites).filter_map(income).sum()
 }
 
 /// How much of the way between two places a railway would have to go round: hills and valleys far
@@ -505,7 +607,7 @@ mod tests {
 
     #[test]
     fn every_map_has_towns_and_three_chains_apart_on_dry_land() {
-        for seed in 1..=24 {
+        for seed in 1..=40 {
             let land = Terrain::generate(seed);
             let sites = settle(seed, &land);
             let count = |kind| sites.iter().filter(|site| site.kind == kind).count();
@@ -518,6 +620,7 @@ mod tests {
                 }
                 assert_eq!(site.houses.is_empty(), site.kind != SiteKind::Town);
             }
+            assert!(openings(&land, &sites) >= OPENINGS, "seed {seed}");
             for (from, to) in [(0, 1), (3, 4), (6, 1)] {
                 let apart = sites[from].at.distance(sites[to].at);
                 assert!(

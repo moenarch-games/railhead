@@ -2,10 +2,11 @@
 
 use glam::DVec2;
 
-use crate::bridge::{Bridge, Opening};
+use crate::bridge::Opening;
 use crate::geometry::{Meeting, Path};
-use crate::survey::{Pin, Profile, Refusal};
+use crate::survey::{Pin, Refusal, Survey};
 use crate::track::{CLEARANCE, Diamond, FANNING, Network, SegmentId, Spot};
+use crate::tunnel;
 
 /// How far the rails that cross over others are above them: an engine's chimney, the deck of the
 /// bridge, and a hand's breadth.
@@ -42,6 +43,8 @@ pub struct Hit {
     pub height: f64,
     /// Whether these are on a bridge.
     pub bridged: bool,
+    /// Whether these are in a tunnel.
+    pub buried: bool,
 }
 
 impl Network {
@@ -62,6 +65,7 @@ impl Network {
                     meeting,
                     height: segment.profile.height(meeting.along[1]),
                     bridged: segment.is_bridge(meeting.along[1]),
+                    buried: segment.is_tunnel(meeting.along[1]),
                 });
             }
         }
@@ -78,8 +82,9 @@ impl Network {
         let mut pins: Vec<Pin> = Vec::new();
         for hit in hits {
             let segment = &self.segments[&hit.segment];
-            // Under a bridge there may be room; that shows once the heights are known.
-            if hit.bridged && crossing == Crossing::Level {
+            // Under a bridge there may be room, and over a tunnel; that shows once the heights are
+            // known.
+            if hit.buried || (hit.bridged && crossing == Crossing::Level) {
                 continue;
             }
             let least = match crossing {
@@ -132,8 +137,8 @@ impl Network {
         Ok(pins)
     }
 
-    /// Whether track with these heights and bridges gets past everything at `hits`, and nothing
-    /// else is closer than it may be. The new track joins others at `shared`; it may run beside
+    /// Whether the surveyed track gets past everything at `hits`, and nothing else is closer than
+    /// it may be. The new track joins others at `shared`; it may run beside
     /// the segments in `beside`.
     ///
     /// # Errors
@@ -141,17 +146,27 @@ impl Network {
     /// What is in the way.
     pub fn passes(
         &self,
-        path: &Path,
-        profile: &Profile,
-        bridges: &[Bridge],
+        survey: &Survey,
         hits: &[Hit],
         shared: &[DVec2],
         beside: &[SegmentId],
     ) -> Result<(), Refusal> {
+        let Survey {
+            path,
+            profile,
+            bridges,
+            ..
+        } = survey;
         for hit in hits {
             let segment = &self.segments[&hit.segment];
             let [here, there] = hit.meeting.along;
             let over = profile.height(here) - hit.height;
+            if hit.buried || survey.is_tunnel(here) {
+                if is_apart((-over, survey.is_tunnel(here)), hit.buried) {
+                    continue;
+                }
+                return Err(Refusal::TooNearTunnel { apart: over });
+            }
             let is_bridge = bridges.iter().any(|bridge| bridge.holds(here));
             if over >= OVER - 0.3 && is_bridge {
                 continue;
@@ -186,16 +201,55 @@ impl Network {
                 return Err(Refusal::CrossesTooNear { needed: APART });
             }
         }
-        if self.is_clear(path, hits, shared, beside) {
+        if self.is_on_shaft(survey) {
+            Err(Refusal::ShaftInTheWay)
+        } else if self.is_clear(survey, hits, shared, beside) {
             Ok(())
         } else {
             Err(Refusal::TrackInTheWay)
         }
     }
 
-    /// Whether `path` keeps clear of all other track, except where it leaves the places in
+    /// Whether a shaft that comes up at `at` keeps clear of all track above the ground.
+    pub(crate) fn is_free_for_shaft(&self, at: DVec2) -> bool {
+        self.segments.values().all(|segment| {
+            let (along, off) = segment.path.nearest(at);
+            off >= tunnel::SHAFT_CLEAR || segment.is_tunnel(along)
+        })
+    }
+
+    /// Whether a shaft of the surveyed track comes up in other track, or it runs over one.
+    fn is_on_shaft(&self, survey: &Survey) -> bool {
+        let on = |path: &Path, is_tunnel: &dyn Fn(f64) -> bool, shaft: DVec2| {
+            let (along, off) = path.nearest(shaft);
+            off < tunnel::SHAFT_CLEAR && !is_tunnel(along)
+        };
+        let shafts = survey.tunnels.iter().flat_map(|tunnel| &tunnel.shafts);
+        let mut own = shafts.map(|along| survey.path.at(*along).0);
+        let others = || self.segments.values();
+        let is_under = own.any(|shaft| {
+            others().any(|other| on(&other.path, &|along| other.is_tunnel(along), shaft))
+        });
+        is_under
+            || others().any(|other| {
+                let shafts = other.tunnels.iter().flat_map(|tunnel| &tunnel.shafts);
+                let mut places = shafts.map(|along| other.path.at(*along).0);
+                places.any(|shaft| on(&survey.path, &|along| survey.is_tunnel(along), shaft))
+            })
+    }
+
+    /// Whether the surveyed track keeps clear of all other, except where it leaves the places in
     /// `shared`, which lie on both, and where it crosses.
-    fn is_clear(&self, path: &Path, hits: &[Hit], shared: &[DVec2], beside: &[SegmentId]) -> bool {
+    fn is_clear(
+        &self,
+        survey: &Survey,
+        hits: &[Hit],
+        shared: &[DVec2],
+        beside: &[SegmentId],
+    ) -> bool {
+        let path = &survey.path;
+        // How high the rails are, and whether in a tunnel.
+        let here = |along: f64| (survey.profile.height(along), survey.is_tunnel(along));
         // Beside a shared place track may fan out, but not lie on top of other track.
         let crosses = |at: DVec2| {
             hits.iter().any(|hit| {
@@ -204,16 +258,30 @@ impl Network {
             })
         };
         let joined = |at: DVec2| shared.iter().any(|place| place.distance(at) < 1.0);
+        let near = || {
+            let all = self.segments.values();
+            all.filter(|other| apart(path, &other.path) <= CLEARANCE)
+        };
         let apart_from_all = [0.0, 0.5, 1.0].into_iter().all(|share| {
-            let at = path.at(path.length() * share).0;
-            joined(at) || crosses(at) || self.nearest(at, 0.5 * CLEARANCE).is_none()
+            let along = path.length() * share;
+            let at = path.at(along).0;
+            let is_on = |other: &crate::track::Segment| {
+                let (there, off) = other.path.nearest(at);
+                let (height, buried) = here(along);
+                let gap = other.profile.height(there) - height;
+                off <= 0.5 * CLEARANCE && !is_apart((gap, buried), other.is_tunnel(there))
+            };
+            joined(at) || crosses(at) || !near().any(is_on)
         });
         if !apart_from_all {
             return false;
         }
         let steps = (path.length() / 6.0).ceil() as usize;
-        let points: Vec<DVec2> = (0..=steps)
-            .map(|i| path.at(path.length() * i as f64 / steps as f64).0)
+        let points: Vec<(DVec2, (f64, bool))> = (0..=steps)
+            .map(|i| {
+                let along = path.length() * i as f64 / steps as f64;
+                (path.at(along).0, here(along))
+            })
             .collect();
         self.segments.iter().all(|(id, segment)| {
             if beside.contains(id) || apart(path, &segment.path) > CLEARANCE {
@@ -221,15 +289,15 @@ impl Network {
             }
             let count = (segment.length() / 6.0).ceil() as usize;
             let mut spots = (0..=count).map(|i| {
-                segment
-                    .path
-                    .at(segment.length() * i as f64 / count as f64)
-                    .0
+                let along = segment.length() * i as f64 / count as f64;
+                let height = segment.profile.height(along);
+                (segment.path.at(along).0, height, segment.is_tunnel(along))
             });
-            spots.all(|other| {
-                points.iter().all(|point| {
+            spots.all(|(other, there, is_tunnel)| {
+                points.iter().all(|(point, (height, buried))| {
                     point.distance_squared(other) >= CLEARANCE * CLEARANCE
                         || crosses(*point)
+                        || is_apart((there - height, *buried), is_tunnel)
                         || shared.iter().any(|at| {
                             at.distance_squared(other) < FANNING * FANNING
                                 && at.distance_squared(*point) < FANNING * FANNING
@@ -270,6 +338,12 @@ impl Network {
             Ok(())
         }
     }
+}
+
+/// Whether enough ground is between two tracks, the other `gap` metres over this one: the lower one is
+/// in a tunnel.
+fn is_apart((gap, buried): (f64, bool), other_buried: bool) -> bool {
+    (buried && gap >= tunnel::APART - 0.1) || (other_buried && gap <= 0.1 - tunnel::APART)
 }
 
 /// How far apart two paths are at least, by the boxes round them.

@@ -27,6 +27,8 @@ const WAGON_MASS: f64 = 7_000.0;
 /// Watts at the wheels, and the most the wheels can pull before they slip, in newtons.
 const POWER: f64 = 430_000.0;
 const GRIP: f64 = 88_000.0;
+/// What a train resists on the level, as a slope.
+const ROLLING: f64 = 0.004;
 const TOP_SPEED: f64 = 22.0;
 /// A train that is too heavy for its climb still creeps.
 const CREEP: f64 = 1.2;
@@ -151,6 +153,35 @@ pub fn price_of(wagons: &[Wagon]) -> Money {
     ENGINE_PRICE + wagons.iter().map(|wagon| wagon.price()).sum::<Money>()
 }
 
+/// The mass of a train of `wagons` with every one of them full of `cargo`.
+#[must_use]
+pub fn mass_of(wagons: &[Wagon], cargo: Cargo) -> f64 {
+    ENGINE_MASS + WAGON_MASS * wagons.len() as f64 + loaded(wagons, cargo)
+}
+
+/// The mass of what `wagons` hold when they are full of `cargo`.
+#[must_use]
+pub fn loaded(wagons: &[Wagon], cargo: Cargo) -> f64 {
+    f64::from(Wagon::CAPACITY) * wagons.len() as f64 * cargo.mass() * 1000.0
+}
+
+/// The share of its grip an engine needs to keep a train of `mass` moving up a `slope`. Near one
+/// it creeps.
+#[must_use]
+pub fn strain(mass: f64, slope: f64) -> f64 {
+    mass * 9.81 * (ROLLING + slope) / GRIP
+}
+
+/// The speed an engine keeps with a train of `mass` on a `slope`, curves apart.
+#[must_use]
+pub fn pace(mass: f64, slope: f64) -> f64 {
+    if strain(mass, slope) >= 1.0 {
+        return CREEP;
+    }
+    let resistance = mass * 9.81 * (ROLLING + slope);
+    (POWER / resistance.max(1.0)).min(TOP_SPEED)
+}
+
 impl Train {
     #[must_use]
     pub fn length(&self) -> f64 {
@@ -247,7 +278,7 @@ impl Train {
         let mass = self.mass();
         let rise = self.height(network, self.front) - self.height(network, self.front - length);
         let weight = mass * 9.81;
-        let resistance = weight * (0.004 + rise / length) + 9.0 * self.speed * self.speed;
+        let resistance = weight * (ROLLING + rise / length) + 9.0 * self.speed * self.speed;
         let pull = GRIP.min(POWER / self.speed.max(1.0));
         let mut steam = 0.0;
         let before = self.speed;

@@ -6,6 +6,7 @@ use crate::dispatch::{self, Answer, Holders};
 use crate::signal::Post;
 use crate::track::{SegmentId, TrainId};
 use crate::train::{Hold, TICKS_PER_SECOND, Why};
+use crate::tunnel::Tunnel;
 use crate::world::{Event, World};
 
 /// How many months are remembered.
@@ -73,6 +74,70 @@ impl World {
             start += network.segments[&leg.segment].length();
         }
         Aspect::Danger(id)
+    }
+}
+
+/// One tunnel of the network: a segment, and which of its tunnels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Bore {
+    pub segment: SegmentId,
+    pub index: usize,
+}
+
+impl World {
+    /// Every tunnel there is.
+    pub fn bores(&self) -> impl Iterator<Item = (Bore, &Tunnel)> + '_ {
+        self.network.segments.iter().flat_map(|(id, segment)| {
+            let name = |index| Bore {
+                segment: *id,
+                index,
+            };
+            let tunnels = segment.tunnels.iter().enumerate();
+            tunnels.map(move |(index, tunnel)| (name(index), tunnel))
+        })
+    }
+
+    #[must_use]
+    pub fn tunnel(&self, bore: Bore) -> Option<&Tunnel> {
+        let segment = self.network.segments.get(&bore.segment)?;
+        segment.tunnels.get(bore.index)
+    }
+
+    /// The tunnels any part of a train is in, and for each from where to where along the train,
+    /// in metres behind its front.
+    #[must_use]
+    pub fn underground(&self, id: TrainId) -> Vec<(Bore, f64, f64)> {
+        let Some(train) = self.trains.get(&id) else {
+            return Vec::new();
+        };
+        let (front, rear) = (train.front, train.front - train.length());
+        let mut found = Vec::new();
+        let mut start = 0.0;
+        for leg in &train.trail {
+            let segment = &self.network.segments[&leg.segment];
+            let length = segment.length();
+            for (index, tunnel) in segment.tunnels.iter().enumerate() {
+                let (from, to) = if leg.forward {
+                    (tunnel.from, tunnel.to)
+                } else {
+                    (length - tunnel.to, length - tunnel.from)
+                };
+                let (from, to) = ((start + from).max(rear), (start + to).min(front));
+                if to > from {
+                    let segment = leg.segment;
+                    found.push((Bore { segment, index }, front - to, front - from));
+                }
+            }
+            start += length;
+        }
+        found
+    }
+
+    /// The trains of which some part is in the tunnel.
+    #[must_use]
+    pub fn trains_in(&self, bore: Bore) -> Vec<TrainId> {
+        let is_in = |id: &TrainId| self.underground(*id).iter().any(|(at, ..)| *at == bore);
+        self.trains.keys().copied().filter(is_in).collect()
     }
 }
 

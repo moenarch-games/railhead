@@ -2,22 +2,26 @@
 //! It knows nothing of the window or the GPU, so tests can play it.
 use glam::{DVec2, DVec3, Vec2};
 use railhead_sim::cargo::Wagon;
-use railhead_sim::command::{Anchor, Command, PLATFORM, Plan, StationSite};
+use railhead_sim::command::{Anchor, Command, Course, PLATFORM, Plan, StationSite};
+use railhead_sim::compare::Comparison;
 use railhead_sim::crossing::Crossing;
 use railhead_sim::double::Crossover;
 use railhead_sim::geometry::{perp, turned};
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::{Outcome, Scenario};
 use railhead_sim::signal::{Post, SignalKind};
-use railhead_sim::survey::{Money, POUND, Refusal};
+use railhead_sim::survey::{MAX_EARTH, Money, POUND, Refusal};
 use railhead_sim::track::{Network, Segment, SegmentId, Spot, StationId, TrainId};
+use railhead_sim::traffic::Bore;
 use railhead_sim::train::{ENGINE_LENGTH, Stop, TICKS_PER_SECOND, Train, WAGON_LENGTH, Why};
+use railhead_sim::tunnel::Through;
 use railhead_sim::world::{Event, REACH};
 
 use crate::camera::Camera;
 use crate::controls::Controls;
 use crate::store;
 use crate::traffic;
+use crate::tunnels::{course_of, course_planned};
 use crate::ui::{BRASS, GREEN, PAPER, RED};
 use crate::view::{Mark, signal_place};
 
@@ -31,7 +35,13 @@ const MOST_TICKS: u32 = 24;
 /// stand that are placed in a row.
 pub const STRETCH: f64 = 600.0;
 pub const EVERY: f64 = 300.0;
-/// What a plan that can be built is marked in.
+/// How much the end of a piece of track goes up or down at once.
+pub const LIFT_STEP: f64 = 2.0;
+/// What a plan that can be built is marked in, one there is no money for, and the way round a hill.
+const DEAR: u32 = 0xe6a33e;
+const ROUND: u32 = 0xd8d2c0;
+/// The tunnels there are, while something is built.
+const UNDER: u32 = 0xc9b58a;
 const PLANNED: u32 = 0x9be07a;
 /// Seconds between saves.
 const SAVE_EVERY: f64 = 15.0;
@@ -54,6 +64,7 @@ pub enum Chosen {
     Site(usize),
     Station(StationId),
     Train(TrainId),
+    Tunnel(Bore),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +111,8 @@ pub struct Settings {
     /// Whether new track is double, and how it gets past other track.
     pub double: bool,
     pub crossing: Crossing,
+    /// How new track gets past hills, and how far above or below the ground it ends.
+    pub course: Course,
     /// Whether a second track is laid all along the line.
     pub whole: bool,
     pub shape: Crossover,
@@ -114,6 +127,7 @@ impl Default for Settings {
             gradient: 2,
             double: false,
             crossing: Crossing::Over,
+            course: Course::default(),
             whole: true,
             shape: Crossover::Both,
             signal: SignalKind::Block,
@@ -145,6 +159,12 @@ pub struct Game {
     pub route: Option<(TrainId, Vec<Stop>)>,
     /// What a click on the map would do now.
     pub plan: Option<(Command, Result<Plan, Refusal>)>,
+    /// A plan there is no money for yet, to be looked at all the same.
+    pub dear: Option<Plan>,
+    /// What the planned tunnel saves, once the pointer rests.
+    pub compared: Option<Comparison>,
+    /// The train the camera goes along with.
+    pub follow: Option<TrainId>,
     pub notices: Vec<Notice>,
     pub floating: Vec<Floating>,
     pub sounds: Vec<&'static str>,
@@ -181,6 +201,9 @@ impl Game {
             wagons: 4,
             route: None,
             plan: None,
+            dear: None,
+            compared: None,
+            follow: None,
             notices: Vec::new(),
             floating: Vec::new(),
             sounds: Vec::new(),
@@ -298,7 +321,32 @@ impl Game {
         if self.unsaved > SAVE_EVERY {
             self.save();
         }
+        self.go_along();
         f64::from(ticks) / f64::from(TICKS_PER_SECOND)
+    }
+
+    /// Keeps the camera over the train it follows, through tunnels too.
+    pub fn go_along(&mut self) {
+        let Some(train) = self
+            .follow
+            .and_then(|id| self.session.world.trains.get(&id))
+        else {
+            self.follow = None;
+            return;
+        };
+        let middle = (train.front - train.length() / 2.0).max(0.0);
+        let (leg, along) = train.locate(&self.session.world.network, middle);
+        let segment = &self.session.world.network.segments[&leg.segment];
+        self.camera.wanted.0 = segment.path.at(along).0;
+    }
+
+    /// Follows the train or lets it go.
+    pub fn set_follow(&mut self, train: Option<TrainId>) {
+        self.follow = train;
+        if train.is_some() {
+            self.go_along();
+            self.camera.wanted.1 = self.camera.wanted.1.min(320.0);
+        }
     }
 
     /// How far into the next tick the game is, for drawing between two.
@@ -402,6 +450,9 @@ impl Game {
     pub fn keys(&mut self, controls: &Controls, seconds: f64) {
         let over = |less, more| controls.axis(less, more) * seconds;
         let pan = DVec2::new(over("west", "east"), over("south", "north"));
+        if pan != DVec2::ZERO {
+            self.follow = None;
+        }
         self.camera.pan(pan * self.camera.distance * 0.9);
         self.camera.turn(over("turn_left", "turn_right") * 1.6, 0.0);
         let nearer = over("nearer", "farther");
@@ -455,6 +506,27 @@ impl Game {
                 Tool::Signal => self.settings.row ^= true,
                 _ => {}
             }
+        }
+        if self.tool == Tool::Track {
+            if controls.pressed("hill") {
+                self.settings.course.through = match self.settings.course.through {
+                    Through::Auto => Through::Tunnel,
+                    Through::Tunnel => Through::Open,
+                    Through::Open => Through::Auto,
+                };
+            }
+            for (action, by) in [("lower", -LIFT_STEP), ("raise", LIFT_STEP)] {
+                if controls.pressed(action) {
+                    let lift = &mut self.settings.course.lift;
+                    let most = MAX_EARTH - 1.0;
+                    *lift = Some((lift.unwrap_or(0.0) + by).clamp(-most, most));
+                }
+            }
+        }
+        if controls.pressed("follow")
+            && let Some(Chosen::Train(id)) = self.chosen
+        {
+            self.set_follow((self.follow != Some(id)).then_some(id));
         }
         if controls.pressed("traffic") {
             self.traffic ^= true;
@@ -519,6 +591,7 @@ impl Game {
             )
         {
             // The ground stays under the pointer. Near the horizon it would fly.
+            self.follow = None;
             let by = (from - to).clamp_length_max(self.camera.distance * 0.3);
             self.camera.wanted.0 += by;
             self.camera.focus += by;
@@ -552,6 +625,7 @@ impl Game {
             return;
         }
         let command = self.intent(at);
+        let before = self.plan.take().map(|(command, _)| command);
         self.plan = command.map(|command| {
             let plan = self.session.world.plan(&command);
             match (command, plan) {
@@ -565,8 +639,27 @@ impl Game {
                 planned => planned,
             }
         });
+        self.weigh(before.as_ref());
         if pointer.click {
             self.act(at);
+        }
+    }
+
+    /// Works out what goes beyond the plan: how it looks if there is no money for it, and what a
+    /// tunnel saves. That takes some surveys, so it waits until the command is the one `before`.
+    fn weigh(&mut self, before: Option<&Command>) {
+        let world = &self.session.world;
+        let Some((command, plan)) = &self.plan else {
+            self.dear = None;
+            self.compared = None;
+            return;
+        };
+        let is_dear = matches!(plan, Err(Refusal::TooExpensive { .. }));
+        self.dear = is_dear.then(|| world.survey(command).ok()).flatten();
+        if before != Some(command) {
+            self.compared = None;
+        } else if self.compared.is_none() {
+            self.compared = world.compare(command);
         }
     }
 
@@ -581,8 +674,10 @@ impl Game {
         if let Some(node) = network.nearest_node(at, self.grasp()) {
             return Anchor::Node(node);
         }
+        // Track in a tunnel is none one could join; a line may cross over it.
         network
             .nearest(at, self.grasp() * 0.7)
+            .filter(|spot| !network.segments[&spot.segment].is_tunnel(spot.along))
             .map_or(Anchor::Ground(at), Anchor::Track)
     }
 
@@ -610,14 +705,20 @@ impl Game {
                 gradient: GRADIENTS[self.settings.gradient],
                 crossing: self.settings.crossing,
                 double: self.settings.double,
+                course: self.settings.course,
             }),
-            Tool::Station => Some(Command::BuildStation(match self.spot(at) {
-                Some(spot) => StationSite::Track(spot),
-                None => StationSite::Ground {
-                    at,
-                    heading: self.heading,
+            Tool::Station => Some(Command::BuildStation(
+                match self.spot(at).filter(|spot| {
+                    let segment = self.segment(spot.segment);
+                    segment.is_some_and(|segment| !segment.is_tunnel(spot.along))
+                }) {
+                    Some(spot) => StationSite::Track(spot),
+                    None => StationSite::Ground {
+                        at,
+                        heading: self.heading,
+                    },
                 },
-            })),
+            )),
             Tool::Loop => {
                 let (at, left) = self.beside(at)?;
                 Some(Command::BuildLoop { at, left })
@@ -777,7 +878,15 @@ impl Game {
             site.at.distance(at) < 45.0
                 || site.houses.iter().any(|house| house.at.distance(at) < 20.0)
         });
-        site.map(Chosen::Site)
+        if site.is_some() {
+            return site.map(Chosen::Site);
+        }
+        let mut bores = world.bores();
+        let under = bores.find(|(bore, tunnel)| {
+            let (along, off) = world.network.segments[&bore.segment].path.nearest(at);
+            off < reach && (tunnel.from - 6.0..tunnel.to + 6.0).contains(&along)
+        });
+        under.map(|(bore, _)| Chosen::Tunnel(bore))
     }
 
     /// Chooses something, or adds a station to the route being made.
@@ -793,6 +902,9 @@ impl Game {
             let train = *train;
             self.set_route(train);
             return;
+        }
+        if self.chosen != chosen {
+            self.follow = None;
         }
         self.chosen = chosen;
         self.route = None;
@@ -889,10 +1001,17 @@ impl Game {
                 points: points.collect(),
                 half,
                 color,
+                dashed: false,
             }
         };
         if self.shows_blocks() {
             marks.extend(traffic::blocks(world, self.camera.distance));
+        } else if self.tool != Tool::Look {
+            // What lies under the ground is in the way of what is built, or can be crossed.
+            for segment in world.network.segments.values() {
+                let bands = course_of(&world.land, segment, 2.2, UNDER);
+                marks.extend(bands.into_iter().filter(|mark| mark.dashed));
+            }
         }
         if let Some(at) = self.start.and_then(|start| self.place(start)) {
             marks.push(ring(at, 9.0, 1.6, BRASS));
@@ -900,21 +1019,7 @@ impl Game {
         match &self.plan {
             Some((command, Ok(plan))) => {
                 for survey in &plan.surveys {
-                    let length = survey.path.length();
-                    let count = (length / 8.0).ceil().max(1.0) as usize;
-                    let points = (0..=count).map(|index| {
-                        let along = length * index as f64 / count as f64;
-                        let (at, direction) = survey.path.at(along);
-                        let bed = survey.profile.height(along);
-                        // Seen through a hill it cuts into.
-                        let height = bed.max(world.land.height(at)) + 1.5;
-                        (DVec3::new(at.x, height, at.y), direction)
-                    });
-                    marks.push(Mark {
-                        points: points.collect(),
-                        half: 4.0,
-                        color: PLANNED,
-                    });
+                    marks.extend(course_planned(&world.land, survey, 4.0, PLANNED));
                 }
                 if let Some(works) = &plan.works {
                     marks.extend(self.planned_places(&works.network, &works.posts, &ring));
@@ -938,6 +1043,11 @@ impl Game {
                 }
             }
             Some((command, Err(_))) => match command {
+                Command::LayTrack { .. } if self.dear.is_some() => {
+                    for survey in self.dear.iter().flat_map(|plan| &plan.surveys) {
+                        marks.extend(course_planned(&world.land, survey, 4.0, DEAR));
+                    }
+                }
                 Command::LayTrack { from, to, .. } => {
                     if let (Some(from), Some(to)) = (self.place(*from), self.place(*to)) {
                         let count = (from.distance(to) / 12.0).ceil().max(1.0) as usize;
@@ -950,6 +1060,7 @@ impl Game {
                             points: points.collect(),
                             half: 2.5,
                             color: RED,
+                            dashed: false,
                         });
                     }
                 }
@@ -961,6 +1072,7 @@ impl Game {
                         points: ends.map(|at| (lifted(at, 3.0), along)).to_vec(),
                         half: 4.0,
                         color: RED,
+                        dashed: false,
                     });
                 }
                 Command::PlaceSignal { at, .. } | Command::BuildCrossover { at, .. } => {
@@ -977,13 +1089,33 @@ impl Game {
             },
             None => {}
         }
+        let round = self.compared.iter().flat_map(|compared| &compared.round);
+        for survey in round.flat_map(|(_, surveys)| surveys) {
+            marks.extend(course_planned(&world.land, survey, 1.8, ROUND));
+        }
         match self.chosen {
+            Some(Chosen::Tunnel(bore)) => {
+                let segment = world.network.segments.get(&bore.segment);
+                if let (Some(segment), Some(tunnel)) = (segment, world.tunnel(bore)) {
+                    let land = &world.land;
+                    let bands = course_of(land, segment, 3.4, BRASS).into_iter();
+                    let index = segment.tunnels.iter().position(|other| other == tunnel);
+                    let dashed = bands.filter(|mark| mark.dashed);
+                    marks.extend(dashed.skip(index.unwrap_or(0)).take(1));
+                }
+            }
             Some(Chosen::Station(id)) => {
                 if let Some(station) = world.stations.get(&id) {
                     marks.push(ring(station.at, REACH, 2.0, BRASS));
                 }
             }
             Some(Chosen::Train(id)) => {
+                // The tunnels it goes through.
+                for (bore, ..) in world.underground(id) {
+                    let segment = &world.network.segments[&bore.segment];
+                    let bands = course_of(&world.land, segment, 2.2, BRASS);
+                    marks.extend(bands.into_iter().filter(|mark| mark.dashed));
+                }
                 // Where it waits, and for whom.
                 let waits = world.trains.get(&id).filter(|train| train.waits());
                 if let Some(hold) = waits.and_then(|train| train.hold) {
@@ -1017,7 +1149,10 @@ impl Game {
             if let Some(first) = node.branches.iter().find(|b| b.ahead == post.ahead) {
                 let block = network.blocks.around(first.leg.segment);
                 let ids = block.segments.iter();
-                marks.extend(ids.map(|id| traffic::band(&network.segments[id], 5.2, PLANNED)));
+                let land = &self.session.world.land;
+                marks.extend(
+                    ids.flat_map(|id| course_of(land, &network.segments[id], 5.2, PLANNED)),
+                );
             }
         }
         let before = &self.session.world.network.diamonds;
@@ -1027,9 +1162,12 @@ impl Game {
         marks
     }
 
-    fn segment_mark(&self, id: SegmentId, color: u32) -> Option<Mark> {
-        let segment = self.session.world.network.segments.get(&id)?;
-        Some(traffic::band(segment, 3.6, color))
+    fn segment_mark(&self, id: SegmentId, color: u32) -> Vec<Mark> {
+        let world = &self.session.world;
+        let segment = world.network.segments.get(&id);
+        segment.map_or(Vec::new(), |segment| {
+            course_of(&world.land, segment, 3.6, color)
+        })
     }
 }
 

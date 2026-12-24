@@ -3,7 +3,8 @@
 //   node scripts/check-web.mjs PLAYWRIGHT_DIRECTORY OUTPUT_DIRECTORY [URL]
 //
 // With target/shots/game.json, which the client's --screenshot writes, it then goes on with that
-// game and builds in it: a bridge, track with a second one beside it, and a signal.
+// game and builds in it: a tunnel, a line over another one, a bridge, track with a second one beside
+// it, and a signal.
 //
 // Fails if the page reports an error or never draws. Chromium has no WebGPU here, so this looks at
 // the WebGL 2 page, drawn on the CPU.
@@ -104,6 +105,15 @@ try {
       expected[kind] = (expected[kind] ?? count(save, kind)) + 1;
     };
     const expected = {};
+    // Through the hills by the player's word; pressed twice more, the choice is back where it began.
+    await press("KeyT");
+    await press("KeyU");
+    await build("KeyT", "tunnel", "LayTrack", places.tunnel);
+    await press("KeyU");
+    await press("KeyU");
+    await press("Escape");
+    await build("KeyT", "over", "LayTrack", places.over);
+    await press("Escape");
     await build("KeyT", "bridge", "LayTrack", places.bridge);
     await press("Escape");
     await build("KeyT", "track", "LayTrack", places.track);

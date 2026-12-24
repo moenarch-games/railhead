@@ -12,6 +12,7 @@ use crate::signal::{Post, SignalKind};
 use crate::survey::{Money, POUND, Refusal, Survey};
 use crate::track::{NodeId, SegmentId, Spot, StationId, TrainId};
 use crate::train::{MAX_WAGONS, Stop, price_of};
+use crate::tunnel::Through;
 use crate::world::World;
 
 /// The length of a platform's track.
@@ -31,6 +32,15 @@ pub enum Anchor {
     Node(NodeId),
     /// Somewhere along a track, which gets a junction there.
     Track(Spot),
+}
+
+/// How the surveyor takes a piece of track through the hills.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Course {
+    pub through: Through,
+    /// How far over the ground the rails are to be where the piece ends on open ground, or, below
+    /// zero, how far under it. The surveyor chooses where this says nothing.
+    pub lift: Option<f64>,
 }
 
 /// Where a station goes.
@@ -53,6 +63,7 @@ pub enum Command {
         crossing: Crossing,
         /// Two tracks side by side, the second on from one that is there.
         double: bool,
+        course: Course,
     },
     BuildStation(StationSite),
     /// A second track beside the line, around the spot; to its left or right.
@@ -131,7 +142,17 @@ impl World {
         Ok(plan)
     }
 
-    fn plan_freely(&self, command: &Command) -> Result<Plan, Refusal> {
+    /// Works out `command` as if there were money for it.
+    ///
+    /// # Errors
+    ///
+    /// Why the command is refused.
+    pub fn survey(&self, command: &Command) -> Result<Plan, Refusal> {
+        self.plan_freely(command)
+    }
+
+    /// Works out `command` whatever it costs.
+    pub(crate) fn plan_freely(&self, command: &Command) -> Result<Plan, Refusal> {
         let priced = |price| Plan {
             surveys: Vec::new(),
             price,
@@ -145,8 +166,9 @@ impl World {
                 gradient,
                 crossing,
                 double,
+                course,
             } => {
-                let laid = draft.track(*from, *to, *gradient, *crossing)?;
+                let laid = draft.track(*from, *to, *gradient, *crossing, *course)?;
                 if *double {
                     draft.second_to(laid)?;
                 }

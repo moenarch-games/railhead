@@ -15,6 +15,7 @@ use crate::geometry::Path;
 use crate::hash::Hasher;
 use crate::signal::{Blocks, Signal};
 use crate::survey::{Money, Profile, Survey, rails};
+use crate::tunnel::Tunnel;
 
 macro_rules! id {
     ($(#[$meta:meta])* $name:ident) => {
@@ -110,6 +111,7 @@ pub struct Segment {
     pub path: Path,
     pub profile: Profile,
     pub bridges: Vec<Bridge>,
+    pub tunnels: Vec<Tunnel>,
     /// The nodes at its start and its end.
     pub nodes: [NodeId; 2],
     /// What it cost, for the refund.
@@ -132,6 +134,12 @@ impl Segment {
     #[must_use]
     pub fn is_bridge(&self, along: f64) -> bool {
         self.bridges.iter().any(|bridge| bridge.holds(along))
+    }
+
+    /// Whether the place `along` metres in is in a tunnel.
+    #[must_use]
+    pub fn is_tunnel(&self, along: f64) -> bool {
+        self.tunnels.iter().any(|tunnel| tunnel.holds(along))
     }
 
     /// The rails' place, x east, y up, z south, and the direction travelled, `along` metres in.
@@ -212,16 +220,17 @@ impl Network {
             profile,
             price,
             bridges,
+            tunnels,
             ..
         } = survey;
-        self.join(path, profile, bridges, nodes, price)
+        self.join(path, profile, (bridges, tunnels), nodes, price)
     }
 
     fn join(
         &mut self,
         path: Path,
         profile: Profile,
-        bridges: Vec<Bridge>,
+        (bridges, tunnels): (Vec<Bridge>, Vec<Tunnel>),
         nodes: [NodeId; 2],
         price: Money,
     ) -> SegmentId {
@@ -248,6 +257,7 @@ impl Network {
                 path,
                 profile,
                 bridges,
+                tunnels,
                 nodes,
                 price,
                 holder: None,
@@ -282,8 +292,8 @@ impl Network {
         Some(segment)
     }
 
-    /// Cuts the segment in two at `along`, which no bridge holds. It keeps its ID up to the cut; the new node and the
-    /// rest are returned.
+    /// Cuts the segment in two at `along`, which neither a bridge nor a tunnel holds. It keeps its ID
+    /// up to the cut; the new node and the rest are returned.
     pub(crate) fn split(&mut self, spot: Spot) -> (NodeId, SegmentId) {
         let rest = SegmentId(self.fresh());
         let segment = self
@@ -302,6 +312,11 @@ impl Network {
                 .bridges
                 .extract_if(.., |bridge| bridge.from >= spot.along - 1e-6)
                 .map(|bridge| bridge.shifted(-spot.along))
+                .collect(),
+            tunnels: segment
+                .tunnels
+                .extract_if(.., |tunnel| tunnel.from >= spot.along - 1e-6)
+                .map(|tunnel| tunnel.mapped(|at| at - spot.along))
                 .collect(),
             nodes: segment.nodes,
             price: after_price,
@@ -506,6 +521,30 @@ impl Network {
         bridges
     }
 
+    /// The tunnels along `legs`.
+    #[must_use]
+    pub fn tunnels_in(&self, legs: &[Leg]) -> Vec<Tunnel> {
+        let mut tunnels = Vec::new();
+        let mut start = 0.0;
+        for leg in legs {
+            let segment = &self.segments[&leg.segment];
+            let length = segment.length();
+            for tunnel in &segment.tunnels {
+                tunnels.push(if leg.forward {
+                    tunnel.mapped(|at| start + at)
+                } else {
+                    let mut turned = tunnel.mapped(|at| start + length - at);
+                    std::mem::swap(&mut turned.from, &mut turned.to);
+                    turned.shafts.reverse();
+                    turned
+                });
+            }
+            start += length;
+        }
+        tunnels.sort_by(|a, b| a.from.total_cmp(&b.from));
+        tunnels
+    }
+
     /// The height of the rails at the spot.
     #[must_use]
     pub fn height(&self, spot: Spot) -> f64 {
@@ -528,7 +567,7 @@ impl Network {
         let end =
             |leg: &Leg, last| self.segments[&leg.segment].nodes[usize::from(leg.forward == last)];
         let nodes = [end(&legs[0], false), end(&legs[legs.len() - 1], true)];
-        let bridges = self.bridges_in(legs);
+        let carried = (self.bridges_in(legs), self.tunnels_in(legs));
         let mut start = 0.0;
         let mut crossed = Vec::new();
         for leg in legs {
@@ -547,7 +586,7 @@ impl Network {
         let running = self.segments[&legs[0].segment]
             .running
             .map(|way| way == legs[0].forward);
-        let merged = self.join(path, profile, bridges, nodes, price);
+        let merged = self.join(path, profile, carried, nodes, price);
         self.segments.get_mut(&merged).expect("just joined").running = running;
         for (index, side, along) in crossed {
             self.diamonds[index].segments[side] = merged;
@@ -607,6 +646,11 @@ impl Network {
                 hasher.real(bridge.from);
                 hasher.real(bridge.to);
                 hasher.word(bridge.spans.len() as u64);
+            }
+            for tunnel in &segment.tunnels {
+                hasher.real(tunnel.from);
+                hasher.real(tunnel.to);
+                hasher.word(tunnel.shafts.len() as u64);
             }
             hasher.word(segment.holder.map_or(0, |train| u64::from(train.0)));
             hasher.word(segment.station.map_or(0, |station| u64::from(station.0)));

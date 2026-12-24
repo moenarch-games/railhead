@@ -4,13 +4,14 @@
 use glam::DVec2;
 use railhead_sim::autoplay::{Manager, add_train, double_line};
 use railhead_sim::cargo::Wagon;
-use railhead_sim::command::{Anchor, Command, StationSite};
+use railhead_sim::command::{Anchor, Command, Course, StationSite};
 use railhead_sim::crossing::Crossing;
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::Scenario;
 use railhead_sim::survey::POUND;
 use railhead_sim::terrain::Terrain;
 use railhead_sim::train::Stop;
+use railhead_sim::tunnel::Through;
 use railhead_sim::world::World;
 
 fn main() {
@@ -36,9 +37,13 @@ fn main() {
     }
 }
 
-/// Six trains on a doubled and signalled line with another over it and one across it.
+/// Six trains on a doubled and signalled line with another over it and one across it, and a tunnel
+/// beside them.
 fn main_line() -> Session {
-    let land = Terrain::from_fn(-100.0, |at| (at.x / 300.0).abs().min(4.0) + at.y / 400.0);
+    let land = Terrain::from_fn(-100.0, |at| {
+        let off = (at - DVec2::new(350.0, -1300.0)).length() / 160.0;
+        (at.x / 300.0).abs().min(4.0) + at.y / 400.0 + 45.0 * libm::exp(-off * off)
+    });
     let rich = Scenario {
         cash: 10_000_000 * POUND,
         ..Scenario::FIRST_PAYING_LINE
@@ -52,6 +57,7 @@ fn main_line() -> Session {
         gradient: 0.03,
         crossing,
         double: false,
+        course: Course::default(),
     };
     for (x, y) in [(-1200.0, 0.0), (1200.0, 120.0)] {
         give(Command::BuildStation(StationSite::Ground {
@@ -89,6 +95,18 @@ fn main_line() -> Session {
         );
         session.apply(line).expect("the crossing");
     }
+    let through = Command::LayTrack {
+        from: ground(0.0, -1100.0),
+        to: ground(700.0, -1500.0),
+        gradient: 0.03,
+        crossing: Crossing::Level,
+        double: false,
+        course: Course {
+            through: Through::Tunnel,
+            lift: Some(-9.0),
+        },
+    };
+    session.apply(through).expect("the tunnel");
     let stations: Vec<_> = session.world.stations.keys().copied().collect();
     let stops: Vec<Stop> = stations
         .into_iter()

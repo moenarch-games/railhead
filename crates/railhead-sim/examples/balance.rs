@@ -12,6 +12,7 @@ struct Played {
     outcome: Outcome,
     month: u64,
     bridges: usize,
+    tunnels: usize,
     doubled: usize,
     signals: usize,
     line: String,
@@ -32,6 +33,8 @@ fn play(seed: u64, scenario: Scenario, single: bool) -> Played {
     let bridges = bridges.iter().flat_map(|segment| &segment.bridges);
     let (count, length) =
         bridges.fold((0, 0.0), |sum, bridge| (sum.0 + 1, sum.1 + bridge.length()));
+    let tunnels = world.network.segments.values().flat_map(|s| &s.tunnels);
+    let (bores, bored) = tunnels.fold((0, 0.0), |sum, tunnel| (sum.0 + 1, sum.1 + tunnel.length()));
     let mut earned = Cargo::ALL.map(|cargo| {
         let sum: i64 = world.books.iter().map(|y| y.earned[cargo.index()]).sum();
         (sum / POUND / 1000, cargo.name())
@@ -47,7 +50,7 @@ fn play(seed: u64, scenario: Scenario, single: bool) -> Played {
     let doubled = world.network.segments.values().filter(doubled).count();
     let signals = world.network.signals().count();
     let line = format!(
-        "seed {seed:4}: {:?} in month {month} with £{}k, {} stations, {} trains, {count} bridges of {length:.0} m, {signals} signals; {}",
+        "seed {seed:4}: {:?} in month {month} with £{}k, {} stations, {} trains, {count} bridges of {length:.0} m, {bores} tunnels of {bored:.0} m, {signals} signals; {}",
         world.outcome,
         world.profit() / POUND / 1000,
         world.stations.len(),
@@ -58,6 +61,7 @@ fn play(seed: u64, scenario: Scenario, single: bool) -> Played {
         outcome: world.outcome,
         month,
         bridges: count,
+        tunnels: bores,
         doubled,
         signals,
         line,
@@ -104,10 +108,11 @@ fn main() {
     months.sort_unstable();
     let count = |test: fn(&Played) -> bool| played.iter().filter(|(_, p)| test(p)).count();
     println!(
-        "{} seeds: {} won, months {months:?}; {} with a bridge, {} with double track, {} with signals",
+        "{} seeds: {} won, months {months:?}; {} with a bridge, {} with a tunnel, {} with double track, {} with signals",
         played.len(),
         months.len(),
         count(|p| p.bridges > 0),
+        count(|p| p.tunnels > 0),
         count(|p| p.doubled > 0),
         count(|p| p.signals > 0)
     );

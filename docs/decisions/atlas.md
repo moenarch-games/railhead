@@ -24,6 +24,7 @@ What works today is described in the [README](../../README.md).
 - **D6** (owner, 2026-12-24): What the player sees is modelled in Blender, not built from primitive
   meshes in code ("use Blender", and of a sister game "use Blender of course").
 - **D7** (owner, 2026-12-24): The third milestone goes ahead: "start the signals milestone for Railhead".
+- **D8** (owner, 2026-12-24): The fourth milestone goes ahead: "start the tunnels milestone for Railhead".
 
 ## Interpretations
 
@@ -38,12 +39,18 @@ Readings of the owner's words that they have not confirmed; open to correction.
   the player places together with double track and crossings over other track, because trains already
   queue on single line. That answers Q4's offer of signals and Q10's of crossings.
 
+- **I4** (2026-12-24): "The tunnels milestone" (D8) is the recommendation the owner was answering. It put
+  tunnels before timetables because "three seeds are still unwinnable, most likely because of terrain, and
+  timetables matter less until you have played". That answers Q8. The part about terrain was a guess, and
+  mostly wrong: see Q22.
+
 ## Questions
 
 - **Q1** How is track laid? *Interim:* free track from click to click. The game finds the arc or pair
   of arcs that leaves the last piece in its direction and reaches the next point; the profile between
   them follows the ground as closely as the chosen gradient limit allows, and earthworks are priced.
-  Refused where the curve is under 110 m, the gradient over 4 % or the earthwork over 12 m.
+  Refused where the curve is under 110 m, the gradient over 4 % or the earthwork over 12 m; a higher hill
+  is bored through (Q8, Q18). The end of a piece can be raised or lowered by hand, a metre at a time.
   *Recommendation:* keep it; finding a line through the hills is the game.
 - **Q2** Which era and look? *Interim:* early steam, the calendar starting in 1838, small tank engines
   with up to eight wagons. The Blender kit (I2) paints them in a low-detail style with clear outlines:
@@ -68,13 +75,15 @@ Readings of the owner's words that they have not confirmed; open to correction.
   minutes.
 - **Q7** What wins? *Interim:* £400,000 of operating profit within five years from £250,000 of capital;
   three months in debt end the company. It was £150,000, which the scripted player reached after 14 to
-  26 months, before any line was busy enough to need a second track. Now it wins on 37 of the first
-  40 maps, after 26 to 52 months, and doubles and signals a line on 6 of them. The few maps
-  with very steep hills are lowered a little, and an industry is settled where a line to its customer is
-  not hopeless. *Recommendation:* tune it after the owner has played; £600,000 would ask for a busy main
-  line on more maps, and the scripted player still won 34 of 40 with it.
-- **Q8** Should water and deep valleys be crossable? *Interim:* bridges (I1), no tunnels: cuttings stay
-  within 12 m. *Recommendation:* tunnels once a map's hills, not its water, are what stops a line.
+  26 months, before any line was busy enough to need a second track. Now it wins on 39 of the first 40 maps, 92 of the first 100 and
+  94 of the next 100, after about 37 months. Target and time are unchanged. The few maps with very steep
+  hills are lowered a little, and an industry is settled where a line to its customer is not hopeless and
+  where the first lines the capital can pay for earn enough (Q22). *Recommendation:* tune it after the
+  owner has played.
+- **Q8** Should water and deep valleys be crossable? *Interim:* bridges (I1) over water and
+  valleys (Q10), tunnels (I4) through hills (Q18). Nothing goes under water: a tunnel asked for there is
+  refused with that reason. *Recommendation:* keep; the survey names water as a reason of its own, so
+  undersea tunnels could be added as another kind of bore, but early steam did not have them.
 - **Q9** How does a new player learn it? *Interim:* a short list of first steps in the corner, ticked
   off as they are done, that starts with the iron mine; and one help page. *Recommendation:* keep it
   until the owner has watched somebody new play.
@@ -115,3 +124,38 @@ Readings of the owner's words that they have not confirmed; open to correction.
   delivers a month, the share of time its trains wait and the places where they wait longest, and the
   blocks coloured on the track. *Recommendation:* keep; a timetable, which would make use of the same
   figures, is worth asking about once the owner has run a busy line.
+- **Q18** What can be bored, and for how much? *Interim:* a tunnel is part of one piece of track. It is 40 m
+  to 1,200 m long, in curves of 200 m or wider, begins and ends where the hill is 10 m above the rails, and
+  its mouths need ground no steeper than 60 %. Where less than that lies above, the plan says that a
+  cutting is the answer. A metre costs £240, each mouth £4,500; a bore longer than 260 m has air shafts, at
+  most 260 m apart, for £600 and £60 a metre of depth. 140 m cost about £43,000, 480 m about £128,000, half
+  the capital. A second bore costs 0.85 of the first, its mouths 0.6. Trains keep their speed in it. The
+  ground's character plays no part: worldgen says nothing about rock, and a price that jumps for a reason
+  the player cannot see on the land would only surprise. *Recommendation:* keep, and add rock once the land
+  shows it.
+- **Q19** Who chooses between surface, cutting, embankment, bridge and tunnel? *Interim:* the game, by weighing
+  the price against the climb, at £400 for a metre climbed; `U` lets the player say "in the open" or
+  "tunnel" instead, and `,` and `.` end the piece lower or higher. Where a piece goes through a hill or could,
+  the plan shows the other ways beside it, over the hill and round it, with what each costs, how long it is
+  and what it climbs. *Recommendation:* keep; so the price of a tunnel is a decision and not a surprise.
+- **Q20** How is the ground reshaped? *Interim:* it is cut and filled with slopes of bare earth, and walls
+  of stone or brick hold the cutting before a tunnel's mouth, where slopes would eat the hill the
+  portal stands in. Elsewhere cuttings have no walls, as deep as they may be. *Recommendation:* keep;
+  walls along cuttings through towns once towns grow.
+- **Q21** How does the player see what is under the ground? *Interim:* a dashed line on the land over every
+  bore while something is built, while traffic is shown, and for the tunnel or train that is chosen; a train
+  inside is drawn as a pale shape through the hill, at any time; smoke comes from the mouths and the shafts.
+  The camera can follow a train (`J`), also through a hill, and a click on a mouth or on the dashed line tells
+  which trains are in the tunnel. *Recommendation:* keep.
+- **Q22** Must every map be winnable? *Interim:* the owner's coordinator holds that a map the player cannot
+  win is a defect. The three lost maps of the first 40 had three causes. On 13 the scripted player ruined
+  itself: it doubled a line that had no freight for more trains, and it chose lines by the freight on offer,
+  not by what trains can carry; that was corrected. 33 was a trap: all the lines the capital
+  can pay for could bring £19,600 a month between them, too little to save for a better one. On 25 it was
+  £10,700, and the best line cost more than the capital. Now the map's own, stricter estimate has to find
+  lines for at most £110,000 each that together bring £10,000 a month, or the places are settled anew, up
+  to six times; 4, 25, 32 and 33 of the first 40 maps are. The player wins 13, 25 and 33 now. The scripted
+  player still loses 6 to 8 maps in 100. That does not prove those maps unwinnable: other versions of the
+  player won some and lost others. A tunnel was the better line on about 5 maps in 100, because places are
+  settled where a line on the surface is possible. *Recommendation:* let the owner play before the maps or the
+  target change again; settling some places behind hills would give tunnels more to do.
