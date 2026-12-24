@@ -843,7 +843,7 @@ fn title(ui: &mut Ui, game: &mut Game) {
 }
 
 fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options) {
-    let mut area = middle(ui, 640.0, 500.0);
+    let mut area = middle(ui, 640.0, 380.0);
     let mut head = area.row(34.0);
     if ui.button(head.right(80.0), "Close", true) {
         game.page = Page::Play;
@@ -880,7 +880,7 @@ fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options
     area.row(16.0);
     let mut row = area.row(30.0);
     ui.text(row.column(64.0), "Sound", 15.0, FADED, Align::Left);
-    for (label, volume) in [("Off", 0.0), ("Low", 0.3), ("Full", 0.8)] {
+    for (label, volume) in [("Off", 0.0), ("Low", 0.3), ("Full", 0.6)] {
         let on = (options.volume() - volume).abs() < 0.05;
         if ui.button(row.column(54.0), label, on) {
             options.set_volume(volume);
