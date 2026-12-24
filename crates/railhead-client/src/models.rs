@@ -45,8 +45,9 @@ impl Mold {
         }
     }
 
-    /// A round lump.
+    /// A round lump, smoothly shaded.
     fn ball(&mut self, center: [f32; 3], size: [f32; 3], sides: usize, color: u32) {
+        let first = self.mesh.positions.len();
         let (c, size) = (Vec3::from(center), Vec3::from(size));
         let ring = |lift: f32| -> Vec<Vec3> {
             (0..sides)
@@ -70,6 +71,10 @@ impl Mold {
                 }
             }
         }
+        for index in first..self.mesh.positions.len() {
+            let out = (self.mesh.positions[index] - c) / (size * size);
+            self.mesh.normals[index] = out.normalize();
+        }
     }
 }
 
@@ -77,7 +82,7 @@ impl Mold {
 #[must_use]
 pub fn puff() -> MeshData {
     let mut m = Mold::default();
-    m.ball([0.0; 3], [1.0; 3], 7, 0xe8e6e0);
+    m.ball([0.0; 3], [1.0; 3], 10, 0xe8e6e0);
     m.mesh()
 }
 

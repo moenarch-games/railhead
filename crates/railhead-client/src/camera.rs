@@ -129,7 +129,8 @@ impl Camera {
             near: NEAR,
             ev100: 13.35,
             shadow_filter: ShadowFilter::Gaussian,
-            tonemapping: Tonemapping::AgX,
+            // Keeps the kit's paint, which AgX would pale.
+            tonemapping: Tonemapping::TonyMcMapface,
         }
     }
 }

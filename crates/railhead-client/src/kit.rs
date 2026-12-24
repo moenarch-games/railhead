@@ -156,7 +156,11 @@ impl Kit {
                     let standard = loader
                         .material(world, &kit, &part.material)
                         .map_err(|error| error.to_string())?;
-                    material = Some(world.add_material(&standard));
+                    material = Some(world.add_material(&StandardMaterial {
+                        // Stone, brick and leaves: under the open sky a gloss would veil them.
+                        reflectance: 0.2,
+                        ..standard
+                    }));
                 }
                 meshes.push(part.mesh);
             }

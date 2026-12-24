@@ -723,7 +723,7 @@ pub fn scene(camera: &Camera, shadows: bool) -> Scene {
         },
         ambient: Ambient {
             color: Vec3::new(0.72, 0.84, 1.0),
-            brightness: 13_000.0,
+            brightness: 9_500.0,
         },
         environment: None,
         fog: Some(Fog {
