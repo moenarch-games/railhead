@@ -6,7 +6,7 @@ use railhead_sim::command::{Anchor, Command, PLATFORM, Plan, StationSite};
 use railhead_sim::geometry::{perp, turned};
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::{Outcome, Scenario};
-use railhead_sim::survey::{Money, POUND, Refusal};
+use railhead_sim::survey::{Money, POUND, Refusal, Survey};
 use railhead_sim::track::{Spot, StationId, TrainId};
 use railhead_sim::train::{ENGINE_LENGTH, Stop, TICKS_PER_SECOND, WAGON_LENGTH};
 use railhead_sim::world::{Event, REACH};
@@ -654,6 +654,13 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// The track a click would build now.
+    #[must_use]
+    pub fn planned(&self) -> Option<&Survey> {
+        let (_, plan) = self.plan.as_ref()?;
+        plan.as_ref().ok()?.survey.as_ref()
     }
 
     /// What the tool in hand shows on the map.

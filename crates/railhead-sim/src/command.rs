@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cargo::Wagon;
 use crate::geometry::{Path, turned};
-use crate::survey::{Ends, MAX_GRADIENT, MIN_GRADIENT, Money, POUND, Refusal, Survey, survey};
+use crate::survey::{
+    Ends, MAX_GRADIENT, MIN_GRADIENT, Money, POUND, Refusal, Survey, survey, survey_level,
+};
 use crate::track::{Leg, Network, Node, NodeId, SegmentId, Spot, StationId, TrainId};
 use crate::train::{MAX_WAGONS, Stop, price_of};
 use crate::world::World;
@@ -116,6 +118,16 @@ impl Stretch {
             .collect()
     }
 
+    /// Whether any bridge lies between `from` and `to` metres along the run.
+    fn is_bridge_between(&self, network: &Network, from: f64, to: f64) -> bool {
+        let steps = ((to - from) / 5.0).ceil().max(1.0) as usize;
+        (0..=steps).any(|i| {
+            let along = from + (to - from) * i as f64 / steps as f64;
+            let spot = network.spot_in(&self.run, along);
+            network.segments[&spot.segment].is_bridge(spot.along)
+        })
+    }
+
     fn steepest(&self, network: &Network) -> f64 {
         let steps = 15;
         let place = |i| self.from + (self.to - self.from) * f64::from(i) / f64::from(steps);
@@ -167,7 +179,7 @@ impl World {
             Command::BuildStation(StationSite::Ground { at, heading }) => {
                 let half = turned(DVec2::X, *heading) * (PLATFORM / 2.0);
                 let path = Path::straight(*at - half, *at + half).ok_or(Refusal::TooShort)?;
-                let survey = survey(&self.land, path, 0.0, Ends::default())?;
+                let survey = survey_level(&self.land, path)?;
                 self.keep_clear(&survey.path, &[])?;
                 Ok(Plan {
                     price: survey.price + STATION_PRICE,
@@ -176,6 +188,10 @@ impl World {
             }
             Command::BuildStation(StationSite::Track(spot)) => {
                 let stretch = self.stretch(*spot, PLATFORM)?;
+                let (from, to) = (stretch.from, stretch.to);
+                if stretch.is_bridge_between(&self.network, from, to) {
+                    return Err(Refusal::OnABridge);
+                }
                 let gradient = stretch.steepest(&self.network);
                 if gradient > PLATFORM_GRADIENT {
                     return Err(Refusal::NotLevel { gradient });
@@ -265,8 +281,7 @@ impl World {
                         Anchor::Track(spot) => self.cut(self.follow(spot, at)),
                     }
                 });
-                self.network
-                    .add_segment(survey.path, survey.profile, [start, end], survey.price);
+                self.network.add_segment(survey, [start, end]);
             }
             Command::BuildStation(site) => {
                 let segment = match (site, plan.survey) {
@@ -284,8 +299,7 @@ impl World {
                 let stretch = self.stretch(*at, LOOP_LENGTH)?;
                 let line = self.carve(&stretch);
                 let nodes = self.network.segments[&line].nodes;
-                self.network
-                    .add_segment(survey.path, survey.profile, nodes, survey.price);
+                self.network.add_segment(survey, nodes);
             }
             Command::Remove(id) => self.remove_track(*id),
             Command::BuyTrain { station, wagons } => self.add_train(*station, wagons),
@@ -359,6 +373,9 @@ impl World {
                 }
                 if spot.along < STUB || spot.along > segment.length() - STUB {
                     return Err(Refusal::NoRoom { needed: 2.0 * STUB });
+                }
+                if segment.is_bridge(spot.along) {
+                    return Err(Refusal::OnABridge);
                 }
                 let (at, direction) = segment.path.at(spot.along);
                 let side = if (towards - at).dot(direction) >= 0.0 {
@@ -482,6 +499,13 @@ impl World {
         if parts.len() > 1 && parts.iter().any(held) {
             return Err(Refusal::TrainInTheWay);
         }
+        // It is cut out at both ends, and nothing is cut on a bridge.
+        if [stretch.from, stretch.to]
+            .into_iter()
+            .any(|end| stretch.is_bridge_between(&self.network, end, end))
+        {
+            return Err(Refusal::OnABridge);
+        }
         Ok(stretch)
     }
 
@@ -542,7 +566,6 @@ impl World {
             self.network
                 .add_node(at, survey.profile.height(along), direction)
         });
-        self.network
-            .add_segment(survey.path, survey.profile, nodes, survey.price)
+        self.network.add_segment(survey, nodes)
     }
 }

@@ -3,12 +3,13 @@
 //! [`Terrain`] is the only thing the rest of the game knows about the land. Where its samples
 //! come from is [`Terrain::generate`]'s business alone: today worldgen's regional relief, which
 //! has no water of its own yet (worldgen#181), so the lakes are the lowest ground flooded to one
-//! level.
+//! level, and one river finds its way from edge to edge through them (`river`).
 
 use glam::DVec2;
 use worldgen_core::{RegionSettings, TerrainSurface, WorldConfig};
 
 use crate::hash::Hasher;
+use crate::river;
 
 /// The map's side in metres; the map's centre is the origin.
 pub const MAP_SIZE: f64 = 4096.0;
@@ -16,8 +17,8 @@ pub const MAP_SIZE: f64 = 4096.0;
 pub const CELL: f64 = 8.0;
 /// Samples along one side.
 pub const SIDE: usize = (MAP_SIZE / CELL) as usize + 1;
-/// The share of the map the lakes cover.
-const WATER_SHARE: f64 = 0.10;
+/// The share of the map the lakes cover, before the river.
+const WATER_SHARE: f64 = 0.07;
 /// Heights are whole steps of this many metres. That hides most of the difference between two
 /// builds' `sin` in worldgen, not all of it (worldgen#298).
 const STEP: f32 = 1.0 / 64.0;
@@ -66,6 +67,7 @@ impl Terrain {
         let mut sorted = heights.clone();
         sorted.sort_by(f32::total_cmp);
         let water_level = f64::from(sorted[(sorted.len() as f64 * WATER_SHARE) as usize]);
+        river::carve(seed, &mut heights, water_level, STEP);
         Self {
             heights,
             woods,
@@ -223,7 +225,10 @@ mod tests {
             .filter(|h| f64::from(**h) < a.water_level)
             .count();
         let share = wet as f64 / a.heights.len() as f64;
-        assert!((share - WATER_SHARE).abs() < 0.01, "{share}");
+        assert!(
+            (WATER_SHARE..WATER_SHARE + 0.08).contains(&share),
+            "{share}"
+        );
     }
 
     #[test]

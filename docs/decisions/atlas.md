@@ -19,6 +19,21 @@ What works today is described in the [README](../../README.md).
   asset-tooling, game-audio, input-bindings and settings. Foundations are pinned by commit and never
   forked into the game; what they lack is asked for on the owning repository.
 
+- **D5** (owner, 2026-12-24): The second milestone goes ahead ("start the next Railhead milestone, use
+  Blender").
+- **D6** (owner, 2026-12-24): What the player sees is modelled in Blender, not built from primitive
+  meshes in code ("use Blender", and of a sister game "use Blender of course").
+
+## Interpretations
+
+Readings of the owner's words that they have not confirmed; open to correction.
+
+- **I1** (2026-12-24): "The next Railhead milestone" (D5) is the recommendation the owner was answering:
+  bridges, the coal chain, and a Blender-built railway kit. That answers Q8 for bridges and adds coal
+  under Q3.
+- **I2** (2026-12-24): The Blender kit (D6) lives in asset-tooling, which builds and publishes it, and
+  Railhead pins it (asset-tooling#1362). Railhead holds no Blender sources.
+
 ## Questions
 
 - **Q1** How is track laid? *Interim:* free track from click to click. The game finds the arc or pair
@@ -46,9 +61,18 @@ What works today is described in the [README](../../README.md).
 - **Q7** What wins? *Interim:* £150,000 of operating profit within five years from £250,000 of capital;
   three months in debt end the company. A scripted player that surveys every pair of places needs one
   to two years. *Recommendation:* tune it after the owner has played.
-- **Q8** Should water and deep valleys be crossable? *Interim:* no bridges or tunnels; water refuses
-  track. *Recommendation:* bridges in the next milestone, as the first thing money buys that changes
-  the map.
+- **Q8** Should water and deep valleys be crossable? *Interim:* bridges (I1), no tunnels: cuttings stay
+  within 12 m. *Recommendation:* tunnels once a map's hills, not its water, are what stops a line.
 - **Q9** How does a new player learn it? *Interim:* a short list of first steps in the corner, ticked
   off as they are done, that starts with the iron mine; and one help page. *Recommendation:* keep it
   until the owner has watched somebody new play.
+- **Q10** What can be bridged, by what, and for how much? *Interim:* a bridge goes from bank to bank in
+  one piece of track, rails at least 5 m over water and at most 45 m over ground or water, in curves of
+  200 m or wider. Dry ground takes stone arches of up to 16 m, shallow water iron girders of up to 30 m
+  on piers, water deeper than 9 m one iron truss of up to 90 m. A metre costs about £120 to £370 and a
+  support £400 and £55 for each metre of height, against £45 for a metre of track. Track, stations and
+  loops cannot join on a bridge. *Recommendation:* keep; add crossings over other track next, which
+  the same bridges can carry.
+- **Q11** Does every map have a river? *Interim:* yes, one from edge to edge at the lakes' level, cut by
+  the game itself until worldgen makes rivers (worldgen#181). Places are settled on both banks.
+  *Recommendation:* keep the river, and take worldgen's network when it exists.

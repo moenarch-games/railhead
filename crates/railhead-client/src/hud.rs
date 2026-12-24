@@ -1,6 +1,7 @@
 //! The panels over the map: money, date and target, the tools, what is chosen, the trains, the
 //! news, and the pages before and after a game.
 use glam::{DVec2, DVec3, Vec2};
+use railhead_sim::bridge::SpanKind;
 use railhead_sim::cargo::{Cargo, PerCargo, Wagon};
 use railhead_sim::command::{Command, StationSite};
 use railhead_sim::scenario::Outcome;
@@ -203,6 +204,26 @@ fn beside_pointer(ui: &mut Ui, game: &Game) {
                 let radius = survey.path.tightest_radius();
                 if radius < 600.0 {
                     lines.push((format!("Curve of {radius:.0} m slows trains"), FADED));
+                }
+                for bridge in &survey.bridges {
+                    let mut kinds: Vec<SpanKind> =
+                        bridge.spans.iter().map(|span| span.kind).collect();
+                    kinds.sort_unstable();
+                    kinds.dedup();
+                    let kinds: Vec<&str> = kinds.into_iter().map(SpanKind::name).collect();
+                    lines.push((
+                        format!(
+                            "Bridge of {:.0} m, {:.0} m high, {}",
+                            bridge.length(),
+                            bridge.height,
+                            kinds.join(" and ")
+                        ),
+                        BRASS,
+                    ));
+                }
+                if survey.bridge_price > 0 {
+                    let text = format!("{} of it for bridging", pounds(survey.bridge_price));
+                    lines.push((text, FADED));
                 }
                 if survey.deepest > 1.0 || survey.highest > 1.0 {
                     lines.push((
@@ -843,7 +864,7 @@ fn title(ui: &mut Ui, game: &mut Game) {
 }
 
 fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options) {
-    let mut area = middle(ui, 640.0, 380.0);
+    let mut area = middle(ui, 640.0, 404.0);
     let mut head = area.row(34.0);
     if ui.button(head.right(80.0), "Close", true) {
         game.page = Page::Play;
@@ -856,6 +877,7 @@ fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options
         "sawmill, lumber to the towns. People travel between towns.".into(),
         "Pay grows with distance as the crow flies and falls with time: gentle, straight lines earn.".into(),
         "Steep track costs less to build but slows a heavy train and burns more coal.".into(),
+        "A bridge goes from bank to bank in one piece; it costs more the longer and higher it is.".into(),
         "Two trains never share a piece of track. On a single line they meet at stations and loops.".into(),
         String::new(),
         "Drag the map to move it, drag with the right button to turn it, scroll to come nearer.".into(),

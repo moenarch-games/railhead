@@ -16,7 +16,10 @@ in debt end the company.
    place has to send and what it takes. `R` turns the platform.
 2. **Lay track** (`T`) from one platform's end, click by click, to the other. The game shows the
    length, the climb, the earthworks and the price before you click, and says why a piece is refused:
-   too tight a curve, too steep, too much earth, water. `G` changes the steepest climb it may use.
+   too tight a curve, too steep, too much earth. `G` changes the steepest climb it may use.
+   Every map has a river: **a bridge** carries the track over water and over ground too low for an
+   embankment, from bank to bank in one piece. It is shown with its length, height and price before
+   you click, and costs more the longer and higher it is; deep water needs one long span.
 3. **Click a station and buy a train**, choose its wagons, then click the other station: its route.
 4. **Watch it earn**, then grow. Ironware sells in the towns, a sawmill turns logs into lumber, people
    travel between towns. A second train on a single line needs a passing loop (`L`) to meet the first.
@@ -49,6 +52,8 @@ The game saves itself: in the browser's storage, or under `~/.config/railhead` o
   without a window. `--frames N` times frames instead.
 - `cargo run -p railhead-sim --example relief -- SEED…`: maps into `target/`.
 - `cargo run -p railhead-sim --example play -- SEED…`: a scripted player plays the scenario.
+- `cargo run --release -p railhead-sim --example balance -- FIRST LAST`: it plays every seed between,
+  one line each.
 
 `crates/railhead-sim` holds the rules, `crates/railhead-client` the picture, the panels and the input.
 It is built on render-engine, worldgen, input-bindings, settings and game-audio.

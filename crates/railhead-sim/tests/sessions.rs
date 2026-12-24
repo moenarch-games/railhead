@@ -44,6 +44,11 @@ fn level() -> Terrain {
     Terrain::from_fn(-100.0, |_| 0.0)
 }
 
+/// Level ground cut by a river 120 m wide in the middle, too long a way round.
+fn river() -> Terrain {
+    Terrain::from_fn(0.0, |at| if at.x.abs() < 60.0 { -5.0 } else { 6.0 })
+}
+
 fn station(session: &mut Session, x: f64, y: f64) -> StationId {
     let site = StationSite::Ground {
         at: DVec2::new(x, y),
@@ -64,12 +69,16 @@ fn stop(station: StationId) -> Stop {
     }
 }
 
-/// Stations at both sites and a straight line between them.
+/// Stations at both sites and a straight line between them, joined in the middle.
 fn straight_line(session: &mut Session) -> [StationId; 2] {
+    line_joined_at(session, 0.0)
+}
+
+fn line_joined_at(session: &mut Session, joint: f64) -> [StationId; 2] {
     let west = station(session, -1000.0, 0.0);
     let east = station(session, 1000.0, 0.0);
     let (from, to) = (end(&session.world, west, 1), end(&session.world, east, 0));
-    let middle = Anchor::Ground(DVec2::new(0.0, 0.0));
+    let middle = Anchor::Ground(DVec2::new(joint, 0.0));
     session
         .apply(Command::LayTrack {
             from,
@@ -338,6 +347,137 @@ fn illegal_track_is_refused_and_costs_nothing() {
             .unwrap_err(),
         Refusal::TrackInTheWay
     );
+}
+
+#[test]
+fn a_bridge_is_planned_built_crossed_and_replayed() {
+    let mut session = chain(river());
+    let [west, east] = line_joined_at(&mut session, 200.0);
+    let world = &session.world;
+    let (id, bridged) = world
+        .network
+        .segments
+        .iter()
+        .find(|(_, segment)| !segment.bridges.is_empty())
+        .unwrap();
+    let bridge = bridged.bridges[0].clone();
+    assert!(bridge.length() >= 120.0 && bridge.height >= 4.0);
+    let id = *id;
+
+    // Nothing is cut on it, and what stands beside it is refused with the reason.
+    let spot = world.network.nearest(DVec2::ZERO, 5.0).unwrap();
+    assert!(world.network.segments[&id].is_bridge(spot.along));
+    let branch = Command::LayTrack {
+        from: Anchor::Track(spot),
+        to: Anchor::Ground(DVec2::new(300.0, 100.0)),
+        gradient: 0.04,
+    };
+    assert_eq!(world.plan(&branch).unwrap_err(), Refusal::OnABridge);
+    let halt = Command::BuildStation(StationSite::Track(spot));
+    assert_eq!(world.plan(&halt).unwrap_err(), Refusal::OnABridge);
+    let afloat = Command::BuildStation(StationSite::Ground {
+        at: DVec2::new(0.0, 200.0),
+        heading: 1.5,
+    });
+    assert_eq!(world.plan(&afloat).unwrap_err(), Refusal::Water);
+    let short = Command::LayTrack {
+        from: Anchor::Ground(DVec2::new(-300.0, 300.0)),
+        to: Anchor::Ground(DVec2::new(0.0, 300.0)),
+        gradient: 0.04,
+    };
+    assert_eq!(world.plan(&short).unwrap_err(), Refusal::EndsInWater);
+
+    autoplay::add_train(&mut session, &[Wagon::Hopper; 4], &[stop(west), stop(east)]).unwrap();
+    let mut crossed = 0;
+    for _ in 0..12 * MONTH {
+        session.world.tick();
+        check_blocks(&session.world);
+        let train = session.world.trains.values().next().unwrap();
+        let (leg, along) = train.locate(&session.world.network, train.front);
+        crossed += u32::from(leg.segment == id && bridge.holds(along));
+    }
+    assert!(crossed > 0 && earned(&session.world) > 0);
+
+    // The same commands on the same land bring it back.
+    let record = session.record();
+    let mut again = chain(river());
+    for (tick, command) in record.commands {
+        while again.world.tick < tick {
+            again.world.tick();
+        }
+        again.apply(command).unwrap();
+    }
+    while again.world.tick < record.ticks {
+        again.world.tick();
+    }
+    assert_eq!(again.world.hash(), session.world.hash());
+    assert_eq!(again.world.network.segments[&id].bridges, [bridge]);
+}
+
+#[test]
+fn a_locked_line_does_not_stop_another() {
+    let sites = [-1.0, 1.0]
+        .into_iter()
+        .flat_map(|side| {
+            [
+                site(SiteKind::Mine, -1000.0, 700.0 * side + 90.0),
+                site(SiteKind::Works, 1000.0, 700.0 * side + 90.0),
+            ]
+        })
+        .collect();
+    let mut session = Session::of(World::with(1, RICH, level(), sites));
+    // Two trains against each other without a loop, and one train on a line of its own.
+    for (y, trains) in [(-700.0, 2), (700.0, 1)] {
+        let west = station(&mut session, -1000.0, y);
+        let east = station(&mut session, 1000.0, y);
+        let (from, to) = (end(&session.world, west, 1), end(&session.world, east, 0));
+        let middle = DVec2::new(0.0, y);
+        for (from, to) in [(from, Anchor::Ground(middle)), (to, Anchor::Ground(middle))] {
+            let to = session
+                .world
+                .network
+                .nearest_node(middle, 1.0)
+                .map_or(to, Anchor::Node);
+            let gradient = 0.03;
+            session
+                .apply(Command::LayTrack { from, to, gradient })
+                .unwrap();
+        }
+        for stops in [[west, east], [east, west]].iter().take(trains) {
+            autoplay::add_train(&mut session, &[Wagon::Hopper; 3], &stops.map(stop)).unwrap();
+        }
+    }
+    for _ in 0..12 * MONTH {
+        session.world.tick();
+        check_blocks(&session.world);
+    }
+    let earned: Vec<i64> = session
+        .world
+        .trains
+        .values()
+        .map(|train| train.total.earned)
+        .collect();
+    assert!(earned[2] > 0, "{earned:?}");
+}
+
+#[test]
+fn a_loop_beside_the_line_gets_its_own_bridge() {
+    let mut session = chain(river());
+    line_joined_at(&mut session, 400.0);
+    let at = session.world.network.nearest(DVec2::ZERO, 5.0).unwrap();
+    session
+        .apply(Command::BuildLoop { at, left: true })
+        .unwrap();
+    let bridged = session.world.network.segments.values();
+    assert_eq!(bridged.filter(|s| !s.bridges.is_empty()).count(), 2);
+}
+
+#[test]
+fn a_save_of_another_version_is_refused() {
+    let mut record = Session::new(2, Scenario::FIRST_PAYING_LINE).record();
+    record.version -= 1;
+    let refused = Session::resume(record).unwrap_err();
+    assert!(refused.contains("another version"), "{refused}");
 }
 
 #[test]

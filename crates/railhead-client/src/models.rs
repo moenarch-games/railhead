@@ -1,21 +1,28 @@
-//! Every model, made of simple solids with vertex colours, until asset-tooling has a railway kit.
+//! Stand-ins for the railway kit's models, made of simple solids with vertex colours, and the
+//! meshes that follow the land.
 //!
 //! Metres; x is a vehicle's front or a building's, y is up, the origin on the rails or the ground.
 use std::f32::consts::{PI, TAU};
 
 use glam::{DVec2, DVec3, Quat, Vec2, Vec3};
 use railhead_sim::cargo::{Cargo, Wagon};
-use railhead_sim::command::PLATFORM;
 use railhead_sim::places::SiteKind;
 use railhead_sim::track::Segment;
 use render_engine::mesh::MeshData;
 
+use crate::bridges;
+use crate::kit;
 use crate::ui::rgb;
 
 /// The top of the rails over the track's bed.
 pub const RAIL_TOP: f32 = 0.9;
 /// Between the rails' middles. Stock is drawn about twice as large as real.
 const GAUGE: f32 = 2.5;
+/// The middles of the engine and of its tender within the two's 22 m.
+const ENGINE_MIDDLE: f32 = 4.5;
+const TENDER_MIDDLE: f32 = -6.5;
+/// The length of one piece of platform.
+pub const PLATFORM_PIECE: f64 = 15.0;
 /// How far a platform's middle is from its track.
 pub const PLATFORM_ASIDE: f32 = 6.2;
 
@@ -39,6 +46,12 @@ impl Mold {
     #[must_use]
     pub fn mesh(self) -> MeshData {
         self.mesh
+    }
+
+    fn shift(&mut self, by: [f32; 3]) {
+        for at in &mut self.mesh.positions {
+            *at += Vec3::from(by);
+        }
     }
 
     /// A flat polygon, its corners counter-clockwise from outside.
@@ -153,7 +166,45 @@ impl Mold {
     }
 }
 
-/// An early tender engine, 22 m over its buffers.
+/// The stand-in of every model, by the kit's name.
+#[must_use]
+pub fn all() -> Vec<(&'static str, MeshData)> {
+    let mut all = vec![
+        (kit::ENGINE, engine()),
+        (kit::TENDER, tender()),
+        (kit::PLATFORM, platform()),
+        (kit::STATION, station()),
+        (kit::CHURCH, church()),
+        (kit::ARCH, arch()),
+        (kit::GIRDER, girder()),
+        (kit::TRUSS, truss()),
+        (kit::PIER, pier()),
+        (kit::ABUTMENT, abutment()),
+        (kit::PUFF, puff()),
+        (kit::TREES[0], tree(false)),
+        (kit::TREES[1], tree(true)),
+    ];
+    all.extend(
+        kit::HOUSES
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (*name, house(i))),
+    );
+    all.extend(Wagon::ALL.map(|kind| (kit::wagon(kind), wagon(kind))));
+    all.extend(
+        Cargo::ALL
+            .into_iter()
+            .filter_map(|cargo| Some((kit::load(cargo)?, load(cargo)?))),
+    );
+    all.extend(
+        SiteKind::ALL
+            .into_iter()
+            .filter_map(|kind| Some((kit::site(kind)?, industry(kind)))),
+    );
+    all
+}
+
+/// An early engine without its tender, 13 m over its buffers. The origin is its middle.
 #[must_use]
 pub fn engine() -> MeshData {
     let mut m = Mold::default();
@@ -175,17 +226,26 @@ pub fn engine() -> MeshData {
         m.block([-2.4, 4.9, z], [0.25, 1.4, 0.2], BLACK);
     }
     m.block([-1.5, 5.7, 0.0], [3.0, 0.25, 4.3], BLACK);
-    // Tender.
+    m.shift([-ENGINE_MIDDLE, 0.0, 0.0]);
+    m.mesh()
+}
+
+/// Its tender, 9 m long.
+#[must_use]
+pub fn tender() -> MeshData {
+    let mut m = Mold::default();
+    let green = 0x2f5a3c;
     m.block([-6.9, 1.6, 0.0], [7.6, 0.4, 3.5], IRON);
     m.block([-6.9, 2.8, 0.0], [7.4, 2.0, 3.8], green);
     m.ball([-6.4, 3.8, 0.0], [2.6, 0.9, 1.5], 8, 0x17181a);
     m.wheels(&[-4.6, -6.9, -9.2], 0.8, IRON);
     m.block([-10.8, 1.9, 0.0], [0.3, 0.6, 3.6], 0x9c2f25);
+    m.shift([-TENDER_MIDDLE, 0.0, 0.0]);
     m.mesh()
 }
 
 /// Where the engine's smoke leaves it.
-pub const CHIMNEY: Vec3 = Vec3::new(8.9, 7.6, 0.0);
+pub const CHIMNEY: Vec3 = Vec3::new(8.9 - ENGINE_MIDDLE, 7.6, 0.0);
 
 /// A wagon, 14 m over its buffers.
 #[must_use]
@@ -393,25 +453,122 @@ pub fn industry(kind: SiteKind) -> MeshData {
     m.mesh()
 }
 
-/// A platform to the left of its track with the station's house; x runs along the track.
+/// A piece of the platform to the left of its track; x runs along the track.
+#[must_use]
+pub fn platform() -> MeshData {
+    let mut m = Mold::default();
+    let length = PLATFORM_PIECE as f32;
+    m.block([0.0, 0.3, 0.0], [length, 1.9, 5.4], 0xa09684);
+    m.block([0.0, 1.28, 2.45], [length, 0.08, 0.5], LIME);
+    m.block([0.0, 3.2, -1.6], [0.2, 4.0, 0.2], IRON);
+    m.block([0.0, 5.3, -1.6], [0.6, 0.8, 0.6], 0xf2dd9a);
+    m.mesh()
+}
+
+/// The station's house behind the platform's middle, and the awning over it.
 #[must_use]
 pub fn station() -> MeshData {
     let mut m = Mold::default();
-    let length = PLATFORM as f32;
-    m.block([0.0, 0.3, 0.0], [length, 1.9, 5.4], 0xa09684);
-    m.block([0.0, 1.28, 2.45], [length, 0.08, 0.5], LIME);
     m.block([0.0, 2.2, -6.6], [26.0, 6.4, 7.0], BRICK);
     m.roof([0.0, 5.4, -6.6], [28.0, 8.6], 3.6, SLATE);
     m.block([-9.0, 8.2, -6.6], [1.2, 2.8, 1.2], 0x7a4a3a);
     m.block([9.0, 8.2, -6.6], [1.2, 2.8, 1.2], 0x7a4a3a);
-    // The awning over the platform.
     m.block([0.0, 4.6, -0.6], [30.0, 0.25, 5.4], 0x3f6b57);
     for x in [-13.0, -4.5, 4.5, 13.0] {
         m.block([x, 2.9, 1.6], [0.25, 3.4, 0.25], IRON);
     }
-    for x in [-60.0, -40.0, 40.0, 60.0] {
-        m.block([x, 3.2, -1.6], [0.2, 4.0, 0.2], IRON);
-        m.block([x, 5.3, -1.6], [0.6, 0.8, 0.6], 0xf2dd9a);
+    m.mesh()
+}
+
+/// One arch of a viaduct, from the middle of a pier to the middle of the next, its origin in the
+/// middle of the bed.
+#[must_use]
+pub fn arch() -> MeshData {
+    let mut m = Mold::default();
+    let (half, low) = (bridges::ARCH as f32 / 2.0, -bridges::ARCH_SEAT as f32);
+    let depth = 3.7;
+    let opening = half - 1.4;
+    let steps = 10;
+    let curve: Vec<Vec3> = (0..=steps)
+        .map(|index| {
+            let angle = PI * index as f32 / steps as f32;
+            Vec3::new(-opening * angle.cos(), low + 6.4 * angle.sin(), 0.0)
+        })
+        .collect();
+    let aside = Vec3::Z * depth;
+    for pair in curve.windows(2) {
+        let up = |at: Vec3| Vec3::new(at.x, 0.0, at.z);
+        let (a, b) = (pair[0], pair[1]);
+        m.face(&[a + aside, b + aside, up(b) + aside, up(a) + aside], STONE);
+        m.face(&[b - aside, a - aside, up(a) - aside, up(b) - aside], STONE);
+        m.face(&[a - aside, b - aside, b + aside, a + aside], 0x8f8574);
+    }
+    for x in [-half + 0.7, half - 0.7] {
+        m.block([x, low / 2.0, 0.0], [1.4, -low, 2.0 * depth], STONE);
+    }
+    m.block(
+        [0.0, -0.2, 0.0],
+        [2.0 * half, 0.4, 2.0 * depth + 0.4],
+        0xb7ac97,
+    );
+    for z in [-depth + 0.1, depth - 0.1] {
+        m.block([0.0, 0.6, z], [2.0 * half, 1.2, 0.5], 0xb7ac97);
+    }
+    m.mesh()
+}
+
+/// A span of plate girders, its origin in the middle of the bed.
+#[must_use]
+pub fn girder() -> MeshData {
+    let mut m = Mold::default();
+    let length = bridges::GIRDER as f32;
+    m.block([0.0, -0.3, 0.0], [length, 0.6, 7.0], WOOD);
+    for z in [-3.5, 3.5] {
+        m.block([0.0, -0.7, z], [length, 3.2, 0.4], 0x5d6f64);
+        m.block([0.0, 0.95, z], [length, 0.2, 0.9], 0x6f8276);
+    }
+    m.mesh()
+}
+
+/// One bay of a truss, its origin in the middle of the bed.
+#[must_use]
+pub fn truss() -> MeshData {
+    let mut m = Mold::default();
+    let half = bridges::TRUSS_BAY as f32 / 2.0;
+    let iron = 0x7a3a30;
+    m.block([0.0, -0.3, 0.0], [2.0 * half, 0.6, 7.6], WOOD);
+    for z in [-4.0, 4.0] {
+        m.block([0.0, -0.8, z], [2.0 * half, 1.0, 0.5], iron);
+        m.block([0.0, 9.2, z], [2.0 * half, 0.8, 0.6], iron);
+        m.block([-half, 4.2, z], [0.5, 10.0, 0.5], iron);
+        m.block([half, 4.2, z], [0.5, 10.0, 0.5], iron);
+        m.turned([-half, -0.4, z], [half, 9.0, z], [0.28; 2], 4, iron);
+        m.turned([half, -0.4, z], [-half, 9.0, z], [0.28; 2], 4, iron);
+    }
+    for x in [-half, half] {
+        m.block([x, 9.3, 0.0], [0.5, 0.5, 8.0], iron);
+    }
+    m.mesh()
+}
+
+/// One course of a pier, its origin at the course's foot.
+#[must_use]
+pub fn pier() -> MeshData {
+    let mut m = Mold::default();
+    let height = bridges::PIER as f32;
+    m.block([0.0, height / 2.0, 0.0], [2.8, height, 7.4], STONE);
+    m.block([0.0, height - 0.3, 0.0], [3.0, 0.6, 7.6], 0xb7ac97);
+    m.mesh()
+}
+
+/// The wall that ends a bridge, looking along x, its origin on the bed at the bridge's end.
+#[must_use]
+pub fn abutment() -> MeshData {
+    let mut m = Mold::default();
+    m.block([1.6, -5.2, 0.0], [3.2, 10.0, 8.4], STONE);
+    for z in [-4.0, 4.0] {
+        m.block([3.0, -3.0, z], [6.0, 8.4, 0.8], STONE);
+        m.block([1.6, 1.5, z], [1.6, 0.9, 1.4], 0xb7ac97);
     }
     m.mesh()
 }

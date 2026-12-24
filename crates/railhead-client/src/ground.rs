@@ -73,6 +73,9 @@ impl Works {
             let count = (length / STEP).ceil() as usize;
             for index in 0..=count {
                 let along = length * index as f64 / count as f64;
+                if segment.is_bridge(along) {
+                    continue;
+                }
                 let (at, direction) = segment.path.at(along);
                 let bed = segment.profile.height(along);
                 let gradient = segment.profile.gradient(along);

@@ -204,15 +204,23 @@ pub fn ask(network: &Network, seats: &[Seat], index: usize) -> Answer {
     };
     let mut after = seats.to_vec();
     after[index].arrive(*legs.last().expect("a way has legs"));
-    if can_all_move(network, after) {
+    let all = |seats: &[Seat]| movers(network, seats, 0);
+    let (wanted, could) = all(&after);
+    if could == wanted {
+        return answer;
+    }
+    // Trains that are stuck already, perhaps on a line of their own, hold nobody else back.
+    let (_, before) = all(seats);
+    if could & before == before || movers(network, &after, before).1 & before == before {
         answer
     } else {
         Answer::Wait
     }
 }
 
-/// Whether some order of moves lets every running train go on at least once.
-fn can_all_move(network: &Network, seats: Vec<Seat>) -> bool {
+/// Which running trains have a way at all, and the most of them that some order of moves lets go
+/// on at least once, a bit for each. The search ends early once all in `enough`, if any, do.
+fn movers(network: &Network, seats: &[Seat], enough: u64) -> (u64, u64) {
     let key = |seats: &[Seat], moved: u64| {
         (
             seats
@@ -227,11 +235,18 @@ fn can_all_move(network: &Network, seats: Vec<Seat>) -> bool {
         .enumerate()
         .filter(|(_, seat)| seat.running && move_of(network, seat, |_| false) != Answer::NoWay)
         .fold(0u64, |all, (i, _)| all | 1 << (i % 64));
-    let mut seen = BTreeSet::from([key(&seats, 0)]);
-    let mut open = vec![(seats, 0u64)];
+    let mut seen = BTreeSet::from([key(seats, 0)]);
+    let mut open = vec![(seats.to_vec(), 0u64)];
+    let mut most = 0u64;
     while let Some((seats, moved)) = open.pop() {
         if moved == wanted || seen.len() > FORESIGHT {
-            return true;
+            return (wanted, wanted);
+        }
+        if enough != 0 && moved & enough == enough {
+            return (wanted, moved);
+        }
+        if moved.count_ones() > most.count_ones() {
+            most = moved;
         }
         // Trains that have not moved yet come last, so they are tried first.
         let mut order: Vec<usize> = (0..seats.len())
@@ -255,5 +270,5 @@ fn can_all_move(network: &Network, seats: Vec<Seat>) -> bool {
             }
         }
     }
-    false
+    (wanted, most)
 }

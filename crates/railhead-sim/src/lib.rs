@@ -7,6 +7,7 @@
 //! rest on ([`replay::Session`]).
 
 pub mod autoplay;
+pub mod bridge;
 pub mod cargo;
 pub mod command;
 pub mod dispatch;
@@ -14,6 +15,7 @@ pub mod geometry;
 pub mod hash;
 pub mod places;
 pub mod replay;
+mod river;
 pub mod scenario;
 pub mod survey;
 pub mod terrain;

@@ -19,6 +19,9 @@ use crate::world::{ROOM, World};
 /// How far one leg of a line goes, in metres, and how far it may turn, in radians.
 const STRIDE: f64 = 200.0;
 const TURNS: [f64; 7] = [0.0, 0.2, -0.2, 0.55, -0.55, 1.0, -1.0];
+/// How far it goes at once where a bridge may be needed, and how far it then may turn.
+const LEAPS: [f64; 3] = [320.0, 450.0, 620.0];
+const LEAP_TURN: f64 = 0.2;
 /// How many places the search for a line looks at before it gives up.
 const PATIENCE: usize = 2_500;
 
@@ -99,20 +102,26 @@ pub fn find_line(world: &World, from: NodeId, to: NodeId, gradient: f64) -> Opti
             }
         }
         for angle in TURNS {
-            let next = at + turned(direction, angle / 2.0) * STRIDE;
-            let Some(path) = Path::between(at, Some(direction), next, None) else {
-                continue;
+            let leaps: &[f64] = if angle.abs() <= LEAP_TURN {
+                &LEAPS
+            } else {
+                &[]
             };
-            if path.tightest_radius() < MIN_RADIUS * 1.2 || !clear(&path) {
-                continue;
-            }
-            let ends = Ends {
-                start: Some(height),
-                end: None,
-            };
-            let Ok(survey) = survey(&world.land, path, gradient, ends) else {
-                continue;
-            };
+            // The usual stride, or the first longer one that gets across.
+            let way = [&STRIDE].into_iter().chain(leaps).find_map(|stride| {
+                let next = at + turned(direction, angle / 2.0) * *stride;
+                let path = Path::between(at, Some(direction), next, None)?;
+                if path.tightest_radius() < MIN_RADIUS * 1.2 || !clear(&path) {
+                    return None;
+                }
+                let ends = Ends {
+                    start: Some(height),
+                    end: None,
+                };
+                let survey = survey(&world.land, path, gradient, ends).ok()?;
+                Some((next, survey))
+            });
+            let Some((next, survey)) = way else { continue };
             let length = survey.path.length();
             let paid = paid + survey.price as u64;
             let left = (next.distance(goal) * 60.0 * POUND as f64) as u64;
@@ -284,6 +293,8 @@ struct Line {
     stops: [Stop; 2],
     wagons: Vec<Wagon>,
     trains: usize,
+    /// How many can run without locking the line: one where there was no room for a loop.
+    most: usize,
 }
 
 impl Manager {
@@ -294,7 +305,7 @@ impl Manager {
             let price = price_of(&line.wagons);
             let from = &session.world.stations[&line.stops[0].station];
             let piling = from.waiting.iter().any(|amount| *amount > 0.6 * ROOM);
-            let wanted = line.trains < 2 || (line.trains < 3 && piling);
+            let wanted = line.trains < 2.min(line.most) || (line.trains < line.most && piling);
             if wanted && cash > price + 4_000 * POUND {
                 let mut stops = line.stops;
                 stops.rotate_left(line.trains % 2);
@@ -304,7 +315,7 @@ impl Manager {
                 }
             }
         }
-        if self.lines.iter().any(|line| line.trains < 2) {
+        if self.lines.iter().any(|line| line.trains < 2.min(line.most)) {
             return;
         }
         let offers = self.offers.get_or_insert_with(|| survey_lines(session));
@@ -317,7 +328,7 @@ impl Manager {
         } = offers.remove(0);
         // Track laid since may be in the way: a trial shows whether the line still fits.
         let mut trial = session.clone();
-        let Some(stations) = open_line(&mut trial, from, to) else {
+        let Some((stations, passing)) = open_line(&mut trial, from, to) else {
             return;
         };
         if trial.world.cash < 30_000 * POUND {
@@ -339,6 +350,7 @@ impl Manager {
             ],
             wagons: vec![wagon.expect("every cargo has a wagon"); 6],
             trains: 0,
+            most: if passing { 3 } else { 1 },
         });
     }
 }
@@ -379,8 +391,12 @@ fn survey_lines(session: &Session) -> Vec<Offer> {
     offers.into_iter().map(|(_, offer)| offer).collect()
 }
 
-/// Two stations and a line with a passing loop between two sites.
-pub fn open_line(session: &mut Session, from: usize, to: usize) -> Option<(StationId, StationId)> {
+/// Two stations and a line between two sites, and whether there was room for a passing loop.
+pub fn open_line(
+    session: &mut Session,
+    from: usize,
+    to: usize,
+) -> Option<((StationId, StationId), bool)> {
     let [a, b] = [from, to].map(|index| session.world.sites[index].at);
     // A little aside, so that the line need not start by going round the site.
     let aside = perp((b - a).normalize_or(DVec2::X)) * 0.1 * a.distance(b);
@@ -389,6 +405,6 @@ pub fn open_line(session: &mut Session, from: usize, to: usize) -> Option<(Stati
     let line = [0.03, MAX_GRADIENT]
         .into_iter()
         .find_map(|gradient| connect(session, first, second, gradient))?;
-    build_loop(session, &line);
-    Some((first, second))
+    let passing = build_loop(session, &line);
+    Some(((first, second), passing))
 }
