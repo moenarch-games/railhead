@@ -49,3 +49,6 @@ What works today is described in the [README](../../README.md).
 - **Q8** Should water and deep valleys be crossable? *Interim:* no bridges or tunnels; water refuses
   track. *Recommendation:* bridges in the next milestone, as the first thing money buys that changes
   the map.
+- **Q9** How does a new player learn it? *Interim:* a short list of first steps in the corner, ticked
+  off as they are done, that starts with the iron mine; and one help page. *Recommendation:* keep it
+  until the owner has watched somebody new play.

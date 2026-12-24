@@ -1,0 +1,144 @@
+//! Railhead's client, native and in the browser.
+//!
+//! `game` is the game as the player holds it, `hud` its panels, `view` its picture; `app` joins
+//! them to a window and `stage` to image files.
+mod camera;
+mod controls;
+mod game;
+mod gpu;
+mod ground;
+mod hud;
+mod models;
+mod sound;
+mod store;
+mod ui;
+mod view;
+
+mod app;
+#[cfg(not(target_arch = "wasm32"))]
+mod stage;
+
+/// A seed nobody chose.
+fn any_seed() -> u64 {
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH);
+    now.map_or(1, |now| 1 + now.as_millis() as u64 % 9_999)
+}
+
+fn log(message: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{message}");
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::warn_1(&message.into());
+}
+
+/// Tells the player why the game cannot run.
+fn fail(message: &str) {
+    log(message);
+    #[cfg(target_arch = "wasm32")]
+    web::show_failure(message);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const USAGE: &str = "railhead-client [--seed N]
+railhead-client --screenshot DIRECTORY [--seed N] [--size WIDTHxHEIGHT] [--only NAME]
+railhead-client --frames N [--seed N] [--size WIDTHxHEIGHT]
+
+Without a window, WGPU_FORCE_FALLBACK_ADAPTER=1 draws on the CPU.";
+
+/// Runs the native client.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run() {
+    let mut args = std::env::args().skip(1);
+    let mut seed = None;
+    let mut size = (1280, 720);
+    let mut pictures = None;
+    let mut only = None;
+    let mut frames = None;
+    while let Some(arg) = args.next() {
+        let value = args.next();
+        let number = value.as_deref().and_then(|value| value.parse().ok());
+        let understood = match arg.as_str() {
+            "--seed" => {
+                seed = number;
+                seed.is_some()
+            }
+            "--frames" => {
+                frames = number;
+                frames.is_some()
+            }
+            "--size" => {
+                let parsed = value.as_deref().and_then(|value| {
+                    let (width, height) = value.split_once('x')?;
+                    Some((width.parse().ok()?, height.parse().ok()?))
+                });
+                size = parsed.unwrap_or(size);
+                parsed.is_some()
+            }
+            "--screenshot" => {
+                pictures = value.map(std::path::PathBuf::from);
+                pictures.is_some()
+            }
+            "--only" => {
+                only = value;
+                only.is_some()
+            }
+            _ => false,
+        };
+        if !understood {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
+    let done = match (pictures, frames) {
+        (Some(directory), _) => {
+            stage::pictures(&directory, seed.unwrap_or(4), size, only.as_deref())
+        }
+        (None, Some(frames)) => stage::frames(frames, seed.unwrap_or(4), size),
+        (None, None) => app::run(seed),
+    };
+    if let Err(error) = done {
+        fail(&error);
+        std::process::exit(1);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(start)]
+    pub fn start() {
+        std::panic::set_hook(Box::new(|info| {
+            console_error_panic_hook::hook(info);
+            show_failure(&info.to_string());
+        }));
+        let seed = query("seed").and_then(|seed| seed.parse().ok());
+        if let Err(error) = super::app::run(seed) {
+            super::fail(&error);
+        }
+    }
+
+    /// The value of `name` in the page's address.
+    pub fn query(name: &str) -> Option<String> {
+        let search = web_sys::window()?.location().search().ok()?;
+        web_sys::UrlSearchParams::new_with_str(&search)
+            .ok()?
+            .get(name)
+    }
+
+    /// Writes into the page's `#failure`.
+    pub fn show_failure(message: &str) {
+        let document = web_sys::window().and_then(|window| window.document());
+        if let Some(place) = document.and_then(|document| document.get_element_by_id("failure")) {
+            place.set_text_content(Some(message));
+        }
+    }
+
+    /// Marks the page once the game draws.
+    pub fn show_ready() {
+        let document = web_sys::window().and_then(|window| window.document());
+        if let Some(body) = document.and_then(|document| document.body()) {
+            let _ = body.set_attribute("data-ready", "true");
+        }
+    }
+}

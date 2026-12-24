@@ -298,7 +298,11 @@ impl World {
             .map(|(index, _)| &self.sites[*index])
             .min_by(nearest);
         let base = match (served, self.sites.iter().min_by(nearest)) {
-            (Some(site), _) => site.name.clone(),
+            (Some(site), _) => {
+                // An industry's station has the name of the place alone.
+                let kind = format!(" {}", site.kind.name());
+                site.name.strip_suffix(&kind).unwrap_or(&site.name).into()
+            }
             (None, Some(site)) => format!("{} Road", site.name),
             (None, None) => "Halt".to_owned(),
         };
