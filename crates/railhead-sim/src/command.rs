@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::build::{Draft, REFUND, Works};
 use crate::cargo::Wagon;
 use crate::crossing::Crossing;
+use crate::dispatch::{is_ahead, next_station};
 use crate::double::Crossover;
 use crate::signal::{Post, SignalKind};
 use crate::survey::{Money, POUND, Refusal, Survey};
@@ -222,8 +223,8 @@ impl World {
         }
         match command {
             Command::BuyTrain { station, wagons } => self.add_train(*station, wagons),
-            Command::SetRoute { train, stops } => {
-                let train = self.trains.get_mut(train).expect("checked");
+            Command::SetRoute { train: id, stops } => {
+                let train = self.trains.get_mut(id).expect("checked");
                 train.route = stops.clone();
                 train.next = 0;
                 train.asked = None;
@@ -232,6 +233,17 @@ impl World {
                 if let Some(at) = train.standing_at() {
                     let here = stops.iter().position(|stop| stop.station == at);
                     train.next = here.map_or(0, |here| (here + 1) % stops.len());
+                }
+                // One that is under way with its first stop behind it turns at the next station.
+                let train = &self.trains[id];
+                let leg = *train.trail.last().expect("a train stands on track");
+                let at_last = self.network.segments[&leg.segment].station;
+                let first = train.route.first().map(|stop| stop.station);
+                let ahead =
+                    first.is_some_and(|to| at_last == Some(to) || is_ahead(&self.network, leg, to));
+                if train.standing_at().is_none() && !ahead {
+                    let refuge = at_last.or_else(|| next_station(&self.network, leg));
+                    self.trains.get_mut(id).expect("checked").refuge = refuge;
                 }
             }
             Command::SetRunning { train, running } => {

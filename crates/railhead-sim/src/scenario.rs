@@ -23,7 +23,7 @@ pub const PATIENCE: u32 = 3;
 impl Scenario {
     pub const FIRST_PAYING_LINE: Self = Self {
         cash: 250_000 * POUND,
-        target: 150_000 * POUND,
+        target: 400_000 * POUND,
         years: 5,
     };
 }

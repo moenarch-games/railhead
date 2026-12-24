@@ -6,8 +6,10 @@ use std::time::Instant;
 use glam::{DVec2, DVec3, Vec2};
 use railhead_sim::autoplay::Manager;
 use railhead_sim::command::{Anchor, Command};
+use railhead_sim::crossing::Crossing;
 use railhead_sim::geometry::turned;
 use railhead_sim::places::SiteKind;
+use railhead_sim::survey::{Refusal, Survey};
 use railhead_sim::track::Spot;
 use railhead_sim::train::Doing;
 use railhead_sim::world::{MONTH, World};
@@ -96,41 +98,153 @@ impl Stage {
         }
     }
 
-    /// Two places on the screen, in a frame of 1280 by 720 as the game opens, between which the
-    /// track tool builds a bridge: where `scripts/check-web.mjs` clicks.
-    fn crossing(&self) -> Option<[Vec2; 2]> {
+    /// Where `scripts/check-web.mjs` clicks, in a frame of 1280 by 720 as the game opens, to build
+    /// one after the other: a piece of track, the second track beside it, a signal on it, and
+    /// track over a bridge.
+    fn clicks(&self) -> serde_json::Value {
         const FRAME: Vec2 = Vec2::new(1280.0, 720.0);
         let mut game = Game::new(self.game.session.world.seed);
         game.session = self.game.session.clone();
         game.page = Page::Play;
         game.camera.settle(&game.session.world.land, 10.0);
-        let at = |index: i32| {
-            // Clear of the panels.
-            Vec2::new(
-                360.0 + 20.0 * (index % 32) as f32,
-                90.0 + 20.0 * (index / 32) as f32,
-            )
-        };
-        let point = |game: &mut Game, at: Vec2, click: bool| {
+        fn point(game: &mut Game, at: Vec2, click: bool) {
             let pointer = Pointer {
                 at,
                 click,
                 ..Pointer::default()
             };
             game.point(&pointer, FRAME, false);
-        };
-        (0..32 * 22).map(at).find_map(|from| {
-            let reach = [40.0, 60.0, 90.0, 130.0];
-            let ways = [Vec2::X, Vec2::Y, Vec2::ONE.normalize()];
-            let ends = reach.iter().flat_map(|far| ways.map(|way| way * *far));
-            ends.map(|way| from + way).find_map(|to| {
-                game.take_tool(Tool::Track);
-                point(&mut game, from, true);
-                point(&mut game, to, false);
-                let survey = game.planned()?;
-                (survey.bridges.len() == 1 && to.x < 1000.0 && to.y < 550.0).then_some([from, to])
+        }
+        // Clear of the panels.
+        let places = |step: usize| {
+            let columns = (0..640 / step).map(move |column| column * step);
+            let rows = (0..440 / step).map(move |row| row * step);
+            rows.flat_map(move |y| {
+                let at = move |x| Vec2::new(360.0 + x as f32, 90.0 + y as f32);
+                columns.clone().map(at)
             })
+        };
+        // Lays the first piece of track that is as wanted, with the pointer moved from its begin.
+        let track = |game: &mut Game, moves: &[Vec2], wanted: fn(&Survey) -> bool| {
+            let found = places(20).find_map(|from| {
+                moves.iter().find_map(|by| {
+                    let to = from + *by;
+                    game.take_tool(Tool::Track);
+                    point(game, from, true);
+                    point(game, to, false);
+                    let survey = game.planned()?.surveys.first()?;
+                    let is_right = wanted(survey) && to.x < 1000.0 && to.y < 550.0;
+                    is_right.then_some([from, to])
+                })
+            })?;
+            point(game, found[1], true);
+            Some(found.map(|at| at.to_array()))
+        };
+        // Builds with `tool` at the first place it can.
+        let build = |game: &mut Game, tool: Tool| {
+            game.take_tool(tool);
+            let found = places(5).find(|at| {
+                point(game, *at, false);
+                game.planned().is_some_and(|plan| plan.price > 0)
+            })?;
+            point(game, found, true);
+            Some(found.to_array())
+        };
+        let ways = [Vec2::X, Vec2::Y, Vec2::ONE.normalize()];
+        let moves = [40.0, 60.0, 90.0, 130.0].map(|far| ways.map(|way| way * far));
+        let bridge = track(&mut game, moves.as_flattened(), |survey| {
+            survey.bridges.len() == 1
+        });
+        let track = track(&mut game, &[Vec2::X * 150.0], |survey| {
+            survey.bridges.is_empty()
+        });
+        let second = build(&mut game, Tool::Second);
+        let signal = build(&mut game, Tool::Signal);
+        serde_json::json!({
+            "bridge": bridge, "track": track, "second": second, "signal": signal,
         })
+    }
+
+    /// The first line of the railway as a busy main line: doubled and signalled with six trains on
+    /// it, and another line over it. For the picture the money is given.
+    fn main_line(&mut self) {
+        let session = &mut self.game.session;
+        session.world.cash += 1_000_000 * railhead_sim::survey::POUND;
+        for _ in 0..100 {
+            let segments = session.world.network.segments.values();
+            let open = segments.filter(|segment| segment.station.is_none());
+            let places: Vec<DVec2> = open
+                .flat_map(|segment| {
+                    [0.2, 0.5, 0.8].map(|share| segment.path.at(segment.length() * share).0)
+                })
+                .collect();
+            match railhead_sim::autoplay::double_line(session, &places) {
+                Err(Refusal::TrainInTheWay) => {}
+                Err(refusal) => {
+                    println!("the line is not doubled: {refusal}");
+                    break;
+                }
+                Ok(()) => break,
+            }
+            for _ in 0..100 {
+                session.world.tick();
+            }
+        }
+        let trains: Vec<_> = session.world.trains.values().cloned().collect();
+        for train in trains.iter().cycle().take(6) {
+            if let Some(stop) = train.route.first() {
+                let buy = Command::BuyTrain {
+                    station: stop.station,
+                    wagons: train.wagons.clone(),
+                };
+                if session.apply(buy).is_ok() {
+                    let newest = session.world.trains.last_key_value();
+                    let id = *newest.expect("a train was bought").0;
+                    let stops = train.route.clone();
+                    let _ = session.apply(Command::SetRoute { train: id, stops });
+                }
+            }
+            for tick in 0..1_500 {
+                // Who was on the wrong track of the two when they became two turns back.
+                if tick % 200 == 0 {
+                    let trains = session.world.trains.iter();
+                    let locked = trains.filter(|(_, train)| train.locked).map(|(id, _)| *id);
+                    for id in locked.collect::<Vec<_>>() {
+                        let _ = session.apply(Command::TurnBack(id));
+                    }
+                }
+                session.world.tick();
+            }
+        }
+        self.game.session.world.take_events();
+    }
+
+    /// A line on the ground across the longest free stretch of the first line, over it or on its
+    /// level, and where it crosses.
+    fn cross(&mut self, crossing: Crossing) -> Option<(DVec2, DVec2)> {
+        let world = &self.game.session.world;
+        let mut segments: Vec<_> = world.network.segments.values().collect();
+        segments.sort_by(|a, b| b.length().total_cmp(&a.length()));
+        let line = segments.iter().find_map(|segment| {
+            (1..12).find_map(|index| {
+                let along = segment.length() * f64::from(index) / 12.0;
+                let (at, way) = segment.path.at(along);
+                [1.2, -1.2, 1.5].into_iter().find_map(|angle| {
+                    let out = turned(way, angle) * 420.0;
+                    let lay = Command::LayTrack {
+                        from: Anchor::Ground(at - out),
+                        to: Anchor::Ground(at + out),
+                        gradient: 0.04,
+                        crossing,
+                        double: false,
+                    };
+                    world.plan(&lay).is_ok().then_some((lay, at, way))
+                })
+            })
+        });
+        let (lay, at, way) = line?;
+        self.game.session.apply(lay).ok()?;
+        Some((at, way))
     }
 
     fn save(&self, path: &Path) -> Result<(), String> {
@@ -243,6 +357,63 @@ impl Stage {
                     self.game.session.world.tick();
                 }
             }
+            "junction" | "signals" | "traffic" => {
+                let network = &world.network;
+                let at = |id| network.nodes[&id].at;
+                // Where tracks cross on the level with the most signals round them, or else where
+                // the most signals stand together.
+                let near = |node: DVec2| {
+                    let posts = network.signals();
+                    posts
+                        .filter(|(post, _)| at(post.node).distance(node) < 160.0)
+                        .count()
+                };
+                let crossing = network.diamonds.iter().max_by_key(|cross| near(cross.at));
+                let crossing = crossing.filter(|_| name == "junction");
+                let most = match crossing {
+                    Some(crossing) => network.nearest_node(crossing.at, 60.0),
+                    None => {
+                        let posts = network.signals().map(|(post, _)| post.node);
+                        posts.max_by_key(|id| near(at(*id)))
+                    }
+                };
+                if let Some(id) = most {
+                    let (at, way) = (at(id), network.nodes[&id].direction);
+                    let yaw = way.x.atan2(-way.y) + 0.6;
+                    match name {
+                        "junction" => self.look(at, 230.0, yaw, 0.5),
+                        "signals" => {
+                            self.look(at, 700.0, yaw, 0.7);
+                            self.game.take_tool(Tool::Signal);
+                        }
+                        _ => {
+                            self.look(at, 1_600.0, yaw, 0.8);
+                            self.game.traffic = true;
+                            self.game.chosen = None;
+                        }
+                    }
+                }
+            }
+            "double" => {
+                let doubled = world.stations.values().find(|s| s.platforms.len() > 1);
+                if let Some(station) = doubled {
+                    let yaw = station.heading.x.atan2(-station.heading.y) - 0.8;
+                    self.look(station.at, 230.0, yaw, 0.55);
+                }
+            }
+            "over" | "level" => {
+                let crossing = match name {
+                    "over" => Crossing::Over,
+                    _ => Crossing::Level,
+                };
+                match self.cross(crossing) {
+                    Some((at, way)) => {
+                        let yaw = way.x.atan2(-way.y) + 0.7;
+                        self.look(at, if name == "over" { 200.0 } else { 110.0 }, yaw, 0.42);
+                    }
+                    None => println!("nowhere to cross the line"),
+                }
+            }
             "build" => {
                 // A branch planned from the open line: the first a line can take.
                 self.game.take_tool(Tool::Track);
@@ -266,6 +437,8 @@ impl Stage {
                             from: *from,
                             to: Anchor::Ground(*to),
                             gradient: 0.03,
+                            crossing: Crossing::Over,
+                            double: false,
                         };
                         world.plan(&lay).is_ok()
                     });
@@ -289,7 +462,7 @@ impl Stage {
     }
 }
 
-const PICTURES: [&str; 13] = [
+const PICTURES: [&str; 19] = [
     "overview",
     "town",
     "forest",
@@ -303,7 +476,16 @@ const PICTURES: [&str; 13] = [
     "bridge",
     "build",
     "title",
+    // From here on the main line of `Stage::main_line`.
+    "double",
+    "junction",
+    "signals",
+    "traffic",
+    "level",
+    "over",
 ];
+/// The first of the pictures that show the busy main line.
+const MAIN_LINE: usize = 13;
 
 /// Writes the pictures into `directory`, or only the one called `only`, and the game they show as the
 /// client saves it.
@@ -323,13 +505,16 @@ pub fn pictures(
     record.map_err(|error| error.to_string()).and_then(|text| {
         std::fs::write(directory.join("game.json"), text).map_err(|error| error.to_string())
     })?;
-    if let Some([from, to]) = stage.crossing() {
-        let text = format!("[[{}, {}], [{}, {}]]", from.x, from.y, to.x, to.y);
-        std::fs::write(directory.join("bridge.json"), text).map_err(|error| error.to_string())?;
-    }
-    for name in PICTURES {
+    std::fs::write(directory.join("clicks.json"), stage.clicks().to_string())
+        .map_err(|error| error.to_string())?;
+    let mut busy = false;
+    for (index, name) in PICTURES.into_iter().enumerate() {
         if only.is_some_and(|only| only != name) {
             continue;
+        }
+        if index >= MAIN_LINE && !std::mem::replace(&mut busy, true) {
+            stage.game.page = Page::Play;
+            stage.main_line();
         }
         stage.stage(name);
         // Time for the smoke to rise.
@@ -341,6 +526,8 @@ pub fn pictures(
         stage.save(&path)?;
         println!("{}", path.display());
         stage.game.take_tool(Tool::Look);
+        stage.game.traffic = false;
+        stage.game.chosen = None;
         stage.pointer = Vec2::ZERO;
     }
     Ok(())

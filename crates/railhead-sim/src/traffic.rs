@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::dispatch::{self, Answer, Holders};
-use crate::track::TrainId;
+use crate::signal::Post;
+use crate::track::{SegmentId, TrainId};
 use crate::train::{Hold, TICKS_PER_SECOND, Why};
 use crate::world::{Event, World};
 
@@ -37,6 +38,41 @@ impl Month {
             waited: self.waited + other.waited,
             out: self.out + other.out,
         }
+    }
+}
+
+/// What a signal shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aspect {
+    /// The block behind it is free, or given to the train that comes to it.
+    Clear,
+    /// This train is in the block.
+    Danger(TrainId),
+}
+
+impl World {
+    /// What the signal at `post` shows.
+    #[must_use]
+    pub fn aspect(&self, post: Post) -> Aspect {
+        let network = &self.network;
+        let node = &network.nodes[&post.node];
+        let Some(first) = node.branches.iter().find(|b| b.ahead == post.ahead) else {
+            return Aspect::Clear;
+        };
+        let block = network.blocks.around(first.leg.segment);
+        let holder = |id: &SegmentId| network.segments[id].holder;
+        let Some(id) = block.segments.iter().find_map(holder) else {
+            return Aspect::Clear;
+        };
+        let train = &self.trains[&id];
+        let mut start = 0.0;
+        for leg in &train.trail {
+            if *leg == first.leg && start > 0.0 && train.front <= start {
+                return Aspect::Clear;
+            }
+            start += network.segments[&leg.segment].length();
+        }
+        Aspect::Danger(id)
     }
 }
 

@@ -381,6 +381,10 @@ pub fn survey(land: &Terrain, path: Path, limit: f64, ends: Ends) -> Result<Surv
     survey_across(land, path, limit, ends, &[])
 }
 
+/// Two tracks crossed on the level may differ this much in height where the way between them is
+/// too short to climb it: the crossing is packed up to both.
+const LEVEL_SLACK: f64 = 0.05;
+
 /// Surveys `path` as [`survey`] does where it crosses other track, which `pins` tell of.
 ///
 /// # Errors
@@ -418,24 +422,22 @@ pub fn survey_across(
         }
         ground.push(land.height(at));
     }
-    // The places whose height is given: from index to index, for a crossing lies between two.
-    let mut fixed: Vec<(usize, usize, f64)> = Vec::new();
-    fixed.extend(ends.start.map(|height| (0, 0, height)));
+    // The places whose height is given: from index to index, for a crossing lies between two,
+    // and how far along it is.
+    let mut fixed: Vec<(usize, usize, f64, f64)> = Vec::new();
+    fixed.extend(ends.start.map(|height| (0, 0, height, 0.0)));
     for pin in pins {
         if let Pin::Level { along, height } = pin {
             let place = along / step;
             let last = (place.ceil() as usize).min(steps);
-            fixed.push((place.floor() as usize, last, *height));
+            fixed.push((place.floor() as usize, last, *height, *along));
         }
     }
-    fixed.extend(ends.end.map(|height| (steps, steps, height)));
-    fixed.sort_by_key(|place| place.0);
+    fixed.extend(ends.end.map(|height| (steps, steps, height, length)));
+    fixed.sort_by(|a, b| a.3.total_cmp(&b.3));
     for pair in fixed.windows(2) {
-        let (climb, apart) = (
-            (pair[1].2 - pair[0].2).abs(),
-            pair[1].0.saturating_sub(pair[0].1) as f64 * step,
-        );
-        if climb > limit * apart + 1e-9 {
+        let (climb, apart) = ((pair[1].2 - pair[0].2).abs(), pair[1].3 - pair[0].3);
+        if climb > limit * apart + LEVEL_SLACK {
             return Err(Refusal::TooSteep {
                 slope: climb / apart.max(step),
                 limit,
@@ -533,7 +535,7 @@ pub fn survey_across(
             .map(|i| (below[i] + (above[i] - below[i]) * share).max(least[i]))
             .collect();
         // Track that must meet other track bends towards it as steeply as it may.
-        for (first, last, fixed) in &fixed {
+        for (first, last, fixed, _) in &fixed {
             for (i, height) in heights.iter_mut().enumerate() {
                 let away = (first.saturating_sub(i) + i.saturating_sub(*last)) as f64;
                 *height = height.clamp(fixed - rise * away, fixed + rise * away);

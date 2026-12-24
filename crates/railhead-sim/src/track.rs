@@ -172,6 +172,8 @@ pub struct Network {
     /// Counts every change of the graph or of what is held, so a train that could not go on
     /// knows when to ask again.
     pub epoch: u64,
+    /// Raised whenever something is built or taken up.
+    pub shape: u64,
 }
 
 impl Network {
@@ -198,6 +200,7 @@ impl Network {
 
     /// Finds the blocks anew after track or signals have changed.
     pub(crate) fn settle(&mut self) {
+        self.shape += 1;
         self.epoch += 1;
         self.blocks = Blocks::derive(self);
     }

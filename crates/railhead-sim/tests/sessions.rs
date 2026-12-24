@@ -516,3 +516,30 @@ fn the_same_seed_and_commands_give_the_same_state() {
     assert_eq!(again.world.hash(), session.world.hash());
     assert_eq!(again.record(), record);
 }
+
+#[test]
+fn a_train_whose_new_route_lies_behind_it_turns_at_the_next_station() {
+    let mut session = chain(level());
+    let [west, east] = straight_line(&mut session);
+    let stops = [stop(west), stop(east)];
+    let train = autoplay::add_train(&mut session, &[Wagon::Hopper; 2], &stops).unwrap();
+    while session.world.trains[&train].front < 400.0 {
+        session.world.tick();
+    }
+    session
+        .apply(Command::SetRoute {
+            train,
+            stops: stops.to_vec(),
+        })
+        .unwrap();
+    let mut called = Vec::new();
+    for _ in 0..4 * MONTH {
+        session.world.tick();
+        for event in session.world.take_events() {
+            if let Event::Departed { station, .. } = event {
+                called.push(station);
+            }
+        }
+    }
+    assert!(called.starts_with(&[west, east, west]), "{called:?}");
+}

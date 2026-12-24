@@ -11,10 +11,11 @@ use railhead_sim::cargo::Wagon;
 use railhead_sim::command::{Anchor, Command, StationSite};
 use railhead_sim::crossing::Crossing;
 use railhead_sim::double::{Crossover, SPACING};
+use railhead_sim::geometry::Path;
 use railhead_sim::places::SiteKind;
 use railhead_sim::replay::Session;
 use railhead_sim::signal::{Post, SignalKind};
-use railhead_sim::survey::{POUND, Refusal};
+use railhead_sim::survey::{Ends, POUND, Pin, Refusal, survey_across};
 use railhead_sim::track::{SegmentId, Spot, StationId, TrainId};
 use railhead_sim::train::Why;
 use railhead_sim::world::{Event, MONTH, World};
@@ -541,6 +542,53 @@ fn a_second_track_takes_the_stations_along_and_trains_keep_left() {
 }
 
 #[test]
+fn a_second_track_from_a_station_in_a_curve_is_joined_where_there_is_room() {
+    let mut session = chain(level());
+    let [west, east] = [(-1000.0, 0.0), (1000.0, 300.0)].map(|(x, y)| station(&mut session, x, y));
+    let mut at = end(&session.world, west, 1);
+    // A curve too tight for a crossover right behind the platform.
+    for (x, y) in [(-820.0, 45.0), (0.0, 300.0)] {
+        session
+            .apply(lay(at, Anchor::Ground(DVec2::new(x, y)), 0.03))
+            .unwrap();
+        let laid = session.world.network.segments.last_key_value().unwrap().1;
+        at = Anchor::Node(laid.nodes[1]);
+    }
+    let last = end(&session.world, east, 0);
+    session.apply(lay(at, last, 0.03)).unwrap();
+    let middle = spot(&session, 0.0, 300.0);
+    let second = Command::LaySecond {
+        at: middle,
+        left: false,
+        reach: None,
+    };
+    session.apply(second).unwrap();
+    let joined = |station| {
+        let at = session.world.stations[&station].at;
+        let diamonds = session.world.network.diamonds.iter();
+        diamonds
+            .map(|diamond| diamond.at.distance(at))
+            .fold(f64::INFINITY, f64::min)
+    };
+    assert!((140.0..400.0).contains(&joined(west)), "{}", joined(west));
+    assert!(joined(east) < 150.0, "{}", joined(east));
+    for stops in [[west, east], [east, west]] {
+        add_train(&mut session, &[Wagon::Hopper; 3], &stops.map(stop)).unwrap();
+    }
+    let mut left = BTreeSet::new();
+    for event in run(&mut session, 6 * MONTH) {
+        match event {
+            Event::Departed { train, station } => {
+                left.insert((train, station));
+            }
+            Event::Locked { trains } => panic!("{trains:?} are locked"),
+            _ => {}
+        }
+    }
+    assert_eq!(left.len(), 4, "both trains left both stations");
+}
+
+#[test]
 fn a_second_track_follows_curves_and_takes_a_bridge_of_its_own() {
     let mut session = chain(river());
     let west = station(&mut session, -1000.0, 0.0);
@@ -850,4 +898,22 @@ fn a_double_line_with_signals_and_crossings_replays() {
         replayed(&session, chain(level())).hash(),
         session.world.hash()
     );
+}
+
+/// The two tracks of a doubled line are a few millimetres apart in height on uneven ground.
+#[test]
+fn a_doubled_line_is_crossed_on_the_level_though_its_tracks_differ_a_little() {
+    let network = |heights: [f64; 2]| {
+        let path = Path::straight(DVec2::new(0.0, -200.0), DVec2::new(0.0, 200.0)).unwrap();
+        let pins = [(197.75, heights[0]), (202.25, heights[1])]
+            .map(|(along, height)| Pin::Level { along, height });
+        survey_across(&level(), path, 0.03, Ends::default(), &pins)
+    };
+    let ground = level().height(DVec2::ZERO);
+    let survey = network([ground, ground + 0.1]).expect("a little apart");
+    assert!(survey.profile.steepest() <= 0.03 + 1e-6);
+    assert!(matches!(
+        network([ground, ground + 1.0]),
+        Err(Refusal::TooSteep { .. })
+    ));
 }

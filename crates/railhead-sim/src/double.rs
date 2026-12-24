@@ -27,6 +27,8 @@ const PLATFORM_ASIDE: f64 = 14.0;
 /// one costs besides its rails.
 const CROSSOVER: f64 = 70.0;
 const FROM_PLATFORM: f64 = 26.0;
+/// Steps in which a place for that crossover is looked for.
+const SEARCH: f64 = 15.0;
 const POINTS_PRICE: Money = 700 * POUND;
 /// How much more earth than elsewhere the second track may take beside the first.
 const LEEWAY: f64 = 4.0;
@@ -653,18 +655,33 @@ impl Draft<'_> {
             }
         }
 
-        // Before a station trains can change to either platform.
+        // Before a station trains can change to either platform: as near to it as there is room.
         let gap = FROM_PLATFORM + CROSSOVER / 2.0;
         for (finish, index, way) in [(&begin, first.wrapping_sub(1), 1.0), (&end, last, -1.0)] {
-            if finish.platform.is_none() {
+            let Some((platform, _)) = finish.platform else {
                 continue;
-            }
+            };
             let near = start_of(index) + if way > 0.0 { lengths[index] } else { 0.0 };
-            let middle = near + way * gap;
-            if middle - gap > from && middle + gap < to {
+            let mut refusal = None;
+            for step in 0.. {
+                let middle = near + way * (gap + SEARCH * f64::from(step));
+                if middle - gap < from || middle + gap > to {
+                    break;
+                }
                 let spot = self.network().nearest(main.at(middle).0, 1.0);
-                // Where there is no room the player finds a better place.
-                let _ = spot.map(|spot| self.crossover(spot, aside < 0.0, Crossover::Both));
+                let spot = spot.ok_or(Refusal::NoTrackHere)?;
+                refusal = self.crossover(spot, aside < 0.0, Crossover::Both).err();
+                if refusal.is_none() {
+                    break;
+                }
+            }
+            // Where the line ends no train could leave the platform it came to.
+            let nodes = self.network().segments[&platform].nodes;
+            let is_last = nodes
+                .iter()
+                .any(|id| self.network().nodes[id].branches.len() == 1);
+            if let (Some(_), true) = (refusal, is_last) {
+                return Err(Refusal::NoRoom { needed: CROSSOVER });
             }
         }
         Ok(())

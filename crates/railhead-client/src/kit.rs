@@ -6,6 +6,7 @@ use std::rc::Rc;
 use glam::{DVec3, Vec3};
 use railhead_sim::cargo::{Cargo, Wagon};
 use railhead_sim::places::SiteKind;
+use railhead_sim::signal::SignalKind;
 use render_engine::material::StandardMaterial;
 use render_engine::mesh::MeshData;
 use render_engine::world::{MaterialId, MeshId, World as Drawn};
@@ -21,16 +22,29 @@ pub const TENDER: &str = "railway.tender";
 const TRACK: &str = "railway.track.straight";
 pub const BUFFER_STOP: &str = "railway.track.buffer-stop";
 pub const LEVER: &str = "railway.track.lever";
+/// Where lines cross on the level.
+pub const DIAMOND: &str = "railway.track.diamond";
+/// A signal's arm hangs at the post's `arm`, which the kit describes.
+pub const ARM_DANGER: &str = "railway.signal.arm-danger";
+pub const ARM_CLEAR: &str = "railway.signal.arm-clear";
 pub const PLATFORM: &str = "railway.station.platform";
 pub const PLATFORM_END: &str = "railway.station.platform-end";
 pub const WATER_TOWER: &str = "railway.station.water-tower";
 pub const STATION: &str = "railway.station.house";
+pub const SHELTER: &str = "railway.station.shelter";
+pub const FOOTBRIDGE: &str = "railway.station.footbridge";
 pub const CHURCH: &str = "railway.town.church";
 pub const ARCH: &str = "railway.bridge.arch";
 pub const GIRDER: &str = "railway.bridge.girder";
 pub const TRUSS: &str = "railway.bridge.truss";
 pub const PIER: &str = "railway.bridge.pier";
 pub const ABUTMENT: &str = "railway.bridge.abutment";
+/// A span over other track, shallow enough for trains below it.
+pub const OVER: &str = "railway.bridge.over";
+/// Under two tracks.
+pub const ARCH_WIDE: &str = "railway.bridge.arch-wide";
+pub const PIER_WIDE: &str = "railway.bridge.pier-wide";
+pub const ABUTMENT_WIDE: &str = "railway.bridge.abutment-wide";
 
 /// A town's houses.
 pub const HOUSES: [&str; 6] = [
@@ -46,6 +60,15 @@ pub const TREES: [[&str; 2]; 2] = [
     ["railway.tree.conifer-1", "railway.tree.conifer-2"],
     ["railway.tree.broadleaf-1", "railway.tree.broadleaf-2"],
 ];
+
+/// The post of a signal.
+#[must_use]
+pub fn signal(kind: SignalKind) -> &'static str {
+    match kind {
+        SignalKind::Block => "railway.signal.block",
+        SignalKind::Junction => "railway.signal.junction",
+    }
+}
 
 #[must_use]
 pub fn wagon(kind: Wagon) -> &'static str {
@@ -126,6 +149,8 @@ pub struct Kit {
     pub puff: MeshId,
     /// Where an engine's smoke leaves it.
     pub chimney: Vec3,
+    /// Where the arm hangs on each kind of signal's post.
+    arms: BTreeMap<SignalKind, Vec3>,
 }
 
 impl Kit {
@@ -180,7 +205,17 @@ impl Kit {
         }
         let (track, track_levels) = track.ok_or("the kit has no track")?;
         let engine = kit.piece(ENGINE).ok_or("the kit describes no engine")?;
-        let chimney = [0, 1, 2].map(|axis| engine.json["chimney"][axis].as_f64().unwrap_or(0.0));
+        let place = |of: &serde_json::Value| {
+            DVec3::from([0, 1, 2].map(|axis| of[axis].as_f64().unwrap_or(0.0))).as_vec3()
+        };
+        let chimney = place(&engine.json["chimney"]);
+        let arms = SignalKind::ALL.map(|kind| {
+            let post = kit.piece(signal(kind));
+            (
+                kind,
+                post.map_or(Vec3::ZERO, |post| place(&post.json["arm"])),
+            )
+        });
         let plain = world.add_material(&StandardMaterial {
             perceptual_roughness: 0.85,
             reflectance: 0.25,
@@ -193,8 +228,15 @@ impl Kit {
             material: material.ok_or("the kit is empty")?,
             plain,
             puff: world.add_mesh(&models::puff()),
-            chimney: DVec3::from(chimney).as_vec3(),
+            chimney,
+            arms: BTreeMap::from(arms),
         })
+    }
+
+    /// Where the arm hangs on a post.
+    #[must_use]
+    pub fn arm(&self, kind: SignalKind) -> Vec3 {
+        self.arms[&kind]
     }
 
     /// # Panics
@@ -223,9 +265,19 @@ fn names() -> impl Iterator<Item = &'static str> {
         TRUSS,
         PIER,
         ABUTMENT,
+        DIAMOND,
+        ARM_DANGER,
+        ARM_CLEAR,
+        SHELTER,
+        FOOTBRIDGE,
+        OVER,
+        ARCH_WIDE,
+        PIER_WIDE,
+        ABUTMENT_WIDE,
     ];
     single
         .into_iter()
+        .chain(SignalKind::ALL.map(signal))
         .chain(HOUSES)
         .chain(TREES.into_iter().flatten())
         .chain(Wagon::ALL.map(wagon))
@@ -299,6 +351,7 @@ mod tests {
             assert!(levels.is_sorted() && levels[0] == 0, "{name}: {levels:?}");
         }
         assert!(kit.chimney.y > 4.0);
+        assert!(SignalKind::ALL.iter().all(|kind| kit.arm(*kind).y > 6.0));
 
         // What `models` and `bridges` say of the parts' sizes is what the kit says.
         let kit = render_engine_kits::Kit::open(unpack(&tar).unwrap()).unwrap();
@@ -322,6 +375,8 @@ mod tests {
         is(&bridge["arch"], crate::bridges::ARCH);
         is(&bridge["girder"], crate::bridges::GIRDER);
         is(&bridge["truss"], crate::bridges::TRUSS_BAY);
+        is(&bridge["over"], crate::bridges::OVER);
+        is(&measures["spacing"], railhead_sim::double::SPACING);
         is(&bridge["pier"], crate::bridges::PIER);
         is(&bridge["archSeat"], crate::bridges::ARCH_SEAT);
         is(&bridge["girderSeat"], crate::bridges::GIRDER_SEAT);

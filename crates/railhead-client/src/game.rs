@@ -3,19 +3,23 @@
 use glam::{DVec2, DVec3, Vec2};
 use railhead_sim::cargo::Wagon;
 use railhead_sim::command::{Anchor, Command, PLATFORM, Plan, StationSite};
+use railhead_sim::crossing::Crossing;
+use railhead_sim::double::Crossover;
 use railhead_sim::geometry::{perp, turned};
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::{Outcome, Scenario};
-use railhead_sim::survey::{Money, POUND, Refusal, Survey};
-use railhead_sim::track::{Spot, StationId, TrainId};
-use railhead_sim::train::{ENGINE_LENGTH, Stop, TICKS_PER_SECOND, WAGON_LENGTH};
+use railhead_sim::signal::{Post, SignalKind};
+use railhead_sim::survey::{Money, POUND, Refusal};
+use railhead_sim::track::{Network, Segment, SegmentId, Spot, StationId, TrainId};
+use railhead_sim::train::{ENGINE_LENGTH, Stop, TICKS_PER_SECOND, Train, WAGON_LENGTH, Why};
 use railhead_sim::world::{Event, REACH};
 
 use crate::camera::Camera;
 use crate::controls::Controls;
 use crate::store;
+use crate::traffic;
 use crate::ui::{BRASS, GREEN, PAPER, RED};
-use crate::view::Mark;
+use crate::view::{Mark, signal_place};
 
 /// The speeds the game can run at; the first is the pause.
 pub const SPEEDS: [u32; 4] = [0, 1, 3, 8];
@@ -23,6 +27,12 @@ pub const SPEEDS: [u32; 4] = [0, 1, 3, 8];
 pub const GRADIENTS: [f64; 4] = [0.01, 0.02, 0.03, 0.04];
 /// Ticks one frame may catch up with; a slower machine runs a slower game.
 const MOST_TICKS: u32 = 24;
+/// How much of a line gets its second track where not all of it does, and how far apart signals
+/// stand that are placed in a row.
+pub const STRETCH: f64 = 600.0;
+pub const EVERY: f64 = 300.0;
+/// What a plan that can be built is marked in.
+const PLANNED: u32 = 0x9be07a;
 /// Seconds between saves.
 const SAVE_EVERY: f64 = 15.0;
 
@@ -32,6 +42,10 @@ pub enum Tool {
     Track,
     Station,
     Loop,
+    /// A second track beside one that is there.
+    Second,
+    Crossover,
+    Signal,
     Remove,
 }
 
@@ -78,6 +92,36 @@ pub struct Notice {
     pub age: f32,
 }
 
+/// How the tools build.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    /// The index into [`GRADIENTS`].
+    pub gradient: usize,
+    /// Whether new track is double, and how it gets past other track.
+    pub double: bool,
+    pub crossing: Crossing,
+    /// Whether a second track is laid all along the line.
+    pub whole: bool,
+    pub shape: Crossover,
+    pub signal: SignalKind,
+    /// Whether signals are placed in a row all along the line.
+    pub row: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            gradient: 2,
+            double: false,
+            crossing: Crossing::Over,
+            whole: true,
+            shape: Crossover::Both,
+            signal: SignalKind::Block,
+            row: false,
+        }
+    }
+}
+
 pub struct Game {
     pub session: Session,
     pub camera: Camera,
@@ -89,10 +133,11 @@ pub struct Game {
     pub chosen: Option<Chosen>,
     /// Where the next piece of track begins.
     pub start: Option<Anchor>,
-    /// The index into [`GRADIENTS`].
-    pub gradient: usize,
+    pub settings: Settings,
     /// The direction of the next station, radians from east towards south.
     pub heading: f64,
+    /// Whether the blocks and the figures of the traffic are shown.
+    pub traffic: bool,
     /// The train being put together.
     pub wagon: Wagon,
     pub wagons: usize,
@@ -129,8 +174,9 @@ impl Game {
             tool: Tool::Look,
             chosen: None,
             start: None,
-            gradient: 2,
+            settings: Settings::default(),
             heading: 0.0,
+            traffic: false,
             wagon: Wagon::Hopper,
             wagons: 4,
             route: None,
@@ -297,18 +343,38 @@ impl Game {
             }
             Event::Departed { .. } => self.sounds.push("depart"),
             Event::Stuck { train, hold } => {
-                let name = world
-                    .trains
-                    .get(train)
-                    .map_or("A train", |train| &train.name);
-                let why = match hold {
-                    railhead_sim::train::Hold::Line => {
-                        "is waiting for the line ahead. A passing loop lets trains meet."
-                    }
-                    railhead_sim::train::Hold::NoWay => "finds no track to its next stop.",
+                let name = |id: &TrainId| {
+                    let train = world.trains.get(id);
+                    train.map_or("another train", |train| &train.name)
                 };
-                let text = format!("{name} {why}");
+                let other = hold.by.as_ref().map_or("another train", name);
+                let why = match hold.why {
+                    Why::Held => format!("has waited long for {other}, which is ahead of it."),
+                    Why::Oncoming => {
+                        format!("waits for {other} to come by. A second track lets both run.")
+                    }
+                    Why::Closing => format!("waits so as not to close the way for {other}."),
+                    Why::NoWay => "finds no track to its next stop.".into(),
+                    Why::Barred => "finds its way closed: signals there face one way only.".into(),
+                };
+                let text = format!("{} {why}", name(train));
                 self.tell(&text, BRASS);
+            }
+            Event::Locked { trains } => {
+                let names: Vec<&str> = trains
+                    .iter()
+                    .filter_map(|id| Some(world.trains.get(id)?.name.as_str()))
+                    .collect();
+                let who = match names.as_slice() {
+                    [one] => format!("{one} cannot go on"),
+                    [first @ .., last] => {
+                        format!("{} and {last} lock each other in", first.join(", "))
+                    }
+                    [] => return,
+                };
+                let text = format!("{who}. Choose one to turn it back or lift it off.");
+                self.sounds.push("news");
+                self.tell(&text, RED);
             }
             Event::InDebt { months_left } => {
                 let text =
@@ -359,6 +425,9 @@ impl Game {
             ("track", Tool::Track),
             ("station", Tool::Station),
             ("loop", Tool::Loop),
+            ("second", Tool::Second),
+            ("crossover", Tool::Crossover),
+            ("signal", Tool::Signal),
             ("remove", Tool::Remove),
         ] {
             if controls.pressed(action) {
@@ -374,13 +443,53 @@ impl Game {
             self.set_speed(if self.speed == 0 { self.resume } else { 0 });
         }
         if controls.pressed("gradient") {
-            self.gradient = (self.gradient + 1) % GRADIENTS.len();
+            self.settings.gradient = (self.settings.gradient + 1) % GRADIENTS.len();
         }
         if controls.pressed("rotate") {
-            self.heading = (self.heading + 15f64.to_radians()) % std::f64::consts::PI;
+            self.change();
+        }
+        if controls.pressed("option") {
+            match self.tool {
+                Tool::Track => self.settings.double ^= true,
+                Tool::Second => self.settings.whole ^= true,
+                Tool::Signal => self.settings.row ^= true,
+                _ => {}
+            }
+        }
+        if controls.pressed("traffic") {
+            self.traffic ^= true;
         }
         if controls.pressed("cancel") {
             self.step_back();
+        }
+    }
+
+    /// Turns what is in hand, or takes the next kind of it.
+    fn change(&mut self) {
+        match self.tool {
+            Tool::Station => {
+                self.heading = (self.heading + 15f64.to_radians()) % std::f64::consts::PI;
+            }
+            Tool::Track => {
+                self.settings.crossing = match self.settings.crossing {
+                    Crossing::Level => Crossing::Over,
+                    Crossing::Over => Crossing::Level,
+                }
+            }
+            Tool::Crossover => {
+                self.settings.shape = match self.settings.shape {
+                    Crossover::Both => Crossover::Out,
+                    Crossover::Out => Crossover::In,
+                    Crossover::In => Crossover::Both,
+                }
+            }
+            Tool::Signal => {
+                self.settings.signal = match self.settings.signal {
+                    SignalKind::Block => SignalKind::Junction,
+                    SignalKind::Junction => SignalKind::Block,
+                }
+            }
+            _ => {}
         }
     }
 
@@ -445,7 +554,16 @@ impl Game {
         let command = self.intent(at);
         self.plan = command.map(|command| {
             let plan = self.session.world.plan(&command);
-            (command, plan)
+            match (command, plan) {
+                // The other track may lie on the side the pointer is not on.
+                (Command::BuildCrossover { at, left, shape }, Err(Refusal::NoTrackBeside)) => {
+                    let left = !left;
+                    let command = Command::BuildCrossover { at, left, shape };
+                    let plan = self.session.world.plan(&command);
+                    (command, plan)
+                }
+                planned => planned,
+            }
         });
         if pointer.click {
             self.act(at);
@@ -489,7 +607,9 @@ impl Game {
             Tool::Track => Some(Command::LayTrack {
                 from: self.start?,
                 to: self.anchor(at),
-                gradient: GRADIENTS[self.gradient],
+                gradient: GRADIENTS[self.settings.gradient],
+                crossing: self.settings.crossing,
+                double: self.settings.double,
             }),
             Tool::Station => Some(Command::BuildStation(match self.spot(at) {
                 Some(spot) => StationSite::Track(spot),
@@ -499,16 +619,96 @@ impl Game {
                 },
             })),
             Tool::Loop => {
-                let spot = self.spot(at)?;
-                let segment = self.session.world.network.segments.get(&spot.segment)?;
-                let (on, direction) = segment.path.at(spot.along);
-                Some(Command::BuildLoop {
-                    at: spot,
-                    left: (at - on).dot(perp(direction)) < 0.0,
+                let (at, left) = self.beside(at)?;
+                Some(Command::BuildLoop { at, left })
+            }
+            Tool::Second => {
+                let (at, left) = self.beside(at)?;
+                Some(Command::LaySecond {
+                    at,
+                    left,
+                    reach: (!self.settings.whole).then_some(STRETCH),
                 })
             }
-            Tool::Remove => Some(Command::Remove(self.spot(at)?.segment)),
+            Tool::Crossover => {
+                let (at, left) = self.beside(at)?;
+                let shape = self.settings.shape;
+                Some(Command::BuildCrossover { at, left, shape })
+            }
+            Tool::Signal => self.signal_at(at),
+            Tool::Remove => {
+                let spot = self.spot(at);
+                let off = spot.and_then(|spot| Some(self.place(Anchor::Track(spot))?.distance(at)));
+                let post = self.post_near(at, |_| true);
+                Some(match (post, off) {
+                    // The pointer is on the signal, not on the track beside it.
+                    (Some((post, far)), off) if off.is_none_or(|off| far < off) => {
+                        Command::RemoveSignal(post)
+                    }
+                    _ => Command::Remove(spot?.segment),
+                })
+            }
         }
+    }
+
+    /// The track near `at`, and whether `at` is on its left.
+    fn beside(&self, at: DVec2) -> Option<(Spot, bool)> {
+        let spot = self.spot(at)?;
+        let (on, way) = self.segment(spot.segment)?.path.at(spot.along);
+        Some((spot, (at - on).dot(perp(way)) < 0.0))
+    }
+
+    fn segment(&self, id: SegmentId) -> Option<&Segment> {
+        self.session.world.network.segments.get(&id)
+    }
+
+    /// The signal that stands nearest to `at`, of those that `counts`, and how far away it is.
+    fn post_near(&self, at: DVec2, counts: impl Fn(DVec2) -> bool) -> Option<(Post, f64)> {
+        let network = &self.session.world.network;
+        network
+            .signals()
+            .filter(|(post, _)| counts(network.nodes[&post.node].out(post.ahead)))
+            .map(|(post, _)| (post, post_at(network, post).distance(at)))
+            .filter(|(_, far)| *far < self.grasp() * 0.7)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Places a signal by the track near `at`: for the way trains run there, or, where they run
+    /// both ways, for those that have the pointer on their left. One of the same kind that is
+    /// there already is taken away.
+    fn signal_at(&self, at: DVec2) -> Option<Command> {
+        let (spot, left) = self.beside(at)?;
+        let segment = self.segment(spot.segment)?;
+        let forward = segment.running.unwrap_or(left);
+        let kind = self.settings.signal;
+        let every = self.settings.row.then_some(EVERY);
+        let way = segment.path.at(spot.along).1 * if forward { 1.0 } else { -1.0 };
+        let there = self.post_near(at, |out| out.dot(way) > 0.5);
+        let network = &self.session.world.network;
+        if let (Some((post, _)), None) = (there, every) {
+            if network.signal(post)?.kind == kind {
+                return Some(Command::RemoveSignal(post));
+            }
+            let node = &network.nodes[&post.node];
+            let leg = node.branches.iter().find(|b| b.ahead == post.ahead)?.leg;
+            let length = network.segments[&leg.segment].length();
+            // Another kind in its place.
+            return Some(Command::PlaceSignal {
+                at: Spot {
+                    segment: leg.segment,
+                    along: if leg.forward { 0.0 } else { length },
+                },
+                forward: leg.forward,
+                kind,
+                every,
+            });
+        }
+        Some(Command::PlaceSignal {
+            at: spot,
+            forward,
+            kind,
+            every,
+        })
     }
 
     /// A click at `at` with a building tool.
@@ -562,9 +762,14 @@ impl Game {
             }
         }
         for (id, station) in &world.stations {
-            let off = at - station.at;
-            let (along, aside) = (off.dot(station.heading), off.dot(perp(station.heading)));
-            if along.abs() < PLATFORM / 2.0 && (-24.0 - reach / 2.0..8.0).contains(&aside) {
+            let is_on = |platform: &railhead_sim::world::Platform| {
+                let path = &world.network.segments[&platform.segment].path;
+                let (on, way) = path.at(path.length() / 2.0);
+                let off = at - on;
+                let aside = off.dot(perp(way)) * if platform.left { -1.0 } else { 1.0 };
+                off.dot(way).abs() < PLATFORM / 2.0 && (-8.0..24.0 + reach / 2.0).contains(&aside)
+            };
+            if station.platforms.iter().any(is_on) {
                 return Some(Chosen::Station(*id));
             }
         }
@@ -655,11 +860,16 @@ impl Game {
         }
     }
 
-    /// The track a click would build now.
+    /// What a click would build now.
     #[must_use]
-    pub fn planned(&self) -> Option<&Survey> {
-        let (_, plan) = self.plan.as_ref()?;
-        plan.as_ref().ok()?.survey.as_ref()
+    pub fn planned(&self) -> Option<&Plan> {
+        self.plan.as_ref()?.1.as_ref().ok()
+    }
+
+    /// Whether the blocks are shown on the track.
+    #[must_use]
+    pub fn shows_blocks(&self) -> bool {
+        self.traffic || self.tool == Tool::Signal
     }
 
     /// What the tool in hand shows on the map.
@@ -681,12 +891,15 @@ impl Game {
                 color,
             }
         };
+        if self.shows_blocks() {
+            marks.extend(traffic::blocks(world, self.camera.distance));
+        }
         if let Some(at) = self.start.and_then(|start| self.place(start)) {
             marks.push(ring(at, 9.0, 1.6, BRASS));
         }
         match &self.plan {
             Some((command, Ok(plan))) => {
-                if let Some(survey) = &plan.survey {
+                for survey in &plan.surveys {
                     let length = survey.path.length();
                     let count = (length / 8.0).ceil().max(1.0) as usize;
                     let points = (0..=count).map(|index| {
@@ -700,19 +913,25 @@ impl Game {
                     marks.push(Mark {
                         points: points.collect(),
                         half: 4.0,
-                        color: 0x9be07a,
+                        color: PLANNED,
                     });
+                }
+                if let Some(works) = &plan.works {
+                    marks.extend(self.planned_places(&works.network, &works.posts, &ring));
                 }
                 match command {
                     Command::Remove(id) => marks.extend(self.segment_mark(*id, RED)),
+                    Command::RemoveSignal(post) => {
+                        marks.push(ring(post_at(&world.network, *post), 6.0, 1.4, RED));
+                    }
                     Command::BuildStation(site) => {
                         let at = match site {
                             StationSite::Ground { at, .. } => Some(*at),
                             StationSite::Track(spot) => self.place(Anchor::Track(*spot)),
                         };
-                        marks.extend(at.map(|at| ring(at, REACH, 2.5, 0x9be07a)));
+                        marks.extend(at.map(|at| ring(at, REACH, 2.5, PLANNED)));
                         if let StationSite::Track(spot) = site {
-                            marks.extend(self.segment_mark(spot.segment, 0x9be07a));
+                            marks.extend(self.segment_mark(spot.segment, PLANNED));
                         }
                     }
                     _ => {}
@@ -744,7 +963,13 @@ impl Game {
                         color: RED,
                     });
                 }
-                Command::BuildLoop { at, .. } | Command::BuildStation(StationSite::Track(at)) => {
+                Command::PlaceSignal { at, .. } | Command::BuildCrossover { at, .. } => {
+                    let at = self.place(Anchor::Track(*at));
+                    marks.extend(at.map(|at| ring(at, 9.0, 1.6, RED)));
+                }
+                Command::BuildLoop { at, .. }
+                | Command::LaySecond { at, .. }
+                | Command::BuildStation(StationSite::Track(at)) => {
                     marks.extend(self.segment_mark(at.segment, RED));
                 }
                 Command::Remove(id) => marks.extend(self.segment_mark(*id, RED)),
@@ -758,6 +983,18 @@ impl Game {
                     marks.push(ring(station.at, REACH, 2.0, BRASS));
                 }
             }
+            Some(Chosen::Train(id)) => {
+                // Where it waits, and for whom.
+                let waits = world.trains.get(&id).filter(|train| train.waits());
+                if let Some(hold) = waits.and_then(|train| train.hold) {
+                    if let Some(post) = hold.post {
+                        marks.push(ring(post_at(&world.network, post), 7.0, 1.6, RED));
+                    }
+                    if let Some(other) = hold.by.and_then(|by| world.trains.get(&by)) {
+                        marks.push(ring(front(&world.network, other), 16.0, 2.0, BRASS));
+                    }
+                }
+            }
             Some(Chosen::Site(index)) if world.sites[index].houses.is_empty() => {
                 marks.push(ring(world.sites[index].at, 52.0, 2.0, BRASS));
             }
@@ -766,20 +1003,48 @@ impl Game {
         marks
     }
 
-    fn segment_mark(&self, id: railhead_sim::track::SegmentId, color: u32) -> Option<Mark> {
-        let segment = self.session.world.network.segments.get(&id)?;
-        let count = (segment.length() / 8.0).ceil().max(1.0) as usize;
-        let points = (0..=count).map(|index| {
-            let along = segment.length() * index as f64 / count as f64;
-            let (at, _) = segment.rails(along);
-            (at + DVec3::Y * 1.6, segment.path.at(along).1)
-        });
-        Some(Mark {
-            points: points.collect(),
-            half: 3.6,
-            color,
-        })
+    /// What a plan places on the railway as it would be: the block behind a new signal and the new
+    /// crossings on the level.
+    fn planned_places(
+        &self,
+        network: &Network,
+        posts: &[Post],
+        ring: &impl Fn(DVec2, f64, f32, u32) -> Mark,
+    ) -> Vec<Mark> {
+        let mut marks = Vec::new();
+        if let [post] = posts {
+            let node = &network.nodes[&post.node];
+            if let Some(first) = node.branches.iter().find(|b| b.ahead == post.ahead) {
+                let block = network.blocks.around(first.leg.segment);
+                let ids = block.segments.iter();
+                marks.extend(ids.map(|id| traffic::band(&network.segments[id], 5.2, PLANNED)));
+            }
+        }
+        let before = &self.session.world.network.diamonds;
+        let is_new = |at: DVec2| before.iter().all(|old| old.at.distance(at) > 1.0);
+        let new = network.diamonds.iter().filter(|diamond| is_new(diamond.at));
+        marks.extend(new.map(|diamond| ring(diamond.at, 10.0, 1.6, BRASS)));
+        marks
     }
+
+    fn segment_mark(&self, id: SegmentId, color: u32) -> Option<Mark> {
+        let segment = self.session.world.network.segments.get(&id)?;
+        Some(traffic::band(segment, 3.6, color))
+    }
+}
+
+/// Where the signal at `post` stands.
+#[must_use]
+pub fn post_at(network: &Network, post: Post) -> DVec2 {
+    let place = signal_place(network, post).w_axis;
+    DVec2::new(f64::from(place.x), f64::from(place.z))
+}
+
+/// Where the front of `train` is.
+#[must_use]
+pub fn front(network: &Network, train: &Train) -> DVec2 {
+    let (leg, along) = train.locate(network, train.front);
+    network.segments[&leg.segment].path.at(along).0
 }
 
 /// The mine and the ironworks side by side: a first line between them pays.
@@ -875,6 +1140,54 @@ mod tests {
         let train = game.session.world.trains.values().next().expect("a train");
         assert_eq!(train.route.len(), 2, "{:?}", game.notices);
         assert!(train.running);
+    }
+
+    #[test]
+    fn a_line_is_doubled_joined_and_signalled_by_clicks() {
+        let mut game = flat();
+        game.take_tool(Tool::Track);
+        click(&mut game, DVec2::new(-500.0, 0.0));
+        click(&mut game, DVec2::new(500.0, 0.0));
+        // The second track goes to the side the pointer is on.
+        game.take_tool(Tool::Second);
+        click(&mut game, DVec2::new(0.0, 8.0));
+        let world = &game.session.world;
+        let second = world.network.nearest(DVec2::new(0.0, 10.0), 1.0);
+        assert!(second.is_some(), "{:?}", game.notices);
+        // A crossover, though the pointer is not between the tracks.
+        game.take_tool(Tool::Crossover);
+        click(&mut game, DVec2::new(-300.0, -4.0));
+        assert_eq!(game.session.world.network.diamonds.len(), 1);
+
+        // Signals face the way trains run on each track.
+        game.take_tool(Tool::Signal);
+        click(&mut game, DVec2::new(100.0, -3.0));
+        click(&mut game, DVec2::new(100.0, 13.0));
+        let network = &game.session.world.network;
+        let ways: Vec<f64> = network
+            .signals()
+            .map(|(post, _)| network.nodes[&post.node].out(post.ahead).x)
+            .collect();
+        assert_eq!(ways.len(), 2, "{:?}", game.notices);
+        assert!(ways[0] * ways[1] < -0.9, "{ways:?}");
+        // Another kind takes its place; the same kind again takes it away.
+        game.settings.signal = SignalKind::Junction;
+        let post = post_at(network, network.signals().next().unwrap().0);
+        click(&mut game, post);
+        let kinds = |game: &Game| -> Vec<SignalKind> {
+            let signals = game.session.world.network.signals();
+            signals.map(|(_, signal)| signal.kind).collect()
+        };
+        assert_eq!(kinds(&game), [SignalKind::Junction, SignalKind::Block]);
+        click(&mut game, post);
+        assert_eq!(kinds(&game), [SignalKind::Block]);
+        assert!(!game.marks().is_empty());
+        // The tool that takes track up takes signals too.
+        let network = &game.session.world.network;
+        let post = post_at(network, network.signals().next().unwrap().0);
+        game.take_tool(Tool::Remove);
+        click(&mut game, post);
+        assert_eq!(kinds(&game), []);
     }
 
     #[test]

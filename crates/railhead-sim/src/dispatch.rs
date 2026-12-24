@@ -101,6 +101,13 @@ pub fn next_station(network: &Network, leg: Leg) -> Option<StationId> {
     network.segments[&legs.last()?.segment].station
 }
 
+/// Whether a train that goes on along `leg` comes to `station` without turning.
+#[must_use]
+pub fn is_ahead(network: &Network, leg: Leg, station: StationId) -> bool {
+    let target = |id| is_platform_of(network, id, station);
+    way(network, &[leg], target, |_| false, true).is_some()
+}
+
 fn is_platform_of(network: &Network, segment: SegmentId, station: StationId) -> bool {
     network.segments[&segment].station == Some(station)
 }

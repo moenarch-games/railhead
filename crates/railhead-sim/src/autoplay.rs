@@ -275,7 +275,7 @@ pub fn double_line(session: &mut Session, line: &[DVec2]) -> Result<(), Refusal>
             match session.world.plan(&second) {
                 Ok(_) => {
                     let mut trial = session.clone();
-                    if trial.apply(second).is_ok() && signal_both(&mut trial, *place) {
+                    if trial.apply(second).is_ok() && signal_both(&mut trial, line) {
                         *session = trial;
                         return Ok(());
                     }
@@ -291,12 +291,25 @@ pub fn double_line(session: &mut Session, line: &[DVec2]) -> Result<(), Refusal>
     Err(refusal)
 }
 
-/// Places signals along both of two tracks, each for the way trains run there.
-fn signal_both(session: &mut Session, place: DVec2) -> bool {
+/// Places signals along both of two tracks, each for the way trains run there, where the most of
+/// them lies between two crossovers. Beside a platform trains run both ways up to the crossover.
+fn signal_both(session: &mut Session, line: &[DVec2]) -> bool {
     let network = &session.world.network;
-    let Some(first) = network.nearest(place, 1.0) else {
+    let run = |place: &DVec2| -> Option<f64> {
+        let at = network.nearest(*place, 1.0)?;
+        network.segments[&at.segment].running?;
+        let legs = network.plain_track(at.segment, f64::INFINITY, true);
+        Some(
+            legs.iter()
+                .map(|leg| network.segments[&leg.segment].length())
+                .sum(),
+        )
+    };
+    let lengths = line.iter().filter_map(|place| Some((*place, run(place)?)));
+    let Some((place, _)) = lengths.max_by(|a, b| a.1.total_cmp(&b.1)) else {
         return false;
     };
+    let first = network.nearest(place, 1.0).expect("just found");
     let aside = perp(network.segments[&first.segment].path.at(first.along).1) * SPACING;
     let mut places = vec![place];
     places.extend([place + aside, place - aside]);
