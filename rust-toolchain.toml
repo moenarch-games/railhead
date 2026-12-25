@@ -1,3 +1,4 @@
+# CI's Cargo cache is keyed by this file, the manifests and Cargo.lock: a change here starts it anew.
 [toolchain]
 channel = "stable"
 profile = "minimal"

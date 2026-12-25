@@ -19,9 +19,10 @@ jobs:
       cache_bun: false
       cache_cargo: true
       # Share one target directory between Clippy, tests and the native build.
-      # Rust cache restores intermediate compilation outputs across runs.
+      # The cache is this job's alone: every job of this reusable workflow computes the same key and
+      # the first to finish saves it, so a second one that caches would save its few files for this one.
       concurrency_group: ${{ github.workflow }}-${{ github.ref }}-native
-      cancel_in_progress: true
+      cancel_in_progress: ${{ github.event_name == 'pull_request' }}
       # kira's cpal output (ALSA) on Linux.
       apt_packages: libasound2-dev
       format_command: cargo fmt --all -- --check
@@ -41,9 +42,9 @@ jobs:
       node_version: ""
       install_command: ""
       cache_bun: false
-      cache_cargo: true
+      cache_cargo: false
       concurrency_group: ${{ github.workflow }}-${{ github.ref }}-wasm
-      cancel_in_progress: true
+      cancel_in_progress: ${{ github.event_name == 'pull_request' }}
       # Independent target; run alongside native lint/tests/build instead of at their end.
       build_command: cargo check --workspace --lib --target wasm32-unknown-unknown --locked
       artifact_paths: ""
