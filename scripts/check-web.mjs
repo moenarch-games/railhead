@@ -53,28 +53,30 @@ try {
   await page.goto(url);
   await page.waitForSelector("body[data-ready]", { timeout: 90_000 });
   console.log(`ready after ${Date.now() - begun} ms`);
-  // Frames take long on the CPU, and input counts in the frame after it: wait for frames, not time.
+  // Frames take seconds on the CPU, and the game takes all input up to a frame in that frame: wait
+  // for one frame after each input, not for time. What is built is counted in the end, so an input
+  // that got lost fails the check.
   const frames = (count) => page.evaluate((count) => new Promise((done) => {
     const next = () => count-- > 0 ? requestAnimationFrame(next) : done();
     next();
   }), count);
   const picture = async (name) => {
-    await frames(3);
+    await frames(2);
     console.log(`${name} after ${Date.now() - begun} ms`);
     await page.screenshot({ path: join(output, `${name}.png`), timeout: 90_000 });
   };
   await picture("title");
   const click = async (x, y) => {
     await page.mouse.move(x, y);
-    await frames(2);
+    await frames(1);
     await page.mouse.down();
-    await frames(2);
+    await frames(1);
     await page.mouse.up();
-    await frames(3);
+    await frames(1);
   };
   const press = async (key) => {
     await page.keyboard.press(key, { delay: 50 });
-    await frames(3);
+    await frames(1);
   };
   await click(640, 461);
   await picture("play");
