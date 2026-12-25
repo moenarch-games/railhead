@@ -1,10 +1,13 @@
 // Opens web/dist (or a URL) in headless Chromium, starts a game, and writes pictures of it.
 //
-//   node scripts/check-web.mjs PLAYWRIGHT_DIRECTORY OUTPUT_DIRECTORY [URL]
+//   node scripts/check-web.mjs PLAYWRIGHT_DIRECTORY OUTPUT_DIRECTORY [URL] [--half 1|2]
 //
 // With target/shots/game.json, which the client's --screenshot writes, it then goes on with that
 // game and builds in it: a tunnel, a line over another one, a bridge, track with a second one beside
 // it, and a signal.
+//
+// `--half` makes only the first half, up to the bridge, or only the second, which goes on with
+// target/shots/half.json, where the bridge stands: CI makes them side by side.
 //
 // Fails if the page reports an error or never draws. Chromium has no WebGPU here, so this looks at
 // the WebGL 2 page, drawn on the CPU.
@@ -12,9 +15,14 @@ import { createServer } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { extname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 
-const [playwright, output, given] = process.argv.slice(2);
-if (!output) throw new Error("usage: check-web.mjs PLAYWRIGHT_DIRECTORY OUTPUT_DIRECTORY [URL]");
+const { values, positionals } = parseArgs({ options: { half: { type: "string" } }, allowPositionals: true });
+const [playwright, output, given] = positionals;
+const { half } = values;
+if (!output || !["1", "2", undefined].includes(half)) {
+  throw new Error("usage: check-web.mjs PLAYWRIGHT_DIRECTORY OUTPUT_DIRECTORY [URL] [--half 1|2]");
+}
 const { chromium } = createRequire(join(resolve(playwright), "x.js"))("playwright-core");
 await mkdir(output, { recursive: true });
 
@@ -53,33 +61,39 @@ try {
   await page.goto(url);
   await page.waitForSelector("body[data-ready]", { timeout: 90_000 });
   console.log(`ready after ${Date.now() - begun} ms`);
-  // Frames take long on the CPU, and input counts in the frame after it: wait for frames, not time.
+  // Frames take seconds on the CPU, and the game takes all input up to a frame in that frame: wait
+  // for one frame after each input, not for time. What is built is counted in the end, so an input
+  // that got lost fails the check.
   const frames = (count) => page.evaluate((count) => new Promise((done) => {
     const next = () => count-- > 0 ? requestAnimationFrame(next) : done();
     next();
   }), count);
   const picture = async (name) => {
-    await frames(3);
+    await frames(2);
     console.log(`${name} after ${Date.now() - begun} ms`);
     await page.screenshot({ path: join(output, `${name}.png`), timeout: 90_000 });
   };
   await picture("title");
   const click = async (x, y) => {
     await page.mouse.move(x, y);
-    await frames(2);
+    await frames(1);
     await page.mouse.down();
-    await frames(2);
+    await frames(1);
     await page.mouse.up();
-    await frames(3);
+    await frames(1);
   };
   const press = async (key) => {
     await page.keyboard.press(key, { delay: 50 });
-    await frames(3);
+    await frames(1);
   };
-  await click(640, 461);
-  await picture("play");
+  if (half !== "2") {
+    await click(640, 461);
+    await picture("play");
+  }
   const shots = join(root, "../../target/shots");
-  const save = await readFile(join(shots, "game.json"), "utf8").catch(() => null);
+  const begins = half === "2" ? "half.json" : "game.json";
+  const save = await readFile(join(shots, begins), "utf8").catch(() => null);
+  if (half && !save) throw new Error(`no ${begins} in ${shots}`);
   if (save) {
     await page.goto("about:blank");
     await page.goto(url);
@@ -105,28 +119,32 @@ try {
       expected[kind] = (expected[kind] ?? count(save, kind)) + 1;
     };
     const expected = {};
-    // Through the hills by the player's word; pressed twice more, the choice is back where it began.
-    await press("KeyT");
-    await press("KeyU");
-    await build("KeyT", "tunnel", "LayTrack", places.tunnel);
-    await press("KeyU");
-    await press("KeyU");
-    await press("Escape");
-    await build("KeyT", "over", "LayTrack", places.over);
-    await press("Escape");
-    await build("KeyT", "bridge", "LayTrack", places.bridge);
-    await press("Escape");
-    await build("KeyT", "track", "LayTrack", places.track);
-    await press("Escape");
-    // The second track beside a part of the line, as the places were found.
-    await press("KeyN");
-    await press("KeyO");
-    await build("KeyN", "second", "LaySecond", places.second && [places.second]);
-    await build("KeyF", "signal", "PlaceSignal", places.signal && [places.signal]);
-    await press("Escape");
-    await press("KeyV");
-    await picture("traffic");
-    await press("KeyV");
+    if (half !== "2") {
+      // Through the hills by the player's word; pressed twice more, the choice is back where it began.
+      await press("KeyT");
+      await press("KeyU");
+      await build("KeyT", "tunnel", "LayTrack", places.tunnel);
+      await press("KeyU");
+      await press("KeyU");
+      await press("Escape");
+      await build("KeyT", "over", "LayTrack", places.over);
+      await press("Escape");
+      await build("KeyT", "bridge", "LayTrack", places.bridge);
+      await press("Escape");
+    }
+    if (half !== "1") {
+      await build("KeyT", "track", "LayTrack", places.track);
+      await press("Escape");
+      // The second track beside a part of the line, as the places were found.
+      await press("KeyN");
+      await press("KeyO");
+      await build("KeyN", "second", "LaySecond", places.second && [places.second]);
+      await build("KeyF", "signal", "PlaceSignal", places.signal && [places.signal]);
+      await press("Escape");
+      await press("KeyV");
+      await picture("traffic");
+      await press("KeyV");
+    }
     // The menu, and back to the game.
     await click(1227, 33);
     await click(640, 392);
@@ -134,11 +152,13 @@ try {
     for (const [kind, wanted] of Object.entries(expected)) {
       if (count(saved, kind) !== wanted) problems.push(`${kind}: ${count(saved, kind)}, not ${wanted}`);
     }
-    await press("Escape");
-    await press("Digit1");
-    await click(1100, 118);
-    await frames(12);
-    await picture("train");
+    if (half !== "1") {
+      await press("Escape");
+      await press("Digit1");
+      await click(1100, 118);
+      await frames(12);
+      await picture("train");
+    }
   }
   const failure = await page.textContent("#failure");
   if (failure) problems.push(failure);

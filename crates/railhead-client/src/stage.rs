@@ -61,8 +61,9 @@ fn lay([from, to]: [Anchor; 2], course: Course) -> Command {
 
 /// Where `scripts/check-web.mjs` clicks, in a frame of 1280 by 720 as the game opens, to build
 /// one after the other: a tunnel, asked for, a line over another, a bridge, a piece of track, the
-/// second track beside it and a signal on it.
-fn clicks(session: &Session) -> serde_json::Value {
+/// second track beside it and a signal on it. With them the game as it is once the bridge stands,
+/// where the second half of the check begins.
+fn clicks(session: &Session) -> (serde_json::Value, Session) {
     const FRAME: Vec2 = Vec2::new(1280.0, 720.0);
     let mut game = Game::new(session.world.seed);
     game.session = session.clone();
@@ -126,14 +127,16 @@ fn clicks(session: &Session) -> serde_json::Value {
     let bridge = track(&mut game, moves.as_flattened(), |world, survey| {
         survey.bridges.len() == 1 && world.network.hits(&survey.path, &[]).is_empty()
     });
+    let half = game.session.clone();
     let track = track(&mut game, &[Vec2::X * 150.0], |_, survey| {
         survey.bridges.is_empty()
     });
     let second = build(&mut game, Tool::Second);
     let signal = build(&mut game, Tool::Signal);
-    serde_json::json!({
+    let places = serde_json::json!({
         "tunnel": tunnel, "over": over, "bridge": bridge, "track": track, "second": second, "signal": signal,
-    })
+    });
+    (places, half)
 }
 
 /// Lets the scripted player run the company for half a year.
@@ -832,11 +835,12 @@ pub fn pictures(
         },
     );
     run(&mut rich);
-    let record = serde_json::to_string(&rich.record());
-    record.map_err(|error| error.to_string()).and_then(|text| {
-        std::fs::write(directory.join("game.json"), text).map_err(|error| error.to_string())
-    })?;
-    std::fs::write(directory.join("clicks.json"), clicks(&rich).to_string())
+    let (places, half) = clicks(&rich);
+    for (name, session) in [("game.json", &rich), ("half.json", &half)] {
+        let text = serde_json::to_string(&session.record()).map_err(|error| error.to_string())?;
+        std::fs::write(directory.join(name), text).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(directory.join("clicks.json"), places.to_string())
         .map_err(|error| error.to_string())?;
     let mut busy = false;
     for (index, name) in PICTURES.into_iter().enumerate() {
