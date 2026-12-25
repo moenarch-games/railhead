@@ -23,9 +23,19 @@ A railway building and management game for desktop and browser. The README has h
 
 ## Checks
 
+Before a push, run here:
+
+- `cargo fmt --all -- --check`
+- `cargo clippy` and `cargo test --locked` for what changed: `-p railhead-sim` or `-p railhead-client`, and a test's name where one covers it
 - `scripts/fetch-kit.sh` once, and after the pin changes: the client and its tests need the models
-- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, `cargo test --workspace --locked`
-- `scripts/cross-build-hashes.sh` after a change to the simulation
+
+CI (`Validate`) runs these on every pull request. Run one here only to reproduce a failure, with `heavy` in front:
+
+- `rust`: `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, `cargo test --workspace --all-features --locked`, and `scripts/cross-build-hashes.sh`, the same session on native and wasm32
+- `wasm`: `cargo check --workspace --lib --target wasm32-unknown-unknown --locked`
+- `browser`: `scripts/build-web.sh`, `cargo run -p railhead-client -- --screenshot target/shots --only title`, which writes the game the check goes on with, then `node scripts/check-web.mjs PLAYWRIGHT_DIRECTORY target/web-shots [URL]`: a game is started and built in. It reaches WebGL 2 only; headless Chromium has no WebGPU. Its pictures are the run's artifact `web-check`: `gh run download RUN -n web-check`. Look at them after a change to the page
+
+Tools for looking at a result, started with `heavy` here:
+
 - `cargo run --release -p railhead-sim --example balance -- 1 40` after a change to prices, rates or the scenario: the scripted player should still win on nearly all seeds and not at once; `--example play -- SEED…` tells one game, `--example offers -- SEED…` the lines it finds. Judge a change on seeds it was not made for, such as 101 to 200; five maps more or less in a hundred are chance
 - `cargo run -p railhead-client -- --screenshot target/shots` after a change to what is drawn, and look at the pictures. `WGPU_FORCE_FALLBACK_ADAPTER=1` draws on the CPU
-- `scripts/build-web.sh`, then `node scripts/check-web.mjs PLAYWRIGHT_DIRECTORY target/web-shots [URL]` after a change to the browser's side. It reaches WebGL 2 only; headless Chromium has no WebGPU here
