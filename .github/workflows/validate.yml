@@ -11,7 +11,7 @@ jobs:
     permissions:
       contents: read
       packages: read
-    uses: moritzbrantner/reusable-workflows/.github/workflows/validate-repo.yml@d6e2fe0d4f9decc88a0073a317cf3efbe12ee6d6
+    uses: moritzbrantner/reusable-workflows/.github/workflows/validate-repo.yml@805e17fed9fd6ebe1fbe22a818bfc7c9209b735f # main
     with:
       bun_version: ""
       node_version: ""
@@ -36,7 +36,7 @@ jobs:
     permissions:
       contents: read
       packages: read
-    uses: moritzbrantner/reusable-workflows/.github/workflows/validate-repo.yml@d6e2fe0d4f9decc88a0073a317cf3efbe12ee6d6
+    uses: moritzbrantner/reusable-workflows/.github/workflows/validate-repo.yml@805e17fed9fd6ebe1fbe22a818bfc7c9209b735f # main
     with:
       bun_version: ""
       node_version: ""
@@ -158,7 +158,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: moritzbrantner/reusable-workflows/.github/actions/merge-ready@d6e2fe0d4f9decc88a0073a317cf3efbe12ee6d6
+      - uses: moritzbrantner/reusable-workflows/.github/actions/merge-ready@805e17fed9fd6ebe1fbe22a818bfc7c9209b735f # main
         with:
           needs: ${{ toJSON(needs) }}
           required: '["rust", "wasm", "page", "stage", "browser"]'
