@@ -11,7 +11,7 @@ use railhead_sim::survey::Survey;
 use railhead_sim::terrain::{MAP_SIZE, Terrain};
 use railhead_sim::track::{Network, Segment, SegmentId, StationId, TrainId};
 use railhead_sim::traffic::Aspect;
-use railhead_sim::train::{Doing, ENGINE_LENGTH, TICKS_PER_SECOND, Train, WAGON_LENGTH};
+use railhead_sim::train::{Doing, ENGINE_LENGTH, Engine, TICKS_PER_SECOND, Train, WAGON_LENGTH};
 use railhead_sim::world::{Platform, World};
 use render_engine::material::{AlphaMode, Sampler, StandardMaterial, TextureData};
 use render_engine::mesh::MeshData;
@@ -32,6 +32,9 @@ use crate::ui::rgb;
 
 /// Metres of track in one mesh, so that what is out of sight is not drawn.
 const PIECE: f64 = 160.0;
+/// What the green of the kit's engine is multiplied by for the other two kinds.
+const GOODS_PAINT: Vec3 = Vec3::new(0.35, 0.22, 0.3);
+const EXPRESS_PAINT: Vec3 = Vec3::new(4.0, 0.35, 0.45);
 /// The part of an engine's length that is its tender.
 const TENDER_LENGTH: f64 = 9.0;
 /// What a station keeps free of its platform at each end, for the ramp and the water tower.
@@ -686,7 +689,7 @@ impl View {
                 train.locate(&sim.network, (train.front - back - from_front).max(0.0));
             sim.network.segments[&leg.segment].is_tunnel(along)
         };
-        let mut show = |name: &str, (middle, mut place): (f64, Mat4)| {
+        let mut show = |name: &str, (middle, mut place): (f64, Mat4), tint: Vec3| {
             let model = self.kit.get(name);
             if buried(middle) {
                 let at = place.w_axis;
@@ -698,20 +701,32 @@ impl View {
                     ..seen(&model, place, self.eye)
                 });
             } else {
-                shown.push(seen(&model, place, self.eye));
+                let mut instance = seen(&model, place, self.eye);
+                instance.appearance.tint = tint;
+                shown.push(instance);
             }
         };
-        show(kit::ENGINE, vehicle(0.0, ENGINE_LENGTH - TENDER_LENGTH));
+        let paint = match train.engine {
+            Engine::Tank => Vec3::ONE,
+            Engine::Goods => GOODS_PAINT,
+            Engine::Express => EXPRESS_PAINT,
+        };
+        show(
+            kit::ENGINE,
+            vehicle(0.0, ENGINE_LENGTH - TENDER_LENGTH),
+            paint,
+        );
         show(
             kit::TENDER,
             vehicle(ENGINE_LENGTH - TENDER_LENGTH, TENDER_LENGTH),
+            paint,
         );
         for (index, wagon) in train.wagons.iter().enumerate() {
             let place = vehicle(ENGINE_LENGTH + WAGON_LENGTH * index as f64, WAGON_LENGTH);
-            show(kit::wagon(*wagon), place);
+            show(kit::wagon(*wagon), place, Vec3::ONE);
             let load = train.loads[index].as_ref();
             if let Some(name) = load.and_then(|load| kit::load(load.cargo)) {
-                show(name, place);
+                show(name, place, Vec3::ONE);
             }
         }
     }

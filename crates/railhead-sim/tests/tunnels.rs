@@ -14,6 +14,7 @@ use railhead_sim::survey::{MAX_EARTH, Money, POUND, Refusal, Survey};
 use railhead_sim::terrain::Terrain;
 use railhead_sim::track::{SegmentId, Spot, StationId};
 use railhead_sim::traffic::Aspect;
+use railhead_sim::train::Engine;
 use railhead_sim::tunnel::{self, Through};
 use railhead_sim::world::{MONTH, World};
 
@@ -220,7 +221,13 @@ fn trains_run_through_a_tunnel_and_the_queries_find_them_there() {
     };
     assert_eq!(refused(signal), Refusal::InATunnel);
 
-    let train = add_train(&mut session, &[Wagon::Hopper; 5], &[stop(west), stop(east)]).unwrap();
+    let train = add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 5],
+        &[stop(west), stop(east)],
+    )
+    .unwrap();
     let (bore, tunnel) = session.world.bores().next().unwrap();
     let length = tunnel.length();
     let (mut hidden, mut whole) = (0, false);
@@ -292,7 +299,12 @@ fn a_tunnel_gets_a_second_bore_and_signals() {
         .collect();
     assert!(posts.len() >= 2, "{posts:?}");
     for _ in 0..3 {
-        let _ = add_train(&mut session, &[Wagon::Hopper; 4], &[stop(west), stop(east)]);
+        let _ = add_train(
+            &mut session,
+            Engine::Tank,
+            &[Wagon::Hopper; 4],
+            &[stop(west), stop(east)],
+        );
         for _ in 0..MONTH {
             session.world.tick();
         }
@@ -391,7 +403,13 @@ fn through_the_hill_is_shorter_and_flatter_and_earns_more_than_round_it() {
         let network = &session.world.network;
         let length: f64 = network.segments.values().map(|s| s.length()).sum();
         let climb: f64 = network.segments.values().map(|s| s.profile.climb()).sum();
-        add_train(session, &[Wagon::Hopper; 6], &[stop(west), stop(east)]).unwrap();
+        add_train(
+            session,
+            Engine::Tank,
+            &[Wagon::Hopper; 6],
+            &[stop(west), stop(east)],
+        )
+        .unwrap();
         for _ in 0..36 * MONTH {
             session.world.tick();
         }

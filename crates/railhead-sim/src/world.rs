@@ -6,6 +6,7 @@ use glam::DVec2;
 
 use crate::build::Works;
 use crate::cargo::{Cargo, PerCargo, Wagon};
+use crate::command::Order;
 use crate::dispatch::{self, Answer, Holders, Seat};
 use crate::hash::Hasher;
 use crate::places::{Site, SiteKind, settle};
@@ -14,7 +15,9 @@ use crate::survey::{Money, POUND, Refusal};
 use crate::terrain::Terrain;
 use crate::track::{Leg, Network, NodeId, SegmentId, StationId, TrainId};
 use crate::traffic::{self, Month};
-use crate::train::{Account, Doing, Hold, Load, Stop, TICKS_PER_SECOND, Train, price_of};
+use crate::train::{
+    Account, Doing, Engine, Hold, Load, Stop, TICKS_PER_SECOND, Train, Trip, price_of,
+};
 
 /// How far a station serves the land around it.
 pub const REACH: f64 = 330.0;
@@ -22,8 +25,6 @@ pub const REACH: f64 = 330.0;
 pub const ROOM: f64 = 240.0;
 /// Ticks in a month on the calendar: a minute at normal speed.
 pub const MONTH: u64 = 60 * TICKS_PER_SECOND as u64;
-/// The share of what waits that gives up every month.
-const SPOILS: f64 = 0.12;
 /// Units a train loads in a second.
 const LOADING: u32 = 6;
 /// The least time a train stands in a station, in seconds.
@@ -31,10 +32,9 @@ const DWELL: u64 = 8;
 /// How long a train waits before the player is told, in seconds.
 const PATIENT: u64 = 90;
 
-/// Upkeep a month: for a metre of track, a station, a train, and the office.
+/// Upkeep a month: for a metre of track, a station and the office.
 const TRACK_UPKEEP: f64 = 0.22 * POUND as f64;
 const STATION_UPKEEP: Money = 90 * POUND;
-const TRAIN_UPKEEP: Money = 160 * POUND;
 const OFFICE: Money = 250 * POUND;
 /// Debt beyond which no bank waits.
 const DEBT_LIMIT: Money = -60_000 * POUND;
@@ -111,6 +111,22 @@ pub enum Event {
     InDebt {
         months_left: u32,
     },
+    /// A second track that waited for a train is laid, or cannot be laid any more.
+    Laid {
+        at: DVec2,
+    },
+    NotLaid {
+        at: DVec2,
+        why: Refusal,
+    },
+    /// A place sends a quarter more than when it last did so.
+    Grown {
+        site: usize,
+    },
+    /// Less than half of what a place sends is fetched, and it begins to send less.
+    Neglected {
+        site: usize,
+    },
     NewYear {
         year: u32,
         profit: Money,
@@ -138,11 +154,13 @@ pub struct World {
     pub months: Vec<Month>,
     /// The seconds trains have waited before each node, this month and the last.
     pub waits: [BTreeMap<NodeId, u32>; 2],
+    /// Second tracks that wait for a train to make way.
+    pub orders: Vec<Order>,
     months_in_debt: u32,
     /// Steam not yet charged, a fraction of the smallest coin for each train.
     steam: BTreeMap<TrainId, f64>,
     next: u32,
-    events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
 }
 
 impl World {
@@ -171,6 +189,7 @@ impl World {
             outcome: Outcome::Open,
             month: Month::default(),
             months: Vec::new(),
+            orders: Vec::new(),
             waits: Default::default(),
             months_in_debt: 0,
             steam: BTreeMap::new(),
@@ -459,7 +478,7 @@ impl World {
         }
     }
 
-    pub(crate) fn add_train(&mut self, station: StationId, wagons: &[Wagon]) {
+    pub(crate) fn add_train(&mut self, station: StationId, engine: Engine, wagons: &[Wagon]) {
         let id = TrainId(self.fresh());
         let segment = self.free_platform(&self.stations[&station]);
         let segment = segment.expect("a platform is free");
@@ -473,6 +492,7 @@ impl World {
         self.network.epoch += 1;
         let mut train = Train {
             name: format!("No. {}", self.trains.len() + 1),
+            engine,
             wagons: wagons.to_vec(),
             loads: vec![None; wagons.len()],
             route: Vec::new(),
@@ -492,6 +512,9 @@ impl World {
             speed: 0.0,
             year: Account::default(),
             total: Account::default(),
+            ordered: None,
+            trip: None,
+            burnt: 0.0,
             refuge: None,
             locked: false,
             locking: 0,
@@ -518,6 +541,9 @@ impl World {
             return;
         }
         self.tick += 1;
+        if !self.orders.is_empty() {
+            self.work_off();
+        }
         let ids: Vec<TrainId> = self.trains.keys().copied().collect();
         for id in ids {
             self.step_train(id);
@@ -575,6 +601,7 @@ impl World {
         }
         let steam = train.run(&mut self.network, id, halt);
         *self.steam.entry(id).or_default() += steam;
+        train.burnt += steam;
         if self.is_bound_in(train) && train.speed < 0.5 && halt - train.front < 0.6 {
             self.arrive(train, id);
         }
@@ -661,7 +688,7 @@ impl World {
         train.asked = None;
         train.hold = None;
         let here = &self.stations[&station];
-        let mut paid = BTreeMap::<Cargo, (u32, Money)>::new();
+        let mut paid = BTreeMap::<Cargo, Trip>::new();
         for slot in &mut train.loads {
             let Some(load) = *slot else { continue };
             // A station that has been removed since still counts from where it is not: unpaid.
@@ -669,16 +696,29 @@ impl World {
             if load.origin != station && self.takes(here, load.cargo, origin) {
                 let seconds = (self.tick - load.since) as f64 / f64::from(TICKS_PER_SECOND);
                 let distance = origin.map_or(0.0, |origin| origin.at.distance(here.at));
-                let entry = paid.entry(load.cargo).or_default();
-                entry.0 += load.units;
-                entry.1 += load.cargo.payment(load.units, distance, seconds);
+                let trip = paid.entry(load.cargo).or_insert(Trip {
+                    cargo: load.cargo,
+                    units: 0,
+                    paid: 0,
+                    distance,
+                    seconds,
+                    steam: 0,
+                });
+                trip.units += load.units;
+                trip.paid += load.cargo.payment(load.units, distance, seconds);
                 *slot = None;
             } else if !self.wanted(train.route.iter(), station, load.cargo, origin) {
                 *slot = None;
             }
         }
+        train.take_order();
         let serves = here.serves.clone();
-        for (cargo, (units, money)) in paid {
+        if let Some(trip) = paid.values().max_by_key(|trip| trip.paid) {
+            let steam = std::mem::take(&mut train.burnt) as Money;
+            train.trip = Some(Trip { steam, ..*trip });
+        }
+        for (cargo, trip) in paid {
+            let (units, money) = (trip.units, trip.paid);
             if let Some((index, _)) = serves
                 .iter()
                 .find(|(index, _)| self.sites[*index].accepts(cargo))
@@ -689,8 +729,10 @@ impl World {
             self.books.last_mut().expect("a year is open").earned[cargo.index()] += money;
             train.year.earned += money;
             train.total.earned += money;
-            train.month.carried += units;
-            self.month.carried += units;
+            for month in [&mut train.month, &mut self.month] {
+                month.carried += units;
+                month.earned += money;
+            }
             self.events.push(Event::Paid {
                 train: id,
                 station,
@@ -720,7 +762,8 @@ impl World {
             return false;
         };
         let mut room = LOADING;
-        let mut waiting = station.waiting;
+        let before = station.waiting;
+        let mut waiting = before;
         for cargo in Cargo::ALL {
             if waiting[cargo.index()] < 1.0
                 || !self.wanted(train.route.iter(), id, cargo, Some(station))
@@ -749,8 +792,27 @@ impl World {
                 room -= more;
             }
         }
-        self.stations.get_mut(&id).expect("known station").waiting = waiting;
-        room < LOADING
+        let station = self.stations.get_mut(&id).expect("known station");
+        station.waiting = waiting;
+        if room == LOADING {
+            return false;
+        }
+        // The places the station serves have so much more fetched, each its part.
+        for cargo in Cargo::ALL {
+            let units = before[cargo.index()] - waiting[cargo.index()];
+            let part = |(index, share): &(usize, f64)| match self.sites[*index].makes() {
+                Some((made, amount)) if made == cargo => amount * share,
+                _ => 0.0,
+            };
+            let parts: Vec<f64> = station.serves.iter().map(part).collect();
+            let all: f64 = parts.iter().sum();
+            for ((index, _), part) in station.serves.iter().zip(parts) {
+                if units > 0.0 && part > 0.0 {
+                    self.sites[*index].service.fetch(units * part / all);
+                }
+            }
+        }
+        true
     }
 
     /// Whether the train still waits here for a full load.
@@ -814,22 +876,43 @@ impl World {
             station.waiting[cargo.index()] += units;
         }
         for (station, comes) in self.stations.values_mut().zip(comes) {
-            for (amount, comes) in station.waiting.iter_mut().zip(comes) {
-                *amount = (*amount - *amount * SPOILS / seconds + comes).min(ROOM);
+            for (cargo, comes) in Cargo::ALL.into_iter().zip(comes) {
+                let amount = &mut station.waiting[cargo.index()];
+                *amount = (*amount - *amount * cargo.spoils() / seconds + comes).min(ROOM);
             }
         }
     }
 
     fn close_month(&mut self) {
+        for (id, train) in &mut self.trains {
+            let steam = self.steam.get(id).copied().unwrap_or(0.0) as Money;
+            let spent = steam + train.engine.upkeep();
+            train.month.spent += spent;
+            self.month.spent += spent;
+        }
         traffic::close_month(self);
+        for (index, site) in self.sites.iter_mut().enumerate() {
+            let (before, custom) = (site.growth().sum(), site.service.custom);
+            site.service.close_month();
+            let growth = site.growth().sum();
+            site.service.change(growth);
+            let quarters = |custom: f64| (custom * 4.0 + 1e-9).floor();
+            if quarters(site.service.custom) > quarters(custom) && custom >= 1.0 {
+                self.events.push(Event::Grown { site: index });
+            }
+            if growth < 0.0 && before >= 0.0 {
+                self.events.push(Event::Neglected { site: index });
+            }
+        }
         let year = self.books.last_mut().expect("a year is open");
         for (id, train) in &mut self.trains {
             let steam = self.steam.remove(id).unwrap_or(0.0) as Money;
             year.steam += steam;
-            year.upkeep += TRAIN_UPKEEP;
-            train.year.spent += steam + TRAIN_UPKEEP;
-            train.total.spent += steam + TRAIN_UPKEEP;
-            self.cash -= steam + TRAIN_UPKEEP;
+            let upkeep = train.engine.upkeep();
+            year.upkeep += upkeep;
+            train.year.spent += steam + upkeep;
+            train.total.spent += steam + upkeep;
+            self.cash -= steam + upkeep;
         }
         // What a train sold this month burnt is written off.
         self.steam.clear();
@@ -891,7 +974,7 @@ impl World {
         let trains: Money = self
             .trains
             .values()
-            .map(|train| price_of(&train.wagons))
+            .map(|train| price_of(train.make().0, train.make().1))
             .sum();
         let track: Money = self
             .network
@@ -912,6 +995,7 @@ impl World {
         hasher.word(self.cash as u64);
         hasher.word(self.profit() as u64);
         hasher.word(self.outcome as u64);
+        hasher.word(self.orders.len() as u64);
         hasher.real(self.land.water_level());
         self.network.digest(&mut hasher);
         for site in &self.sites {
@@ -919,6 +1003,7 @@ impl World {
             hasher.real(site.at.y);
             let kept = site.made.iter().chain(&site.stock);
             kept.for_each(|amount| hasher.real(*amount));
+            site.service.digest(&mut hasher);
         }
         for (id, station) in &self.stations {
             hasher.word(u64::from(id.0));

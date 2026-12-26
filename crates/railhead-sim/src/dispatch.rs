@@ -89,8 +89,14 @@ fn way(
 /// Whether some way leads from one of `starts` to the station.
 #[must_use]
 pub fn is_reachable(network: &Network, starts: &[Leg], station: StationId) -> bool {
+    route(network, starts, station).is_some()
+}
+
+/// The way a train takes from one of `starts` to the station while no other is on the line.
+#[must_use]
+pub fn route(network: &Network, starts: &[Leg], station: StationId) -> Option<Vec<Leg>> {
     let target = |id| is_platform_of(network, id, station);
-    way(network, starts, target, |_| false, true).is_some()
+    way(network, starts, target, |_| false, true)
 }
 
 /// The station a train that goes on along `leg` comes to first.

@@ -21,7 +21,7 @@ struct Played {
 fn play(seed: u64, scenario: Scenario, single: bool) -> Played {
     let mut session = Session::new(seed, scenario);
     let mut manager = Manager::default();
-    manager.single = single;
+    manager.plan.doubles = !single;
     while session.world.outcome == Outcome::Open {
         if session.world.tick.is_multiple_of(200) {
             manager.manage(&mut session);

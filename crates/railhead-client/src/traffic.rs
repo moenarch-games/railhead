@@ -2,6 +2,7 @@
 //! and where the railway is full.
 use std::collections::BTreeMap;
 
+use railhead_sim::survey::Money;
 use railhead_sim::track::{NodeId, StationId, TrainId};
 use railhead_sim::traffic::{Month, REMEMBERED, sum};
 use railhead_sim::train::{Doing, TICKS_PER_SECOND, Train, Why};
@@ -132,6 +133,12 @@ impl Line {
     pub fn carried(&self) -> f64 {
         f64::from(self.sum.carried) / self.months.max(1) as f64
     }
+
+    /// What it earns a month, less steam and what its trains cost.
+    #[must_use]
+    pub fn profit(&self) -> Money {
+        (self.sum.earned - self.sum.spent) / self.months.max(1) as Money
+    }
 }
 
 /// The lines by what they carry, most first.
@@ -167,7 +174,7 @@ pub fn lines(world: &World) -> Vec<Line> {
             months: 0,
         });
         // The open month counts as long as there is no other.
-        let (own, months) = match sum(&train.months, 3) {
+        let (own, months) = match sum(&train.months, 6) {
             (_, 0) => (train.month, 1),
             all => all,
         };

@@ -8,13 +8,14 @@ use railhead_sim::command::{Command, StationSite};
 use railhead_sim::compare::{Comparison, Way};
 use railhead_sim::crossing::Crossing;
 use railhead_sim::double::Crossover;
-use railhead_sim::places::Recipe;
+use railhead_sim::places::{Recipe, Site};
 use railhead_sim::scenario::Outcome;
+use railhead_sim::service;
 use railhead_sim::signal::SignalKind;
-use railhead_sim::survey::{MAX_EARTH, Refusal, Survey};
+use railhead_sim::survey::{MAX_EARTH, Survey};
 use railhead_sim::track::{StationId, TrainId};
 use railhead_sim::traffic::{Aspect, Bore, Month, sum};
-use railhead_sim::train::{Doing, MAX_WAGONS, Stop, price_of};
+use railhead_sim::train::{Doing, Engine, MAX_WAGONS, Stop, Train, Trip, price_of};
 use railhead_sim::tunnel::Through;
 use railhead_sim::world::{REACH, World};
 
@@ -370,13 +371,6 @@ fn beside_pointer(ui: &mut Ui, game: &Game) {
             if let Some(plan) = &game.dear {
                 lines.extend(track_lines(&plan.surveys));
             }
-            if matches!(
-                (command, refusal),
-                (Command::LaySecond { .. }, Refusal::TrainInTheWay)
-            ) {
-                let why = "It is on a loop that makes way for the second track: wait for it to go";
-                lines.push((why.into(), FADED));
-            }
         }
         Ok(plan) => {
             let price = match command {
@@ -386,6 +380,10 @@ fn beside_pointer(ui: &mut Ui, game: &Game) {
                 _ => pounds(plan.price),
             };
             lines.push((price, GREEN));
+            if !plan.clear.is_empty() {
+                let when = "A train is on the loop: laid and paid for as soon as it has left";
+                lines.push((when.into(), BRASS));
+            }
             if !matches!(command, Command::BuildStation(_)) {
                 lines.extend(track_lines(&plan.surveys));
             }
@@ -700,7 +698,11 @@ fn traffic_panel(ui: &mut Ui, game: &mut Game) {
             busy(share),
             Align::Right,
         );
-        let text = format!("{trains}, {:.0} units a month", line.carried());
+        let text = format!(
+            "{trains}, {:.0} units, {} a month",
+            line.carried(),
+            pounds(line.profit())
+        );
         ui.text(row, &text, 13.0, FADED, Align::Left);
     }
     area.row(4.0);
@@ -821,6 +823,12 @@ fn names(ui: &mut Ui, game: &mut Game) {
                 site.kind.recipe().map_or(String::new(), made)
             }
         };
+        let growth = site.growth().sum() * 100.0;
+        let does = if growth.abs() < 0.05 {
+            does
+        } else {
+            format!("{does}, {growth:+.1}% a month")
+        };
         tags.push((at, Chosen::Site(index), site.name.clone(), does));
     }
     let mut taken: Vec<Area> = Vec::new();
@@ -910,25 +918,24 @@ fn chosen(ui: &mut Ui, game: &mut Game) {
             let site = &world.sites[index];
             let about = match site.people {
                 0 => site.kind.name().to_string(),
-                people => format!("{}, {people} people", site.kind.name()),
+                _ => format!("{}, {:.0} people", site.kind.name(), site.population()),
             };
             let mut lines = Vec::new();
             if let Some((cargo, amount)) = site.makes() {
-                lines.push(format!(
-                    "Makes {amount:.0} {} a month",
-                    cargo.name().to_lowercase()
-                ));
+                let sends = format!("Sends {amount:.0} {} a month", lower(cargo));
+                lines.push((sends, PAPER));
             }
+            lines.extend(service_lines(site));
             match site.kind.recipe() {
                 Some(recipe) => lines.extend(recipe_lines(recipe, &site.stock)),
                 None if site.kind.takes().is_empty() => {}
-                None => lines.push(format!("Takes {}", list(site.kind.takes()))),
+                None => lines.push((format!("Takes {}", list(site.kind.takes())), FADED)),
             }
-            lines.push("A station within 330 m serves it.".into());
+            lines.push(("A station within 330 m serves it.".into(), FADED));
             let height = 86.0 + LINE * lines.len() as f32;
             let (mut area, closed) = side_panel(ui, height, &site.name, &about);
-            for line in lines {
-                ui.text(area.row(LINE), &line, 15.0, PAPER, Align::Left);
+            for (line, color) in lines {
+                ui.text(area.row(LINE), &line, 15.0, color, Align::Left);
             }
             closed
         }
@@ -944,20 +951,64 @@ fn chosen(ui: &mut Ui, game: &mut Game) {
     }
 }
 
+fn lower(cargo: Cargo) -> String {
+    cargo.name().to_lowercase()
+}
+
+/// How a place is served, and what that makes of it.
+fn service_lines(site: &Site) -> Vec<(String, u32)> {
+    let served = &site.service;
+    let percent = |share: f64| format!("{:+.1}%", share * 100.0);
+    let color = |share: f64| if share < 0.0 { RED } else { GREEN };
+    let growth = site.growth();
+    let mut lines = Vec::new();
+    if let Some((_, amount)) = site.makes() {
+        let enough = service::ENOUGH * 100.0;
+        if served.fetched() > 0.0 {
+            let fetched = served.fetched();
+            let share = (fetched / amount.max(1.0)).min(1.0) * 100.0;
+            let change = percent(growth.fetched);
+            let text = format!("Trains fetch {fetched:.0} of it, {share:.0}%: {change} a month");
+            lines.push((text, color(growth.fetched)));
+            lines.push((
+                format!("It sends more if over {enough:.0}% is fetched."),
+                FADED,
+            ));
+        } else {
+            lines.push(("No train fetches any of it yet".into(), FADED));
+        }
+    }
+    for cargo in site.wants() {
+        let (gets, need) = (served.brought(*cargo), service::need(site.population()));
+        let text = format!("{}: gets {gets:.0} of {need:.0} it wants", cargo.name());
+        let more = growth.goods[cargo.index()];
+        if more > 0.0 {
+            lines.push((format!("{text}: {}", percent(more)), GREEN));
+        } else {
+            lines.push((text, FADED));
+        }
+    }
+    let since = served.custom - 1.0;
+    if since.abs() >= 0.01 {
+        let text = format!("In all {} since the railway came", percent(since));
+        lines.push((text, color(since)));
+    }
+    lines
+}
+
 /// What an industry makes of deliveries, and what it has kept of them.
-fn recipe_lines(recipe: Recipe, stock: &PerCargo) -> Vec<String> {
-    let name = |cargo: Cargo| cargo.name().to_lowercase();
+fn recipe_lines(recipe: Recipe, stock: &PerCargo) -> Vec<(String, u32)> {
     let mut lines = vec![format!(
         "Makes {} from {}, {:.1} of each",
-        name(recipe.makes),
-        name(recipe.from),
+        lower(recipe.makes),
+        lower(recipe.from),
         recipe.share
     )];
     if let Some(helper) = recipe.with {
         lines.push(format!(
             "With {:.1} {} to each it makes {:.1}",
             helper.each,
-            name(helper.cargo),
+            lower(helper.cargo),
             helper.share
         ));
         lines.push(format!(
@@ -966,7 +1017,7 @@ fn recipe_lines(recipe: Recipe, stock: &PerCargo) -> Vec<String> {
             stock[helper.cargo.index()]
         ));
     }
-    lines
+    lines.into_iter().map(|line| (line, PAPER)).collect()
 }
 
 fn list(cargo: &[Cargo]) -> String {
@@ -1005,7 +1056,7 @@ fn station(ui: &mut Ui, game: &mut Game, id: StationId) -> bool {
     if !takes.is_empty() {
         lines.push((format!("Takes {}", list(&takes)), FADED));
     }
-    let height = 86.0 + LINE * lines.len() as f32 + 168.0;
+    let height = 86.0 + LINE * lines.len() as f32 + 226.0;
     let (mut area, closed) = side_panel(ui, height, &station.name, &about);
     for (line, color) in lines {
         ui.text(area.row(LINE), &line, 15.0, color, Align::Left);
@@ -1013,6 +1064,12 @@ fn station(ui: &mut Ui, game: &mut Game, id: StationId) -> bool {
     area.row(10.0);
     ui.text(area.row(LINE), "Buy a train here", 16.0, BRASS, Align::Left);
     area.row(4.0);
+    if let Some(engine) = engines(ui, area.row(28.0), game.engine) {
+        game.engine = engine;
+    }
+    let about = engine_line(game.engine);
+    ui.text(area.row(22.0), &about, 13.0, FADED, Align::Left);
+    area.row(8.0);
     let mut row = area.row(28.0);
     for kind in Wagon::ALL {
         if ui.button(row.column(56.0), kind.holds(), game.wagon == kind) {
@@ -1031,7 +1088,7 @@ fn station(ui: &mut Ui, game: &mut Game, id: StationId) -> bool {
         game.wagons = (game.wagons + 1).min(MAX_WAGONS);
     }
     area.row(8.0);
-    let price = price_of(&vec![game.wagon; game.wagons]);
+    let price = price_of(game.engine, &vec![game.wagon; game.wagons]);
     let label = format!("Buy for {}", pounds(price));
     let row = area.row(32.0);
     if world.cash < price {
@@ -1042,18 +1099,114 @@ fn station(ui: &mut Ui, game: &mut Game, id: StationId) -> bool {
     closed
 }
 
+/// The engines to choose from; returns the one that was clicked.
+fn engines(ui: &mut Ui, mut row: Area, chosen: Engine) -> Option<Engine> {
+    let mut picked = None;
+    for engine in Engine::ALL {
+        let name = engine.name().trim_end_matches(" engine");
+        if ui.button(row.column(94.0), name, engine == chosen) {
+            picked = Some(engine);
+        }
+        row.column(6.0);
+    }
+    picked
+}
+
+/// What an engine is good for and costs.
+fn engine_line(engine: Engine) -> String {
+    let good = match engine {
+        Engine::Tank => "Does for most",
+        Engine::Goods => "Strong, slow, thrifty",
+        Engine::Express => "Fast, burns more",
+    };
+    format!(
+        "{good}: {:.0} km/h, {}, {} a month",
+        engine.top_speed() * 3.6,
+        pounds(engine.price()),
+        pounds(engine.upkeep())
+    )
+}
+
+/// What the last load of a train was paid and why, against what its steam cost.
+fn trip_lines(trip: Option<&Trip>) -> Vec<(String, u32)> {
+    let Some(trip) = trip else {
+        return vec![("Nothing delivered yet".into(), FADED)];
+    };
+    let speed = trip.distance / trip.seconds.max(1.0) * 3.6;
+    let share = trip.cargo.promptness(trip.distance, trip.seconds) - 1.0;
+    let why = match share {
+        share if share > 0.01 => (format!("{:+.0}% for speed", share * 100.0), GREEN),
+        share if share < -0.01 => (format!("{:+.0}%, late", share * 100.0), BRASS),
+        _ => ("the full fare".into(), PAPER),
+    };
+    vec![
+        (
+            format!(
+                "Last load: {} {} for {}",
+                trip.units,
+                lower(trip.cargo),
+                pounds(trip.paid)
+            ),
+            PAPER,
+        ),
+        (
+            format!("{speed:.0} km/h as the crow flies: {}", why.0),
+            why.1,
+        ),
+        (
+            format!("Steam there and back: {}", pounds(trip.steam)),
+            if trip.steam * 4 > trip.paid {
+                RED
+            } else {
+                PAPER
+            },
+        ),
+    ]
+}
+
+/// What a train of `engine` and `count` wagons would do on the route, for the player to compare.
+fn forecast_line(world: &World, train: &Train, engine: Engine, count: usize) -> Option<String> {
+    let kind = *train.wagons.first()?;
+    let [from, to] = [train.route.first()?, train.route.get(1)?].map(|stop| stop.station);
+    let cargo = train.trip.map(|trip| trip.cargo).or_else(|| {
+        let all = Cargo::ALL.into_iter();
+        all.into_iter().find(|cargo| kind.carries(*cargo))
+    })?;
+    let distance = world
+        .stations
+        .get(&from)?
+        .at
+        .distance(world.stations.get(&to)?.at);
+    let journey = world
+        .course(from, to)?
+        .journey(engine, &vec![kind; count], cargo, distance);
+    let steam = journey.there.steam + journey.back.steam;
+    Some(format!(
+        "Full: {:.0} s there, {} for {} of steam",
+        journey.there.seconds,
+        pounds(journey.paid),
+        pounds(steam)
+    ))
+}
+
 fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
     let world = &game.session.world;
     let train = &world.trains[&id];
     let (units, room) = train.fill();
     let kind = train.wagons.first().map_or("wagons", |kind| kind.plural());
-    let about = format!("{} {kind}, {units} of {room} units", train.wagons.len());
+    let about = format!(
+        "{}, {} {kind}, {units} of {room} units",
+        train.engine.name(),
+        train.wagons.len()
+    );
     let editing = game.route.as_ref().filter(|(of, _)| *of == id);
     let stops: Vec<Stop> = editing.map_or_else(|| train.route.clone(), |(_, stops)| stops.clone());
     // In a station it has nowhere to turn back to.
     let waits = train.waits() && train.standing_at().is_none();
     let extra = if waits { 36.0 } else { 0.0 };
-    let height = 226.0 + LINE + extra + 30.0 * stops.len().max(1) as f32;
+    let trip = trip_lines(train.trip.as_ref());
+    let height =
+        226.0 + LINE * (1.0 + trip.len() as f32) + 134.0 + extra + 30.0 * stops.len().max(1) as f32;
     let (mut area, closed) = side_panel(ui, height, &train.name, &about);
     let (doing, color) = status(world, train);
     ui.text(area.row(LINE), &doing, 15.0, color, Align::Left);
@@ -1090,6 +1243,9 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
     );
     let color = if share < 0.12 { PAPER } else { busy(share) };
     ui.text(area.row(LINE), &text, 15.0, color, Align::Left);
+    for (line, color) in trip {
+        ui.text(area.row(LINE), &line, 15.0, color, Align::Left);
+    }
     let mut order = None;
     if waits {
         area.row(6.0);
@@ -1155,6 +1311,63 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
         }
     } else {
         ui.disabled(row.column(100.0), "Sell");
+    }
+    area.row(8.0);
+    // What it has, or is to have, unless something else is looked at.
+    let (engine, wagons) = train.make();
+    let looked = game.refit.filter(|(of, ..)| *of == id);
+    let (_, new, count) = looked.unwrap_or((id, engine, wagons.len()));
+    let mut look = None;
+    if let Some(engine) = engines(ui, area.row(28.0), new) {
+        look = Some((id, engine, count));
+    }
+    area.row(4.0);
+    let mut row = area.row(28.0);
+    if ui.button(row.column(28.0), "-", false) {
+        look = Some((id, new, (count - 1).max(1)));
+    }
+    ui.text(
+        row.column(94.0),
+        &format!("{count} wagons"),
+        15.0,
+        PAPER,
+        Align::Center,
+    );
+    if ui.button(row.column(28.0), "+", false) {
+        look = Some((id, new, (count + 1).min(MAX_WAGONS)));
+    }
+    row.column(8.0);
+    let kind = wagons.first().copied().unwrap_or(game.wagon);
+    let refit = Command::Refit {
+        train: id,
+        engine: new,
+        wagons: vec![kind; count],
+    };
+    if (new, count) == (engine, wagons.len()) {
+        let text = match train.ordered {
+            Some(_) => "at the next station",
+            None => "as it is",
+        };
+        ui.text(row, text, 14.0, FADED, Align::Left);
+    } else {
+        match world.plan(&refit) {
+            Ok(plan) => {
+                let label = match plan.price {
+                    price if price < 0 => format!("Change, {} back", pounds(-price)),
+                    price => format!("Change for {}", pounds(price)),
+                };
+                if ui.button(row, &label, true) {
+                    order = Some(refit);
+                }
+            }
+            Err(_) => ui.disabled(row, "Too expensive"),
+        }
+    }
+    if let Some(line) = forecast_line(world, train, new, count) {
+        ui.text(area.row(LINE), &line, 13.0, FADED, Align::Left);
+    }
+    if let Some(look) = look {
+        game.refit = Some(look);
     }
     if let Some(stops) = change {
         game.route = Some((id, stops));
@@ -1433,7 +1646,7 @@ fn title(ui: &mut Ui, game: &mut Game) {
 }
 
 fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options) {
-    let mut area = middle(ui, 690.0, 602.0);
+    let mut area = middle(ui, 690.0, 690.0);
     let mut head = area.row(34.0);
     if ui.button(head.right(80.0), "Close", true) {
         game.page = Page::Play;
@@ -1445,13 +1658,17 @@ fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options
         "A mine's ore goes to the ironworks, whose ironware sells in the towns. Logs go to the".into(),
         "sawmill, lumber to the towns. People travel between towns.".into(),
         "Towns burn coal, and ironworks that get coal as well make nearly twice the ironware.".into(),
-        "Pay grows with distance as the crow flies and falls with time: gentle, straight lines earn.".into(),
-        "Steep track costs less to build but slows a heavy train and burns more coal.".into(),
+        "A place sends more each month if trains fetch over 40% of what it has, else less.".into(),
+        "Towns also grow with the lumber, ironware and coal they get, and then more people travel.".into(),
+        "Pay grows with distance as the crow flies. People pay for speed and do not wait long: send short,".into(),
+        "fast trains often. Ore, coal and logs can wait: send long ones.".into(),
+        "Steep track costs less to build but burns steam on every trip and slows a heavy train. A goods".into(),
+        "engine climbs with a long train; an express needs straight, gentle track to earn its price.".into(),
         "A bridge goes from bank to bank in one piece; it costs more the longer and higher it is.".into(),
         "Where a hill is too high for a cutting the track goes under it, if that pays: a tunnel is dear,".into(),
         "but a line through a hill is shorter and flatter than one round it. You can ask for one.".into(),
         "Two trains never share a piece of track. On a single line they meet at stations and loops.".into(),
-        "A second track gives each way its own. It carries more trains once signals divide it: they".into(),
+        "A second track gives each way its own, for a place that outgrew its line. Signals divide it: trains".into(),
         "follow each other, one to a block. A signal faces one way and closes the track to the other.".into(),
         "Before a junction, a crossing or a station use a junction signal: it holds a train back until".into(),
         "it can also leave the block, so that it never stands in the way of others.".into(),

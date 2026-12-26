@@ -6,6 +6,7 @@ use crate::bridge::{DEEP, MAX_SPAN};
 use crate::cargo::{Cargo, PerCargo};
 use crate::geometry::{Path, perp, turned};
 use crate::hash::Scatter;
+use crate::service::{Growth, Service};
 use crate::survey::{Ends, Money, POUND, survey};
 use crate::terrain::{MAP_SIZE, Terrain};
 
@@ -97,9 +98,9 @@ impl SiteKind {
     }
 
     /// What it makes from nothing in a month.
-    fn makes(self, people: u32) -> Option<(Cargo, f64)> {
+    fn makes(self, people: f64) -> Option<(Cargo, f64)> {
         match self {
-            Self::Town => Some((Cargo::Passengers, f64::from(people) / 22.0)),
+            Self::Town => Some((Cargo::Passengers, people / 22.0)),
             Self::Forest => Some((Cargo::Logs, 85.0)),
             Self::Mine => Some((Cargo::Ore, 95.0)),
             Self::Colliery => Some((Cargo::Coal, 100.0)),
@@ -146,7 +147,10 @@ pub struct Site {
     pub name: String,
     pub at: DVec2,
     pub facing: DVec2,
+    /// The people of a town when the railway came.
     pub people: u32,
+    /// How trains serve it, and what it made of that.
+    pub service: Service,
     /// A town's houses; empty for an industry.
     pub houses: Vec<Building>,
     /// Goods made from deliveries that no station has taken over yet.
@@ -164,7 +168,35 @@ impl Site {
     /// What it makes a month without deliveries.
     #[must_use]
     pub fn makes(&self) -> Option<(Cargo, f64)> {
-        self.kind.makes(self.people)
+        let custom = self.service.custom;
+        let (cargo, amount) = self.kind.makes(f64::from(self.people))?;
+        Some((cargo, amount * custom))
+    }
+
+    /// The people of a town now.
+    #[must_use]
+    pub fn population(&self) -> f64 {
+        f64::from(self.people) * self.service.custom
+    }
+
+    /// The goods a town grows with.
+    #[must_use]
+    pub fn wants(&self) -> &'static [Cargo] {
+        match self.kind {
+            SiteKind::Town => &[Cargo::Lumber, Cargo::Iron, Cargo::Coal],
+            _ => &[],
+        }
+    }
+
+    /// How it changes month by month as it is served now.
+    #[must_use]
+    pub fn growth(&self) -> Growth {
+        let makes = self.makes().map_or(0.0, |(_, amount)| amount);
+        let mut growth = self.service.growth(makes, self.population(), self.wants());
+        if self.makes().is_none() {
+            growth.fetched = 0.0;
+        }
+        growth
     }
 
     /// Whether `cargo` can be fetched here, now or after deliveries.
@@ -179,6 +211,7 @@ impl Site {
 
     /// Takes a delivery and makes something of it.
     pub(crate) fn take(&mut self, cargo: Cargo, units: f64) {
+        self.service.bring(cargo, units);
         let Some(recipe) = self.kind.recipe() else {
             return;
         };
@@ -399,6 +432,7 @@ fn set_down(seed: u64, attempt: u64, land: &Terrain, mainland: &[bool]) -> Vec<S
             at,
             facing,
             people: 0,
+            service: Service::default(),
             houses: Vec::new(),
             made: PerCargo::default(),
             stock: PerCargo::default(),
@@ -590,6 +624,7 @@ mod tests {
             at: DVec2::ZERO,
             facing: DVec2::X,
             people: 0,
+            service: Service::default(),
             houses: Vec::new(),
             made: PerCargo::default(),
             stock: PerCargo::default(),

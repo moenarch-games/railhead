@@ -5,6 +5,8 @@
 //! has no water of its own yet (worldgen#181), so the lakes are the lowest ground flooded to one
 //! level, and one river finds its way from edge to edge through them (`river`).
 
+use std::sync::Arc;
+
 use glam::DVec2;
 use worldgen_core::{RegionSettings, TerrainSurface, WorldConfig};
 
@@ -67,11 +69,11 @@ fn soften(heights: &mut [f32]) {
     }
 }
 
-/// The generated land of one map.
+/// The generated land of one map. It never changes, so copies of a world share it.
 #[derive(Clone, Debug)]
 pub struct Terrain {
-    heights: Vec<f32>,
-    woods: Vec<u8>,
+    heights: Arc<[f32]>,
+    woods: Arc<[u8]>,
     water_level: f64,
 }
 
@@ -99,8 +101,8 @@ impl Terrain {
         let water_level = f64::from(sorted[(sorted.len() as f64 * WATER_SHARE) as usize]);
         river::carve(seed, &mut heights, water_level, STEP);
         Self {
-            heights,
-            woods,
+            heights: heights.into(),
+            woods: woods.into(),
             water_level,
         }
     }
@@ -115,8 +117,8 @@ impl Terrain {
             }
         }
         Self {
-            woods: vec![0; heights.len()],
-            heights,
+            woods: vec![0; heights.len()].into(),
+            heights: heights.into(),
             water_level,
         }
     }

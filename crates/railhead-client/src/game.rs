@@ -7,13 +7,16 @@ use railhead_sim::compare::Comparison;
 use railhead_sim::crossing::Crossing;
 use railhead_sim::double::Crossover;
 use railhead_sim::geometry::{perp, turned};
+use railhead_sim::places::SiteKind;
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::{Outcome, Scenario};
 use railhead_sim::signal::{Post, SignalKind};
 use railhead_sim::survey::{MAX_EARTH, Money, POUND, Refusal};
 use railhead_sim::track::{Network, Segment, SegmentId, Spot, StationId, TrainId};
 use railhead_sim::traffic::Bore;
-use railhead_sim::train::{ENGINE_LENGTH, Stop, TICKS_PER_SECOND, Train, WAGON_LENGTH, Why};
+use railhead_sim::train::{
+    ENGINE_LENGTH, Engine, Stop, TICKS_PER_SECOND, Train, WAGON_LENGTH, Why,
+};
 use railhead_sim::tunnel::Through;
 use railhead_sim::world::{Event, REACH};
 
@@ -153,10 +156,13 @@ pub struct Game {
     /// Whether the blocks and the figures of the traffic are shown.
     pub traffic: bool,
     /// The train being put together.
+    pub engine: Engine,
     pub wagon: Wagon,
     pub wagons: usize,
     /// The stops of the chosen train while they are being changed.
     pub route: Option<(TrainId, Vec<Stop>)>,
+    /// The engine and the number of wagons looked at for the chosen train, instead of its own.
+    pub refit: Option<(TrainId, Engine, usize)>,
     /// What a click on the map would do now.
     pub plan: Option<(Command, Result<Plan, Refusal>)>,
     /// A plan there is no money for yet, to be looked at all the same.
@@ -197,9 +203,11 @@ impl Game {
             settings: Settings::default(),
             heading: 0.0,
             traffic: false,
+            engine: Engine::Tank,
             wagon: Wagon::Hopper,
             wagons: 4,
             route: None,
+            refit: None,
             plan: None,
             dear: None,
             compared: None,
@@ -260,9 +268,16 @@ impl Game {
 
     /// Gives a command; a refusal is told to the player.
     pub fn give(&mut self, command: Command) -> bool {
+        let orders = self.session.world.orders.len();
         match self.session.apply(command) {
             Ok(()) => {
                 self.sounds.push("built");
+                if self.session.world.orders.len() > orders {
+                    self.tell(
+                        "Ordered: laid as soon as the train has left the loop.",
+                        BRASS,
+                    );
+                }
                 self.unsaved += SAVE_EVERY / 4.0;
                 true
             }
@@ -429,6 +444,38 @@ impl Game {
                     format!("The company is in debt: {months_left} months left to get out of it.");
                 self.sounds.push("news");
                 self.tell(&text, RED);
+            }
+            Event::Laid { .. } => {
+                self.sounds.push("built");
+                self.tell(
+                    "The train has left the loop: the second track is laid.",
+                    GREEN,
+                );
+            }
+            Event::NotLaid { why, .. } => {
+                let text = format!("The second track that was ordered is not laid: {why}.");
+                self.sounds.push("news");
+                self.tell(&text, RED);
+            }
+            Event::Grown { site } => {
+                let site = &world.sites[*site];
+                let more = (site.service.custom - 1.0) * 100.0;
+                let text = match site.kind {
+                    SiteKind::Town => format!(
+                        "{} grows: {:.0} people live there now, and more of them travel.",
+                        site.name,
+                        site.population()
+                    ),
+                    _ => format!("{} is well served and sends {more:.0}% more.", site.name),
+                };
+                self.tell(&text, GREEN);
+            }
+            Event::Neglected { site } => {
+                let text = format!(
+                    "{} loses custom: too little of what it sends is fetched.",
+                    world.sites[*site].name
+                );
+                self.tell(&text, BRASS);
             }
             Event::NewYear { year, profit } => {
                 let text = format!(
@@ -908,6 +955,7 @@ impl Game {
         }
         self.chosen = chosen;
         self.route = None;
+        self.refit = None;
         if let Some(Chosen::Station(id)) = chosen {
             self.fit_out(id);
         }
@@ -929,6 +977,7 @@ impl Game {
     pub fn buy(&mut self, station: StationId) {
         let command = Command::BuyTrain {
             station,
+            engine: self.engine,
             wagons: vec![self.wagon; self.wagons],
         };
         if self.give(command) {

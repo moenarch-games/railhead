@@ -17,7 +17,7 @@ use railhead_sim::replay::Session;
 use railhead_sim::signal::{Post, SignalKind};
 use railhead_sim::survey::{Ends, POUND, Pin, Refusal, survey_across};
 use railhead_sim::track::{SegmentId, Spot, StationId, TrainId};
-use railhead_sim::train::Why;
+use railhead_sim::train::{Engine, Why};
 use railhead_sim::tunnel::Through;
 use railhead_sim::world::{Event, MONTH, World};
 
@@ -214,7 +214,15 @@ fn signals_that_face_one_way_close_the_track_for_the_other() {
     let [west, east] = straight_line(&mut session);
     place(&mut session, (0.0, 0.0), true, SignalKind::Block, None).unwrap();
     // There is a way there but none back, so the route is refused.
-    assert!(add_train(&mut session, &[Wagon::Hopper; 3], &[stop(west), stop(east)]).is_err());
+    assert!(
+        add_train(
+            &mut session,
+            Engine::Tank,
+            &[Wagon::Hopper; 3],
+            &[stop(west), stop(east)]
+        )
+        .is_err()
+    );
     let train = *session.world.trains.keys().next().unwrap();
     place(&mut session, (0.0, 0.0), false, SignalKind::Block, None).unwrap();
     let stops = vec![stop(west), stop(east)];
@@ -242,7 +250,7 @@ fn trains_follow_each_other_from_signal_to_signal() {
     let mut visited = BTreeMap::new();
     for _ in 0..12 * MONTH {
         if session.world.trains.len() < 5 {
-            let _ = add_train(&mut session, &[Wagon::Hopper; 3], &route);
+            let _ = add_train(&mut session, Engine::Tank, &[Wagon::Hopper; 3], &route);
         }
         session.world.tick();
         check_signalled(&session.world);
@@ -311,7 +319,13 @@ fn fork(kind: SignalKind) -> (Session, [StationId; 3], Post) {
 /// a third could go through to the branch meanwhile.
 fn enters_closed_junction(kind: SignalKind) -> bool {
     let (mut session, [west, east, _], post) = fork(kind);
-    let first = add_train(&mut session, &[Wagon::Hopper; 5], &[stop(west), stop(east)]).unwrap();
+    let first = add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 5],
+        &[stop(west), stop(east)],
+    )
+    .unwrap();
     let on = |session: &Session, id: TrainId, x: f64| {
         let train = &session.world.trains[&id];
         let network = &session.world.network;
@@ -327,7 +341,13 @@ fn enters_closed_junction(kind: SignalKind) -> bool {
             running: false,
         })
         .unwrap();
-    let second = add_train(&mut session, &[Wagon::Hopper; 5], &[stop(west), stop(east)]).unwrap();
+    let second = add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 5],
+        &[stop(west), stop(east)],
+    )
+    .unwrap();
     // It goes only as far as it may; the first holds the line to the east.
     run(&mut session, 2 * MONTH);
     let network = &session.world.network;
@@ -358,8 +378,20 @@ fn a_deadlock_is_found_said_and_undone() {
             place(&mut session, (x, 0.0), east, SignalKind::Block, None).unwrap();
         }
     }
-    let a = add_train(&mut session, &[Wagon::Hopper; 3], &[stop(west), stop(east)]).unwrap();
-    let b = add_train(&mut session, &[Wagon::Hopper; 3], &[stop(east), stop(west)]).unwrap();
+    let a = add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 3],
+        &[stop(west), stop(east)],
+    )
+    .unwrap();
+    let b = add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 3],
+        &[stop(east), stop(west)],
+    )
+    .unwrap();
     let events = run(&mut session, 3 * MONTH);
     let locked = events.iter().find_map(|event| match event {
         Event::Locked { trains } => Some(trains.clone()),
@@ -435,7 +467,7 @@ fn trips(double: bool, trains: usize) -> (f64, f64) {
                 let turn = session.world.trains.len() % 2;
                 let mut stops = [stop(west), stop(east)];
                 stops.rotate_left(turn);
-                let _ = add_train(session, &[Wagon::Hopper; 5], &stops);
+                let _ = add_train(session, Engine::Tank, &[Wagon::Hopper; 5], &stops);
             }
             session.world.tick();
             check_signalled(&session.world);
@@ -510,7 +542,13 @@ fn a_second_track_takes_the_stations_along_and_trains_keep_left() {
     assert_eq!(session.world.plan(&again).unwrap_err(), Refusal::Doubled);
     // Trains use both: each its own.
     for stops in [[west, east], [east, west]] {
-        add_train(&mut session, &[Wagon::Hopper; 3], &stops.map(stop)).unwrap();
+        add_train(
+            &mut session,
+            Engine::Tank,
+            &[Wagon::Hopper; 3],
+            &stops.map(stop),
+        )
+        .unwrap();
     }
     let mut used = [0, 0];
     for _ in 0..8 * MONTH {
@@ -527,6 +565,109 @@ fn a_second_track_takes_the_stations_along_and_trains_keep_left() {
         }
     }
     assert!(used.iter().all(|ticks| *ticks > 0));
+}
+
+/// A train that has left the points stands clear of them, so the way in is free for the next.
+#[test]
+fn signals_along_a_second_track_stand_on_both_sides_of_its_points() {
+    let mut session = chain(level());
+    straight_line(&mut session);
+    let at = spot(&session, 300.0, 0.0);
+    let reach = Some(1000.0);
+    let left = false;
+    session
+        .apply(Command::LaySecond { at, left, reach })
+        .unwrap();
+    for y in [0.0, SPACING] {
+        let at = spot(&session, 300.0, y);
+        let forward = session.world.network.segments[&at.segment].running.unwrap();
+        let (kind, every) = (SignalKind::Block, Some(300.0));
+        let signals = Command::PlaceSignal {
+            at,
+            forward,
+            kind,
+            every,
+        };
+        session.apply(signals).unwrap();
+    }
+    let network = &session.world.network;
+    let points = network.nodes.values().filter(|n| n.branches.len() == 3);
+    let mut count = 0;
+    for node in points {
+        let posts = network
+            .signals()
+            .map(|(post, _)| network.nodes[&post.node].at);
+        assert_eq!(posts.filter(|at| at.distance(node.at) < 60.0).count(), 2);
+        count += 1;
+    }
+    assert_eq!(count, 2);
+}
+
+/// The busier a line, the more it needs a second track, and the rarer its loop is empty.
+#[test]
+fn a_second_track_waits_for_the_train_on_the_loop_that_makes_way() {
+    let mut session = chain(level());
+    let [west, east] = straight_line(&mut session);
+    let at = spot(&session, -300.0, 0.0);
+    session
+        .apply(Command::BuildLoop { at, left: true })
+        .unwrap();
+    let mut stops = [stop(west), stop(east)];
+    for _ in 0..2 {
+        add_train(&mut session, Engine::Tank, &[Wagon::Hopper; 3], &stops).unwrap();
+        stops.reverse();
+    }
+    let second = |session: &Session| Command::LaySecond {
+        at: spot(session, 300.0, 0.0),
+        left: true,
+        reach: None,
+    };
+    let is_held = |session: &Session| {
+        let plan = session.world.survey(&second(session)).unwrap();
+        !plan.clear.is_empty()
+    };
+    while !is_held(&session) {
+        session.world.tick();
+        assert!(session.world.tick < 6 * MONTH, "no train took the loop");
+    }
+    let built =
+        |session: &Session| -> i64 { session.world.books.iter().map(|year| year.built).sum() };
+    let (paid, cash) = (built(&session), session.world.cash);
+    let before = session.world.network.segments.len();
+    let price = session.world.plan(&second(&session)).unwrap().price;
+    let command = second(&session);
+    session.apply(command).unwrap();
+    assert_eq!(session.world.orders.len(), 1);
+    assert_eq!(session.world.cash, cash);
+    assert_eq!(session.world.network.segments.len(), before);
+    session.world.take_events();
+    while !session.world.orders.is_empty() {
+        session.world.tick();
+        check_blocks(&session.world);
+        assert!(session.world.tick < 12 * MONTH, "the loop is never empty");
+    }
+    let events = session.world.take_events();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Laid { .. }))
+    );
+    assert_eq!(built(&session), paid + price);
+    let doubled = session.world.network.segments.values();
+    assert!(doubled.filter(|segment| segment.running.is_some()).count() >= 2);
+    for _ in 0..6 * MONTH {
+        session.world.tick();
+        check_blocks(&session.world);
+    }
+    assert!(
+        session
+            .world
+            .trains
+            .values()
+            .all(|train| train.total.earned > 0)
+    );
+    let again = replayed(&session, chain(level()));
+    assert_eq!(again.hash(), session.world.hash());
 }
 
 #[test]
@@ -561,7 +702,13 @@ fn a_second_track_from_a_station_in_a_curve_is_joined_where_there_is_room() {
     assert!((140.0..400.0).contains(&joined(west)), "{}", joined(west));
     assert!(joined(east) < 150.0, "{}", joined(east));
     for stops in [[west, east], [east, west]] {
-        add_train(&mut session, &[Wagon::Hopper; 3], &stops.map(stop)).unwrap();
+        add_train(
+            &mut session,
+            Engine::Tank,
+            &[Wagon::Hopper; 3],
+            &stops.map(stop),
+        )
+        .unwrap();
     }
     let mut left = BTreeSet::new();
     for event in run(&mut session, 6 * MONTH) {
@@ -757,12 +904,14 @@ fn run_crossed(crossing: Crossing) -> Session {
     let ids: Vec<StationId> = session.world.stations.keys().copied().collect();
     add_train(
         &mut session,
+        Engine::Tank,
         &[Wagon::Hopper; 4],
         &[stop(ids[0]), stop(ids[1])],
     )
     .unwrap();
     add_train(
         &mut session,
+        Engine::Tank,
         &[Wagon::Tub; 4],
         &[stop(ids[2]), stop(ids[3])],
     )
@@ -882,7 +1031,12 @@ fn a_double_line_with_signals_and_crossings_replays() {
         "one for each track, and those of the crossovers"
     );
     for _ in 0..3 {
-        let _ = add_train(&mut session, &[Wagon::Hopper; 3], &[stop(west), stop(east)]);
+        let _ = add_train(
+            &mut session,
+            Engine::Tank,
+            &[Wagon::Hopper; 3],
+            &[stop(west), stop(east)],
+        );
         run(&mut session, MONTH);
     }
     assert_eq!(

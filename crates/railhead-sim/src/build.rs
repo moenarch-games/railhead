@@ -67,6 +67,8 @@ pub(crate) struct Draft<'a> {
     pub works: Works,
     pub surveys: Vec<Survey>,
     pub price: Money,
+    /// Track a train holds that has to be clear before the works begin.
+    pub clear: Vec<SegmentId>,
 }
 
 /// A part of plain track, which may run over several segments.
@@ -148,6 +150,7 @@ impl<'a> Draft<'a> {
             },
             surveys: Vec::new(),
             price: 0,
+            clear: Vec::new(),
         }
     }
 
@@ -221,16 +224,26 @@ impl<'a> Draft<'a> {
         self.network().off_diamonds(spot, APART)
     }
 
-    /// Takes up track that makes way for other.
+    /// Takes up track that no train is on.
     pub fn take_up(&mut self, id: SegmentId) -> Result<(), Refusal> {
         let segment = &self.network().segments[&id];
         if segment.holder.is_some() {
             return Err(Refusal::TrainInTheWay);
         }
+        self.make_way(id);
+        Ok(())
+    }
+
+    /// Takes up track that makes way for other, once the train that holds it has gone.
+    pub fn make_way(&mut self, id: SegmentId) {
+        let segment = &self.network().segments[&id];
+        let is_held = segment.holder.is_some();
         self.price -= segment.price * REFUND / 100;
+        if is_held {
+            self.clear.push(id);
+        }
         self.works.network.remove(id);
         self.works.removed.push(id);
-        Ok(())
     }
 
     /// Where track may leave or reach `node` when it goes along `towards`: the free side of a

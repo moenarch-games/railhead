@@ -13,7 +13,7 @@ use railhead_sim::scenario::{Outcome, Scenario};
 use railhead_sim::survey::{POUND, Refusal};
 use railhead_sim::terrain::Terrain;
 use railhead_sim::track::Spot;
-use railhead_sim::train::Doing;
+use railhead_sim::train::{Doing, Engine};
 use railhead_sim::world::{Event, MONTH, World};
 
 #[test]
@@ -21,7 +21,13 @@ fn a_train_on_a_route_delivers_and_is_paid() {
     let mut session = chain(level());
     let [west, east] = straight_line(&mut session);
     let before = session.world.cash;
-    autoplay::add_train(&mut session, &[Wagon::Hopper; 4], &[stop(west), stop(east)]).unwrap();
+    autoplay::add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 4],
+        &[stop(west), stop(east)],
+    )
+    .unwrap();
     let mut paid = Vec::new();
     for _ in 0..16 * MONTH {
         session.world.tick();
@@ -85,7 +91,13 @@ fn a_detour_and_a_steep_climb_earn_less() {
             from = Anchor::Node(laid.nodes[1]);
         }
         session.apply(lay(from, to, 0.04)).unwrap();
-        autoplay::add_train(&mut session, &[Wagon::Hopper; 6], &[stop(west), stop(east)]).unwrap();
+        autoplay::add_train(
+            &mut session,
+            Engine::Tank,
+            &[Wagon::Hopper; 6],
+            &[stop(west), stop(east)],
+        )
+        .unwrap();
         for _ in 0..24 * MONTH {
             session.world.tick();
         }
@@ -113,8 +125,20 @@ fn two_trains_share_a_single_track_with_one_passing_place() {
             left: true,
         })
         .unwrap();
-    autoplay::add_train(&mut session, &[Wagon::Hopper; 4], &[stop(west), stop(east)]).unwrap();
-    autoplay::add_train(&mut session, &[Wagon::Hopper; 4], &[stop(east), stop(west)]).unwrap();
+    autoplay::add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 4],
+        &[stop(west), stop(east)],
+    )
+    .unwrap();
+    autoplay::add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 4],
+        &[stop(east), stop(west)],
+    )
+    .unwrap();
     let mut arrivals = [0, 0];
     let mut standing = [true, true];
     for _ in 0..30 * MONTH {
@@ -145,7 +169,14 @@ fn a_third_train_does_not_lock_the_loop() {
         })
         .unwrap();
     for stops in [[west, east], [east, west], [west, east]] {
-        while autoplay::add_train(&mut session, &[Wagon::Hopper; 3], &stops.map(stop)).is_err() {
+        while autoplay::add_train(
+            &mut session,
+            Engine::Tank,
+            &[Wagon::Hopper; 3],
+            &stops.map(stop),
+        )
+        .is_err()
+        {
             session.world.tick();
         }
     }
@@ -175,8 +206,20 @@ fn a_third_train_does_not_lock_the_loop() {
 fn trains_that_cannot_pass_say_so() {
     let mut session = chain(level());
     let [west, east] = straight_line(&mut session);
-    autoplay::add_train(&mut session, &[Wagon::Hopper; 4], &[stop(west), stop(east)]).unwrap();
-    autoplay::add_train(&mut session, &[Wagon::Hopper; 4], &[stop(east), stop(west)]).unwrap();
+    autoplay::add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 4],
+        &[stop(west), stop(east)],
+    )
+    .unwrap();
+    autoplay::add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 4],
+        &[stop(east), stop(west)],
+    )
+    .unwrap();
     let mut stuck = 0;
     for _ in 0..4 * MONTH {
         session.world.tick();
@@ -261,7 +304,13 @@ fn a_bridge_is_planned_built_crossed_and_replayed() {
     );
     assert_eq!(world.plan(&short).unwrap_err(), Refusal::EndsInWater);
 
-    autoplay::add_train(&mut session, &[Wagon::Hopper; 4], &[stop(west), stop(east)]).unwrap();
+    autoplay::add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 4],
+        &[stop(west), stop(east)],
+    )
+    .unwrap();
     let mut crossed = 0;
     for _ in 0..12 * MONTH {
         session.world.tick();
@@ -304,7 +353,13 @@ fn a_locked_line_does_not_stop_another() {
     for (y, trains) in [(-700.0, 2), (700.0, 1)] {
         let [west, east] = line_at(&mut session, y);
         for stops in [[west, east], [east, west]].iter().take(trains) {
-            autoplay::add_train(&mut session, &[Wagon::Hopper; 3], &stops.map(stop)).unwrap();
+            autoplay::add_train(
+                &mut session,
+                Engine::Tank,
+                &[Wagon::Hopper; 3],
+                &stops.map(stop),
+            )
+            .unwrap();
         }
     }
     for _ in 0..12 * MONTH {
@@ -329,11 +384,11 @@ fn ironworks(coal: bool) -> World {
     ];
     let mut session = Session::of(World::with(1, RICH, level(), sites));
     let ore = line_at(&mut session, 0.0).map(stop);
-    autoplay::add_train(&mut session, &[Wagon::Hopper; 5], &ore).unwrap();
+    autoplay::add_train(&mut session, Engine::Tank, &[Wagon::Hopper; 5], &ore).unwrap();
     let line = line_at(&mut session, 250.0).map(stop);
     if coal {
         // Ore does not go into coal wagons, and there is no ore to fetch.
-        autoplay::add_train(&mut session, &[Wagon::Tub; 5], &line).unwrap();
+        autoplay::add_train(&mut session, Engine::Tank, &[Wagon::Tub; 5], &line).unwrap();
     }
     for _ in 0..6 * MONTH {
         session.world.tick();
@@ -372,7 +427,13 @@ fn goods_come_to_the_station_a_train_fetches_them_from() {
         makes[Cargo::Ore.index()]
     };
     assert!((ore(&session, west) - ore(&session, other)).abs() < 1e-9);
-    autoplay::add_train(&mut session, &[Wagon::Hopper; 2], &[stop(west), stop(east)]).unwrap();
+    autoplay::add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 2],
+        &[stop(west), stop(east)],
+    )
+    .unwrap();
     assert!(ore(&session, west) > 90.0 && ore(&session, other) == 0.0);
 }
 
@@ -400,7 +461,13 @@ fn a_save_of_another_version_is_refused() {
 fn a_junction_can_be_cut_under_a_running_train() {
     let mut session = chain(level());
     let [west, east] = straight_line(&mut session);
-    autoplay::add_train(&mut session, &[Wagon::Hopper; 4], &[stop(west), stop(east)]).unwrap();
+    autoplay::add_train(
+        &mut session,
+        Engine::Tank,
+        &[Wagon::Hopper; 4],
+        &[stop(west), stop(east)],
+    )
+    .unwrap();
     for round in 0..6 {
         for _ in 0..MONTH * 3 / 2 {
             session.world.tick();
@@ -438,7 +505,7 @@ fn a_station_can_go_on_track_that_is_there() {
         &session.world.network.segments[&session.world.stations[&halt].platforms[0].segment];
     assert!((platform.length() - 150.0).abs() < 1e-6);
     let route = [stop(west), stop(halt), stop(east)];
-    autoplay::add_train(&mut session, &[Wagon::Hopper; 2], &route).unwrap();
+    autoplay::add_train(&mut session, Engine::Tank, &[Wagon::Hopper; 2], &route).unwrap();
     for _ in 0..6 * MONTH {
         session.world.tick();
         check_blocks(&session.world);
@@ -490,6 +557,7 @@ fn a_company_that_overspends_goes_bankrupt() {
     // One train after another that never runs, until the money is gone.
     while let Ok(()) = session.apply(Command::BuyTrain {
         station,
+        engine: Engine::Tank,
         wagons: vec![Wagon::Coach; 8],
     }) {
         let train = *session.world.trains.last_key_value().unwrap().0;
@@ -522,7 +590,8 @@ fn a_train_whose_new_route_lies_behind_it_turns_at_the_next_station() {
     let mut session = chain(level());
     let [west, east] = straight_line(&mut session);
     let stops = [stop(west), stop(east)];
-    let train = autoplay::add_train(&mut session, &[Wagon::Hopper; 2], &stops).unwrap();
+    let train =
+        autoplay::add_train(&mut session, Engine::Tank, &[Wagon::Hopper; 2], &stops).unwrap();
     while session.world.trains[&train].front < 400.0 {
         session.world.tick();
     }
