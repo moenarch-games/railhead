@@ -31,6 +31,8 @@ const SWAY: f64 = 1.1;
 /// Where a train stops short of the end of a platform.
 const PLATFORM_END: f64 = 7.0;
 
+/// The part of its grip a climb may take for an engine to get going on it.
+pub const SURE: f64 = 0.95;
 /// How much more coal an engine burns for the same work when it pulls as hard as it can.
 const WASTE: f64 = 2.0;
 
@@ -151,7 +153,7 @@ pub fn hauls(engine: Engine, slope: f64) -> usize {
         .max_by(|a, b| a.mass().total_cmp(&b.mass()));
     let gets_up = |count: &usize| {
         let wagons = vec![Wagon::Hopper; *count];
-        engine.strain(mass_of(engine, &wagons, heaviest), slope) < 0.95
+        engine.strain(mass_of(engine, &wagons, heaviest), slope) < SURE
     };
     (1..=MAX_WAGONS).rev().find(gets_up).unwrap_or(0)
 }

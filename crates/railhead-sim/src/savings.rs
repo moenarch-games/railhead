@@ -36,7 +36,7 @@ impl Savings {
     /// The months in which it saves `price`, if it ever does.
     #[must_use]
     pub fn months(&self, price: Money) -> Option<f64> {
-        (self.monthly > 0).then(|| price as f64 / self.monthly as f64)
+        (self.monthly > 0).then_some(price as f64 / self.monthly as f64)
     }
 }
 

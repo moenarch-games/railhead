@@ -7,7 +7,7 @@ use railhead_sim::forecast;
 use railhead_sim::survey::{Money, Refusal};
 use railhead_sim::surveyor::{End, Proposal, Service};
 use railhead_sim::track::Segment;
-use railhead_sim::train::{Engine, hauls};
+use railhead_sim::train::Engine;
 use railhead_sim::world::{REACH, World};
 
 use crate::game::{Game, Tool, pounds};
@@ -208,6 +208,8 @@ struct Column<'a> {
     length: f64,
     climb: f64,
     steepest: Option<f64>,
+    /// The full wagons a goods engine gets along it.
+    hauls: usize,
     bored: f64,
     bridged: f64,
     service: Option<&'a Service>,
@@ -220,6 +222,7 @@ impl<'a> Column<'a> {
             length: course.length(),
             climb: course.climb() + course.reversed().climb(),
             steepest: None,
+            hauls: course.hauls(Engine::Goods),
             bored: 0.0,
             bridged: 0.0,
             service,
@@ -248,7 +251,7 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
             plain(format!("{:.1}%", c.steepest? * 100.0))
         }),
         row("Goods engine", &|c| {
-            plain(format!("{} full wagons", hauls(Engine::Goods, c.steepest?)))
+            plain(format!("{} full wagons", c.hauls))
         }),
         row("In tunnels", &|c| some(c.bored)),
         row("On bridges", &|c| some(c.bridged)),
@@ -419,5 +422,40 @@ fn name_of(world: &World, end: End) -> String {
     match end {
         End::Station(id) => world.stations[&id].name.clone(),
         End::Site(index) => world.sites[index].name.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_way_the_surveyor_finds_is_laid_by_one_click() {
+        let mut game = Game::new(4);
+        let sites = &game.session.world.sites;
+        let far = |a: usize, b: usize| sites[a].at.distance(sites[b].at);
+        let mut pairs: Vec<(usize, usize)> = (0..sites.len())
+            .flat_map(|a| (0..a).map(move |b| (a, b)))
+            .collect();
+        pairs.sort_by(|a, b| far(a.0, a.1).total_cmp(&far(b.0, b.1)));
+        let ends = [pairs[0].0, pairs[0].1].map(|index| sites[index].at);
+        game.take_tool(Tool::Survey);
+        for end in ends {
+            game.ask_surveyor(end);
+        }
+        // One frame to say so, and one for each way.
+        for _ in 0..4 {
+            game.survey_on();
+        }
+        let enquiry = game.enquiry.as_ref().expect("asked");
+        assert!(enquiry.is_done());
+        assert!(!enquiry.marks(&game.session.world).is_empty());
+        let found = enquiry.ways.iter().position(|way| way.found.is_ok());
+        game.lay_way(found.expect("a way between neighbours"));
+        let world = &game.session.world;
+        let stations: Vec<_> = world.stations.keys().copied().collect();
+        assert_eq!(stations.len(), 2);
+        assert!(world.course(stations[0], stations[1]).is_some());
+        assert_eq!(game.tool, Tool::Look);
     }
 }

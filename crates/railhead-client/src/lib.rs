@@ -97,9 +97,9 @@ pub fn run() {
     }
     let done = match (pictures, frames) {
         (Some(directory), _) => {
-            stage::pictures(&directory, seed.unwrap_or(9), size, only.as_deref())
+            stage::pictures(&directory, seed.unwrap_or(3), size, only.as_deref())
         }
-        (None, Some(frames)) => stage::frames(frames, seed.unwrap_or(9), size),
+        (None, Some(frames)) => stage::frames(frames, seed.unwrap_or(3), size),
         (None, None) => app::run(seed),
     };
     if let Err(error) = done {

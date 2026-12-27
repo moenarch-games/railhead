@@ -14,7 +14,7 @@ use railhead_sim::scenario::Scenario;
 use railhead_sim::surveyor::End;
 use railhead_sim::terrain::Terrain;
 use railhead_sim::track::StationId;
-use railhead_sim::train::{Engine, hauls};
+use railhead_sim::train::{Engine, hauls, length_of, mass_of};
 use railhead_sim::tunnel::Through;
 use railhead_sim::world::{MONTH, World};
 
@@ -157,4 +157,18 @@ fn a_steep_climb_shortens_trains() {
     }
     assert!(hauls(Engine::Goods, 0.06) > hauls(Engine::Tank, 0.06));
     assert!(hauls(Engine::Tank, 0.06) >= 1);
+}
+
+#[test]
+fn a_train_is_only_reckoned_for_a_line_it_gets_going_on_again() {
+    let (session, [west, east]) = over_the_ridge();
+    let course = session.world.course(west, east).unwrap();
+    let count = course.hauls(Engine::Tank);
+    assert!((1..8).contains(&count), "{count}");
+    let steepest = course.steepest(1.0);
+    assert!(course.steepest(200.0) < steepest);
+    let (_, service) = session.world.line(west, east).unwrap();
+    let fleet = service.unwrap().fleet;
+    let full = mass_of(fleet.engine, &fleet.wagons, Some(Cargo::Ore));
+    assert!(course.is_climbed(fleet.engine, full, length_of(fleet.wagons.len())));
 }

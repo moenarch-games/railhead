@@ -10,8 +10,8 @@ use crate::crossing::{APART, Crossing};
 use crate::geometry::{Path, turned};
 use crate::signal::Post;
 use crate::survey::{
-    Ends, MAX_EARTH, MAX_GRADIENT, MIN_GRADIENT, Money, POUND, Pin, Refusal, Survey, survey,
-    survey_across, survey_level,
+    Ends, MAX_EARTH, MAX_GRADIENT, MIN_GRADIENT, Money, POUND, Pin, Refusal, Survey, survey_across,
+    survey_level,
 };
 use crate::terrain::Terrain;
 use crate::track::{Leg, Network, Node, NodeId, SegmentId, Spot, StationId};
@@ -498,10 +498,13 @@ impl<'a> Draft<'a> {
             start: Some(height(*from)),
             end: Some(height(*to)),
         };
-        // As gentle as the track beside it, where the land allows that.
+        // As gentle as the track beside it, where the land allows that, and in the open where it can.
         let gentle = stretch.steepest(self.network()).max(GENTLE_LOOP);
-        let survey = survey(self.land, path.clone(), gentle, ends)
-            .or_else(|_| survey(self.land, path, MAX_GRADIENT, ends))?;
+        let survey =
+            |limit, through| survey_across(self.land, path.clone(), limit, ends, &[], through);
+        let survey = survey(gentle, Through::Open)
+            .or_else(|_| survey(gentle, Through::Auto))
+            .or_else(|_| survey(MAX_GRADIENT, Through::Auto))?;
         self.keep_off_sites(&survey)?;
         let shared = [line.at(*from).0, line.at(*to).0];
         let hits = self.network().hits(&survey.path, &shared);

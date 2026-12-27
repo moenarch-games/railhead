@@ -17,7 +17,6 @@ use crate::cargo::{Cargo, Wagon};
 use crate::command::{Anchor, Command, Course, StationSite};
 use crate::crossing::Crossing;
 use crate::double::SPACING;
-use crate::forecast;
 use crate::geometry::{Path, perp, turned};
 use crate::hills::Around;
 use crate::places::SiteKind;
@@ -27,10 +26,11 @@ use crate::survey::{
     CLIMB_WORTH, Ends, MAX_GRADIENT, MIN_RADIUS, Money, POUND, Refusal, survey_across,
 };
 use crate::terrain::Terrain;
-use crate::track::{NodeId, Segment, SegmentId, Spot, StationId, TrainId};
+use crate::track::{Leg, NodeId, Segment, SegmentId, Spot, StationId, TrainId};
 use crate::train::{Engine, Stop};
 use crate::tunnel::{PORTAL, Through, Tunnel};
 use crate::world::World;
+use crate::{dispatch, forecast};
 
 /// How far one leg of a line goes, in metres, and how far it may turn, in radians.
 const STRIDE: f64 = 200.0;
@@ -348,12 +348,40 @@ fn end_node(world: &World, station: StationId, end: usize) -> NodeId {
     world.network.segments[&world.stations[&station].platforms[0].segment].nodes[end]
 }
 
-/// Lays `track` from station to station.
+/// Lays `track` from station to station. Other lines are crossed on the level, but their passing
+/// loops on bridges: one of a loop's tracks is nearly always taken, and who has to find both free
+/// waits for good.
 fn lay(
     session: &mut Session,
     from: StationId,
     to: StationId,
     track: &Track,
+) -> Option<Vec<SegmentId>> {
+    // Two stations and their platforms: there is nothing to cross yet.
+    if session.world.stations.len() <= 2 {
+        return lay_crossing(session, from, to, track, Crossing::Level);
+    }
+    let mut trial = session.clone();
+    let laid = lay_crossing(&mut trial, from, to, track, Crossing::Level)?;
+    let network = &trial.world.network;
+    let is_of_loop = |id: SegmentId| {
+        let crossed = &network.segments[&id];
+        let mut others = network.segments.iter();
+        others.any(|(other, segment)| *other != id && is_beside(crossed, segment))
+    };
+    if laid.iter().any(|id| network.crossed(*id).any(is_of_loop)) {
+        return lay_crossing(session, from, to, track, Crossing::Over);
+    }
+    *session = trial;
+    Some(laid)
+}
+
+fn lay_crossing(
+    session: &mut Session,
+    from: StationId,
+    to: StationId,
+    track: &Track,
+    crossing: Crossing,
 ) -> Option<Vec<SegmentId>> {
     let mut at = Anchor::Node(end_node(&session.world, from, track.ends[0]));
     let last = Anchor::Node(end_node(&session.world, to, track.ends[1]));
@@ -370,7 +398,7 @@ fn lay(
                 from: at,
                 to: next,
                 gradient: track.gradient,
-                crossing: Crossing::Level,
+                crossing,
                 double: false,
                 course: Course {
                     through: track.through,
@@ -582,7 +610,35 @@ pub fn double_line(session: &mut Session, line: &[DVec2]) -> Result<bool, Refusa
 
 /// Places signals along both of two tracks, each for the way trains run there, where the most of
 /// them lies between two crossovers. Beside a platform trains run both ways up to the crossover.
+/// Places none where they would close a platform's way to another station.
 pub fn signal_both(session: &mut Session, line: &[DVec2]) -> bool {
+    let before = reached(&session.world);
+    let mut trial = session.clone();
+    let is_right = place_signals(&mut trial, line) && reached(&trial.world).is_superset(&before);
+    if is_right {
+        *session = trial;
+    }
+    is_right
+}
+
+/// The stations a train gets to from each platform.
+fn reached(world: &World) -> BTreeSet<(SegmentId, StationId)> {
+    let platforms = world
+        .stations
+        .values()
+        .flat_map(|station| &station.platforms);
+    let ways = platforms.flat_map(|platform| {
+        let segment = platform.segment;
+        let starts = [true, false].map(|forward| Leg { segment, forward });
+        let stations = world.stations.keys().copied();
+        stations
+            .filter(move |to| dispatch::is_reachable(&world.network, &starts, *to))
+            .map(move |to| (segment, to))
+    });
+    ways.collect()
+}
+
+fn place_signals(session: &mut Session, line: &[DVec2]) -> bool {
     let network = &session.world.network;
     let run = |place: &DVec2| -> Option<f64> {
         let at = network.nearest(*place, 1.0)?;

@@ -61,7 +61,7 @@ fn lay([from, to]: [Anchor; 2], course: Course) -> Command {
 
 /// Where `scripts/check-web.mjs` clicks, in a frame of 1280 by 720 as the game opens, to build
 /// one after the other: a tunnel, asked for, a line over another, a bridge, a piece of track, the
-/// second track beside it and a signal on it. With them the game as it is once the bridge stands,
+/// second track beside it and a signal on it, and the two places the surveyor is asked about. With them the game as it is once the bridge stands,
 /// where the second half of the check begins.
 fn clicks(session: &Session) -> (serde_json::Value, Session) {
     const FRAME: Vec2 = Vec2::new(1280.0, 720.0);
@@ -114,6 +114,19 @@ fn clicks(session: &Session) -> (serde_json::Value, Session) {
         point(game, found, true);
         Some(found.to_array())
     };
+    let survey = {
+        let world = &game.session.world;
+        let seen: Vec<Vec2> = world
+            .sites
+            .iter()
+            .filter_map(|site| {
+                let ground = DVec3::new(site.at.x, world.land.height(site.at), site.at.y);
+                game.camera.project(ground, FRAME)
+            })
+            .filter(|at| (340.0..980.0).contains(&at.x) && (90.0..560.0).contains(&at.y))
+            .collect();
+        (seen.len() > 1).then(|| [seen[0].to_array(), seen[1].to_array()])
+    };
     let ways = [Vec2::X, Vec2::Y, Vec2::ONE.normalize()];
     let moves = [40.0, 60.0, 90.0, 130.0].map(|far| ways.map(|way| way * far));
     let far = [100.0, 150.0, 200.0, 260.0].map(|far| ways.map(|way| way * far));
@@ -139,6 +152,7 @@ fn clicks(session: &Session) -> (serde_json::Value, Session) {
     let signal = build(&mut game, Tool::Signal);
     let places = serde_json::json!({
         "tunnel": tunnel, "over": over, "bridge": bridge, "track": track, "second": second, "signal": signal,
+        "survey": survey,
     });
     (places, half)
 }

@@ -18,7 +18,7 @@ use crate::replay::Session;
 use crate::service::{MOST, answer};
 use crate::survey::{Money, POUND, Refusal};
 use crate::track::{StationId, TrainId};
-use crate::train::{Engine, MAX_WAGONS, Stop, TICKS_PER_SECOND, price_of};
+use crate::train::{Engine, MAX_WAGONS, Stop, TICKS_PER_SECOND, length_of, mass_of, price_of};
 use crate::world::{MONTH, World};
 
 /// What a second track costs for each pound of the first line.
@@ -30,7 +30,7 @@ const TURNING: f64 = 60.0;
 /// How much longer a journey takes on a single line with a loop that so many trains share.
 const SHARED: [f64; 3] = [1.0, 1.25, 1.6];
 /// The seconds between two trains that a station lets come one after the other.
-const HEADWAY: f64 = 75.0;
+const HEADWAY: f64 = 100.0;
 /// The share of their journeys that three passenger trains make for people, and not for each other.
 const BUNCHED: f64 = 0.6;
 const LOADING: f64 = 1.0 / 6.0;
@@ -469,7 +469,6 @@ impl Manager {
     /// target is met soonest. `None` if there is money to be saved for it first, or if nothing is
     /// worth building.
     fn next<'a>(&self, world: &World, offers: &'a [Offer]) -> Option<&'a Offer> {
-        let left = months_left(world);
         let now = Outlook {
             month: 0.0,
             cash: world.cash as f64,
@@ -478,7 +477,8 @@ impl Manager {
         };
         let target = world.scenario.target as f64;
         let looked_at = self.look_at(world, offers);
-        let mut best = (now.met(target).min(left), None);
+        // Also where the target seems out of reach: the reckoning is no better than a guess.
+        let mut best = (now.met(target), None);
         let mut open = vec![(now, Vec::<&'a Offer>::new())];
         while let Some((outlook, chosen)) = open.pop() {
             for offer in &looked_at {
@@ -933,14 +933,16 @@ fn reckon(
     trains: usize,
 ) -> Option<Fleet> {
     let journey = course.journey(engine, wagons, trade.cargo, trade.distance);
-    if journey.there.slowest.min(journey.back.slowest) < SLOWEST {
+    let is_both = trade.cargo == Cargo::Passengers;
+    let length = length_of(wagons.len());
+    let full = mass_of(engine, wagons, Some(trade.cargo));
+    let back = mass_of(engine, wagons, is_both.then_some(trade.cargo));
+    let gets_up = course.is_climbed(engine, full, length)
+        && course.reversed().is_climbed(engine, back, length);
+    if !gets_up || journey.there.slowest.min(journey.back.slowest) < SLOWEST {
         return None;
     }
-    let ways = if trade.cargo == Cargo::Passengers {
-        2.0
-    } else {
-        1.0
-    };
+    let ways = if is_both { 2.0 } else { 1.0 };
     let units = f64::from(Wagon::CAPACITY) * wagons.len() as f64;
     let run = journey.there.seconds + journey.back.seconds;
     // On two tracks they queue at the stations instead.
