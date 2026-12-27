@@ -19,9 +19,6 @@ pub enum Cargo {
 /// An amount for every kind of cargo.
 pub type PerCargo = [f64; Cargo::ALL.len()];
 
-/// Speed of a journey that is paid in full, in metres a second.
-const FAIR_SPEED: f64 = 9.0;
-
 /// What there is to know about a kind of cargo.
 struct Goods {
     name: &'static str,
@@ -29,8 +26,14 @@ struct Goods {
     mass: f64,
     /// Pounds for a unit carried a kilometre in fair time.
     rate: f64,
-    /// The share of the pay lost for every fair journey time it is late.
+    /// The speed of a journey that is paid in full, in metres a second as the crow flies.
+    fair_speed: f64,
+    /// The share of the pay lost for every fair journey time it is late, and the share gained at
+    /// twice the fair speed.
     impatience: f64,
+    haste: f64,
+    /// The share of what waits at a station that is lost every month.
+    spoils: f64,
 }
 
 impl Cargo {
@@ -44,19 +47,22 @@ impl Cargo {
     ];
 
     fn goods(self) -> Goods {
-        let goods = |name, mass, rate, impatience| Goods {
+        let goods = |name, mass, rate, [fair_speed, impatience, haste, spoils]: [f64; 4]| Goods {
             name,
             mass,
             rate,
+            fair_speed,
             impatience,
+            haste,
+            spoils,
         };
         match self {
-            Self::Passengers => goods("Passengers", 0.1, 115.0, 0.5),
-            Self::Logs => goods("Logs", 0.6, 118.0, 0.15),
-            Self::Lumber => goods("Lumber", 0.6, 165.0, 0.25),
-            Self::Ore => goods("Iron ore", 0.9, 112.0, 0.15),
-            Self::Iron => goods("Ironware", 0.7, 190.0, 0.25),
-            Self::Coal => goods("Coal", 0.8, 104.0, 0.1),
+            Self::Passengers => goods("Passengers", 0.1, 110.0, [13.0, 0.5, 0.8, 0.35]),
+            Self::Logs => goods("Logs", 0.6, 118.0, [9.0, 0.05, 0.0, 0.04]),
+            Self::Lumber => goods("Lumber", 0.6, 175.0, [9.0, 0.2, 0.0, 0.08]),
+            Self::Ore => goods("Iron ore", 0.9, 112.0, [9.0, 0.05, 0.0, 0.04]),
+            Self::Iron => goods("Ironware", 0.7, 230.0, [9.0, 0.2, 0.0, 0.08]),
+            Self::Coal => goods("Coal", 0.8, 104.0, [9.0, 0.05, 0.0, 0.04]),
         }
     }
 
@@ -85,17 +91,41 @@ impl Cargo {
             .expect("every cargo has a wagon")
     }
 
+    /// The share of what waits at a station that is lost every month.
+    #[must_use]
+    pub fn spoils(self) -> f64 {
+        self.goods().spoils
+    }
+
+    /// Whether it pays more the faster it comes.
+    #[must_use]
+    pub fn is_hasty(self) -> bool {
+        self.goods().haste > 0.0
+    }
+
+    /// The share of its full pay that cargo earns over `distance` metres after `seconds`.
+    #[must_use]
+    pub fn promptness(self, distance: f64, seconds: f64) -> f64 {
+        let Goods {
+            fair_speed,
+            impatience,
+            haste,
+            ..
+        } = self.goods();
+        let fair = distance / fair_speed + 10.0;
+        if seconds > fair {
+            (1.0 - impatience * (seconds / fair - 1.0)).max(0.2)
+        } else {
+            1.0 + haste * (fair / seconds.max(1.0) - 1.0).min(1.0)
+        }
+    }
+
     /// What `units` earn over `distance` metres as the crow flies after `seconds` on the way.
     /// The distance is between the stations, not along the track, so a detour is not paid.
     #[must_use]
     pub fn payment(self, units: u32, distance: f64, seconds: f64) -> Money {
-        let fair = distance / FAIR_SPEED + 10.0;
-        let late = (seconds / fair - 1.0).max(0.0);
-        let Goods {
-            rate, impatience, ..
-        } = self.goods();
-        let share = (1.0 - impatience * late).max(0.2);
-        (rate * f64::from(units) * distance / 1000.0 * share * POUND as f64) as Money
+        let full = self.goods().rate * f64::from(units) * distance / 1000.0;
+        (full * self.promptness(distance, seconds) * POUND as f64) as Money
     }
 }
 
@@ -176,12 +206,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn late_cargo_earns_less_but_never_nothing() {
-        let prompt = Cargo::Passengers.payment(40, 2000.0, 150.0);
-        let late = Cargo::Passengers.payment(40, 2000.0, 400.0);
-        assert!(prompt > late && late > 0);
-        assert_eq!(prompt, 40 * 2 * 115 * POUND);
-        assert!(Cargo::Passengers.payment(40, 2000.0, 1e6) > 0);
+    fn people_pay_for_speed_and_ore_for_tonnage() {
+        let paid = |cargo: Cargo, seconds| cargo.payment(40, 1800.0, seconds);
+        let (fast, fair, late) = (90.0, 148.0, 296.0);
+        assert_eq!(paid(Cargo::Ore, fair), paid(Cargo::Ore, fast));
+        assert!(paid(Cargo::Ore, late) > paid(Cargo::Ore, fair) * 9 / 10);
+        let people = [fast, fair, late].map(|seconds| paid(Cargo::Passengers, seconds));
+        assert!(people[0] > people[1] * 4 / 3 && people[1] > people[2] * 3 / 2);
+        assert!(paid(Cargo::Passengers, 1e6) > 0);
     }
 
     #[test]

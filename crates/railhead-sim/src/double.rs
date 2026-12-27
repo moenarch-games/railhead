@@ -386,6 +386,7 @@ impl Draft<'_> {
             let mut trial = Self {
                 works: self.works.clone(),
                 surveys: self.surveys.clone(),
+                clear: self.clear.clone(),
                 ..*self
             };
             let done = finishes
@@ -611,7 +612,7 @@ impl Draft<'_> {
         }
 
         for id in gone {
-            self.take_up(id)?;
+            self.make_way(id);
         }
         let cuts_before = self.works.cuts.len();
         let end_at = |finish: &Finish, place: f64| match finish.ending {

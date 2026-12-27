@@ -8,6 +8,7 @@ use railhead_sim::crossing::Crossing;
 use railhead_sim::places::{Site, SiteKind};
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::Scenario;
+use railhead_sim::service::Service;
 use railhead_sim::survey::POUND;
 use railhead_sim::terrain::Terrain;
 use railhead_sim::track::StationId;
@@ -27,6 +28,7 @@ pub fn site(kind: SiteKind, x: f64, y: f64) -> Site {
         at: DVec2::new(x, y),
         facing: DVec2::X,
         people: 0,
+        service: Service::default(),
         houses: Vec::new(),
         made: PerCargo::default(),
         stock: PerCargo::default(),

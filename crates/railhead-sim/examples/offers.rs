@@ -1,6 +1,6 @@
 //! Prints the lines the scripted player finds on the given seeds: what each costs and could earn, and
 //! the pairings of places between which it finds none.
-use railhead_sim::autoplay::survey_lines;
+use railhead_sim::autoplay::{Manager, Plan, survey_ways};
 use railhead_sim::cargo::Cargo;
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::Scenario;
@@ -23,27 +23,33 @@ fn main() {
                 site.people
             );
         }
-        let offers = survey_lines(&session);
+        let ways = survey_ways(&session, &Plan::default());
+        let offers = Manager::default().weigh(&session.world, &ways);
         for offer in &offers {
-            let [from, to] = [offer.from, offer.to].map(|index| &sites[index]);
+            let [from, to] = [offer.way.from, offer.way.to].map(|index| &sites[index]);
             println!(
-                "  {:10} {} - {}: {:.0} m, £{}k, £{} a month; {:.0} m of track, {:.0} m in tunnels, {:.0} m on bridges, climbs {:.0} m",
+                "  {:10} {} - {}: {:.0} m, £{}k, £{} a month with {} {}s of {}; {:.0} m of track, {:.0} m in tunnels, {:.0} m on bridges, climbs {:.0} m",
                 offer.cargo.name(),
                 from.name,
                 to.name,
                 from.at.distance(to.at),
-                offer.price / POUND / 1000,
-                offer.income / POUND,
-                offer.length,
-                offer.bored,
-                offer.bridged,
-                offer.climb
+                offer.way.price / POUND / 1000,
+                offer.fleet.monthly / POUND,
+                offer.fleet.trains,
+                offer.fleet.engine.name().to_lowercase(),
+                offer.fleet.wagons.len(),
+                offer.way.length,
+                offer.way.bored,
+                offer.way.bridged,
+                offer.way.climb
             );
         }
         for (index, from) in sites.iter().enumerate() {
             for (other, to) in sites.iter().enumerate() {
                 let fits = |cargo: &Cargo| from.offers(*cargo) && to.accepts(*cargo);
-                let is_known = offers.iter().any(|o| o.from == index && o.to == other);
+                let is_known = offers
+                    .iter()
+                    .any(|o| o.way.from == index && o.way.to == other);
                 if other != index && Cargo::ALL.iter().any(fits) && !is_known {
                     let apart = from.at.distance(to.at);
                     println!("  none: {} - {}, {apart:.0} m apart", from.name, to.name);

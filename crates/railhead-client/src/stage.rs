@@ -15,7 +15,7 @@ use railhead_sim::scenario::Scenario;
 use railhead_sim::survey::{POUND, Refusal, Survey};
 use railhead_sim::track::{Spot, StationId};
 use railhead_sim::traffic::Bore;
-use railhead_sim::train::{Doing, Stop};
+use railhead_sim::train::{Doing, Engine, Stop};
 use railhead_sim::tunnel::Through;
 use railhead_sim::world::{MONTH, World};
 
@@ -102,10 +102,12 @@ fn clicks(session: &Session) -> (serde_json::Value, Session) {
         point(game, found[1], true);
         Some(found.map(|at| at.to_array()))
     };
-    // Builds with `tool` at the first place it can.
+    // Builds with `tool` at the nearest place it can: far away a pixel is many metres.
     let build = |game: &mut Game, tool: Tool| {
         game.take_tool(tool);
-        let found = places(5).find(|at| {
+        let mut near: Vec<Vec2> = places(5).collect();
+        near.reverse();
+        let found = near.into_iter().find(|at| {
             point(game, *at, false);
             game.planned().is_some_and(|plan| plan.price > 0)
         })?;
@@ -131,12 +133,21 @@ fn clicks(session: &Session) -> (serde_json::Value, Session) {
     let track = track(&mut game, &[Vec2::X * 150.0], |_, survey| {
         survey.bridges.is_empty()
     });
+    // The check asks for a part of the line, not for all of it.
+    game.settings.whole = false;
     let second = build(&mut game, Tool::Second);
     let signal = build(&mut game, Tool::Signal);
     let places = serde_json::json!({
         "tunnel": tunnel, "over": over, "bridge": bridge, "track": track, "second": second, "signal": signal,
     });
     (places, half)
+}
+
+/// Lets time pass until every second track that was ordered is laid.
+fn wait_for_orders(session: &mut Session) {
+    while !session.world.orders.is_empty() && session.world.outcome.is_playing() {
+        session.world.tick();
+    }
 }
 
 /// Lets the scripted player run the company for half a year.
@@ -253,31 +264,27 @@ impl Stage {
     fn main_line(&mut self) {
         let session = &mut self.game.session;
         session.world.cash += 1_000_000 * POUND;
-        for _ in 0..100 {
-            let segments = session.world.network.segments.values();
-            let open = segments.filter(|segment| segment.station.is_none());
-            let places: Vec<DVec2> = open
-                .flat_map(|segment| {
-                    [0.2, 0.5, 0.8].map(|share| segment.path.at(segment.length() * share).0)
-                })
-                .collect();
-            match railhead_sim::autoplay::double_line(session, &places) {
-                Err(Refusal::TrainInTheWay) => {}
-                Err(refusal) => {
-                    println!("the line is not doubled: {refusal}");
-                    break;
-                }
-                Ok(()) => break,
+        let segments = session.world.network.segments.values();
+        let open = segments.filter(|segment| segment.station.is_none());
+        let places: Vec<DVec2> = open
+            .flat_map(|segment| {
+                [0.2, 0.5, 0.8].map(|share| segment.path.at(segment.length() * share).0)
+            })
+            .collect();
+        match railhead_sim::autoplay::double_line(session, &places) {
+            Ok(true) => {}
+            Ok(false) => {
+                wait_for_orders(session);
+                railhead_sim::autoplay::signal_both(session, &places);
             }
-            for _ in 0..100 {
-                session.world.tick();
-            }
+            Err(refusal) => println!("the line is not doubled: {refusal}"),
         }
         let trains: Vec<_> = session.world.trains.values().cloned().collect();
         for train in trains.iter().cycle().take(6) {
             if let Some(stop) = train.route.first() {
                 let buy = Command::BuyTrain {
                     station: stop.station,
+                    engine: train.engine,
                     wagons: train.wagons.clone(),
                 };
                 if session.apply(buy).is_ok() {
@@ -378,6 +385,7 @@ impl Stage {
         let stations = lay_hill(session, hill)?;
         session.apply(Command::BuyTrain {
             station: stations[0],
+            engine: Engine::Tank,
             wagons: vec![Wagon::Coach; 4],
         })?;
         let train = *session.world.trains.last_key_value().expect("bought").0;
@@ -393,31 +401,20 @@ impl Stage {
     /// Lays a second track along the line through `hill`, once no train is in the way.
     fn double_hill(&mut self, hill: &Hill) {
         let session = &mut self.game.session;
-        for _ in 0..MONTH {
-            let network = &session.world.network;
-            let Some(at) = network.nearest(hill.at + hill.way * 396.0, 2.0) else {
-                break;
-            };
-            let second = |left| Command::LaySecond {
-                at,
-                left,
-                reach: None,
-            };
-            match session
-                .apply(second(true))
-                .or_else(|_| session.apply(second(false)))
-            {
-                Err(Refusal::TrainInTheWay) => {
-                    session.world.tick();
-                }
-                Err(refusal) => {
-                    println!("the tunnel is not doubled: {refusal}");
-                    return;
-                }
-                Ok(()) => return,
-            }
+        let near = session
+            .world
+            .network
+            .nearest(hill.at + hill.way * 396.0, 2.0);
+        let second = |left| Command::LaySecond {
+            at: near.expect("the line lies along the hill"),
+            left,
+            reach: None,
+        };
+        let done = session.apply(second(true));
+        match done.or_else(|_| session.apply(second(false))) {
+            Err(refusal) => println!("the tunnel is not doubled: {refusal}"),
+            Ok(()) => wait_for_orders(session),
         }
-        println!("the tunnel is not doubled");
     }
 
     /// The tunnel nearest to `at`.

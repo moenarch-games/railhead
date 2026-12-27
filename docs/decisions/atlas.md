@@ -75,8 +75,10 @@ Readings of the owner's words that they have not confirmed; open to correction.
   minutes.
 - **Q7** What wins? *Interim:* £400,000 of operating profit within five years from £250,000 of capital;
   three months in debt end the company. It was £150,000, which the scripted player reached after 14 to
-  26 months, before any line was busy enough to need a second track. Now it wins on 39 of the first 40 maps, 92 of the first 100 and
-  94 of the next 100, after about 37 months. Target and time are unchanged. The few maps with very steep
+  26 months, before any line was busy enough to need a second track. With the rules of Q23 to Q27 it wins
+  97 of the maps 101 to 200, after about 33 months; before them 94, after 36. Playing in the old way, with
+  tank engines and at most six wagons, wins 90. Target and time are unchanged. One target makes every game end
+  at the same point, whichever way led there. The few maps with very steep
   hills are lowered a little, and an industry is settled where a line to its customer is not hopeless and
   where the first lines the capital can pay for earn enough (Q22). *Recommendation:* tune it after the
   owner has played.
@@ -159,3 +161,30 @@ Readings of the owner's words that they have not confirmed; open to correction.
   player won some and lost others. A tunnel was the better line on about 5 maps in 100, because places are
   settled where a line on the surface is possible. *Recommendation:* let the owner play before the maps or the
   target change again; settling some places behind hills would give tunnels more to do.
+- **Q23** Do places answer to how they are served? *Interim:* yes. Where trains fetch more than two fifths of
+  what a place sends, it sends up to 6 % more each month, at most three times what it did at first; where
+  they fetch less, up to 2.5 % less, down to half. A town also grows up to 1.5 % a month with each of
+  lumber, ironware and coal, by how much of what it wants it gets. A place no train calls at stays as it is.
+  Before, a place was a tap that ran the same whatever the player did, and after the first lines there
+  was nothing to look after. *Recommendation:* keep; the owner may want towns to show it with new houses.
+- **Q24** What do the cargoes ask of a line? *Interim:* people pay up to 80 % more for a journey faster than
+  47 km/h as the crow flies, less for a slower one, and a third of those who wait give up each month. Ore, logs
+  and coal pay by weight and distance and hardly mind time; lumber and ironware lie between. *Recommendation:*
+  keep; it is what makes an express, and gentle straight track, worth their price on one line and not on
+  another.
+- **Q25** Which engines are there? *Interim:* three, one model in three colours: a tank engine (£9,000), a goods
+  engine (£13,000, black) that is strong, slow and burns least, and an express (£18,000, red) that is fast and burns
+  most. A train can get another engine or other wagons at a station, for the price of what is new less two
+  fifths of what goes. *Recommendation:* keep three; models of their own when the owner wants to spend on looks.
+- **Q26** What does running a train cost? *Interim:* mostly coal for the work it does, at £24 to £36 a megajoule
+  by engine instead of £5, so lifting, hauling and speed cost; the fixed upkeep fell by a fifth to pay for it. Coal
+  is about a tenth of income now, and was a fiftieth. *Recommendation:* keep.
+- **Q27** Can a busy line be doubled? *Interim:* yes, as an order. A loop makes way for the second track, and
+  on a busy line a train nearly always stands on it, so the click was refused just where it was needed. Now the
+  track is laid and paid for the moment the loop is empty, and the player is told. *Recommendation:* keep.
+- **Q28** Should the player tell trains when to run (timetables, priority)? *Interim:* no. Trains wait a third of the time,
+  but there is a remedy already: of two scripted players alike in all else, the one that doubles busy lines
+  wins two months sooner than the one that keeps them single. *Recommendation:* wait until the owner has run a busy line (Q17).
+- **Q29** Should some places lie behind hills? *Interim:* no; places are settled as before (Q22).
+  *Recommendation:* next, with a goal that can be met in more than one way (Q7). Now that a climb costs coal and
+  time, a tunnel would have more to earn there.

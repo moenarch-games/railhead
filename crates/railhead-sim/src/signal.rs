@@ -348,7 +348,9 @@ impl Draft<'_> {
             let node = network.segments[&leg.segment].nodes[end];
             network.nodes[&node].branches.len() == 1
         });
-        let margins = ends.map(|(leg, end)| self.keeps_off(leg.segment, end));
+        // A little more than needed, or rounding leaves out the one behind the points. Without that
+        // one a train that has left a platform blocks the way in for the next.
+        let margins = ends.map(|(leg, end)| self.keeps_off(leg.segment, end) + 0.5);
         let mut crossings = Vec::new();
         let mut known = Vec::new();
         let mut start = 0.0;

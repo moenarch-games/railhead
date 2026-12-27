@@ -10,7 +10,7 @@ use railhead_sim::replay::Session;
 use railhead_sim::scenario::Scenario;
 use railhead_sim::survey::POUND;
 use railhead_sim::terrain::Terrain;
-use railhead_sim::train::Stop;
+use railhead_sim::train::{Engine, Stop};
 use railhead_sim::tunnel::Through;
 use railhead_sim::world::World;
 
@@ -118,7 +118,7 @@ fn main_line() -> Session {
     let back = [stops[1], stops[0]];
     for _ in 0..3 {
         for stops in [&stops[..], &back] {
-            let _ = add_train(&mut session, &[Wagon::Hopper; 3], stops);
+            let _ = add_train(&mut session, Engine::Tank, &[Wagon::Hopper; 3], stops);
         }
         for _ in 0..900 {
             session.world.tick();

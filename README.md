@@ -28,7 +28,12 @@ in debt end the company.
    ask for a tunnel or rule it out, and `,` and `.` end the piece lower or higher. A tunnel is shown with
    its length and price, and what it saves against the way over the hill and the way round it. It is dear:
    £240 a metre and £4,500 for each mouth, more with shafts. Other track may cross above it.
-3. **Click a station and buy a train**, choose its wagons, then click the other station: its route.
+3. **Click a station and buy a train**: an engine, wagons, then click the other station: its route.
+   There are three engines. The tank engine is cheap and does for most; the goods engine (black) takes
+   eight full wagons up a steep line and burns least, but is slow; the express (red) is fast, dear and
+   burns most, and earns that only with people on straight, gentle track. Before you buy, the train's panel tells how long a full trip takes, what it
+   is paid and what steam it burns; there you can also give a running train another engine or other
+   wagons, which it gets at its next station.
 4. **Watch it earn**, then grow. Ironware sells in the towns, a sawmill turns logs into lumber, people
    travel between towns. **Coal** from the colliery sells in the towns too, but an ironworks that gets it
    as well as ore makes nearly twice the ironware: bring both lines to one works and send its ironware
@@ -36,7 +41,8 @@ in debt end the company.
    passing loop (`L`) to meet the first.
 5. **Double the line** once its trains wait for each other. `N` and a click beside a track lay a second
    one along it, round its curves and over its bridges, with a platform at each station and a
-   crossover before it; `O` takes the whole line or 600 m. New track can be laid double from the start.
+   crossover before it; `O` takes the whole line or 600 m.
+   Where a train stands on the loop that makes way, the track is ordered and laid once it has left. New track can be laid double from the start.
    Trains keep left. `C` joins two tracks that lie side by side wherever you want it.
 6. **Divide it with signals** (`F`), so that trains follow each other, one to a block. A signal faces one
    way and closes the track to trains from the other, unless another signal faces them. `R` chooses the
@@ -51,9 +57,22 @@ in debt end the company.
    which signal it stands and for which train. When trains have locked each other in, the game says so
    and offers what gets them out.
 
-Pay grows with the distance as the crow flies and falls with the time taken, so gentle, straight
-lines earn. The title page picks the map: every number is another one, and `?seed=N` in the page's
-address opens it.
+### What makes a line pay
+
+- **Places answer to their railway.** Where trains fetch more than two fifths of what a place sends,
+  it sends more every month, up to three times as much; where they fetch less, less. So a line that is
+  served well outgrows its trains, then its loop, and is worth doubling. A town also grows with
+  each kind of goods it gets enough of, lumber, ironware and coal, and more people travel. A place no
+  train calls at stays as it is. The label of a place shows by how much it changes, its panel why.
+- **People pay for speed, bulk for tonnage.** Pay grows with the distance as the crow flies. People pay
+  up to four fifths more for a fast journey and much less for a slow one, and they do not wait long at a
+  station: two trains carry more of them than one twice as long. Ore, coal and logs hardly mind the time
+  and wait for months: a long slow train is best.
+- **Climbing costs.** Every metre a train is lifted burns coal, year after year, and a heavy train crawls
+  up a steep line. A cheap, steep line leaves money for the next one; a dear, gentle one keeps more of
+  what it earns. Which is better differs from map to map. A train's panel tells what its last load was paid and why, and what its steam cost.
+
+The title page picks the map: every number is another one, and `?seed=N` in the page's address opens it.
 
 | Do | With |
 | --- | --- |
@@ -97,7 +116,7 @@ A lower hill is cut open:
 - `cargo run -p railhead-sim --example relief -- SEED…`: maps into `target/`.
 - `cargo run -p railhead-sim --example play -- SEED…`: a scripted player plays the scenario.
 - `cargo run --release -p railhead-sim --example balance -- FIRST LAST`: it plays every seed between,
-  one line each.
+  one line each. `--example plans` lets players of different plans play them, and compares.
 
 `crates/railhead-sim` holds the rules, `crates/railhead-client` the picture, the panels and the input.
 It is built on render-engine, worldgen, input-bindings, settings and game-audio. The models are

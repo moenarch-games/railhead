@@ -20,25 +20,138 @@ pub const MAX_WAGONS: usize = 8;
 /// size, so that a train can be read from above.
 pub const ENGINE_LENGTH: f64 = 22.0;
 pub const WAGON_LENGTH: f64 = 14.0;
-pub const ENGINE_PRICE: Money = 9_000 * POUND;
 
-const ENGINE_MASS: f64 = 42_000.0;
 const WAGON_MASS: f64 = 7_000.0;
-/// Watts at the wheels, and the most the wheels can pull before they slip, in newtons.
-const POWER: f64 = 430_000.0;
-const GRIP: f64 = 88_000.0;
 /// What a train resists on the level, as a slope.
 const ROLLING: f64 = 0.004;
-const TOP_SPEED: f64 = 22.0;
 /// A train that is too heavy for its climb still creeps.
-const CREEP: f64 = 1.2;
-const BRAKING: f64 = 0.55;
+pub(crate) const CREEP: f64 = 1.2;
+pub(crate) const BRAKING: f64 = 0.55;
 /// Sideways acceleration a curve may cause.
 const SWAY: f64 = 1.1;
 /// Where a train stops short of the end of a platform.
 const PLATFORM_END: f64 = 7.0;
-/// What a megajoule of steam costs, in money.
-const STEAM: f64 = 5.0 * POUND as f64;
+
+/// A kind of engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Engine {
+    /// Cheap, and good enough for most.
+    #[default]
+    Tank,
+    /// Strong and slow: a long train up a steep line.
+    Goods,
+    /// Fast and dear: it earns that only where the line lets it run.
+    Express,
+}
+
+/// What there is to know about a kind of engine.
+struct Build {
+    name: &'static str,
+    price: Money,
+    /// What it costs a month, whether it runs or not.
+    upkeep: Money,
+    mass: f64,
+    /// Watts at the wheels, and the most the wheels can pull before they slip, in newtons.
+    power: f64,
+    grip: f64,
+    top_speed: f64,
+    /// Pounds for the coal that does a megajoule of work.
+    burns: f64,
+}
+
+impl Engine {
+    pub const ALL: [Self; 3] = [Self::Tank, Self::Goods, Self::Express];
+
+    fn build(self) -> Build {
+        match self {
+            Self::Tank => Build {
+                name: "Tank engine",
+                price: 9_000 * POUND,
+                upkeep: 130 * POUND,
+                mass: 42_000.0,
+                power: 430_000.0,
+                grip: 88_000.0,
+                top_speed: 22.0,
+                burns: 30.0,
+            },
+            Self::Goods => Build {
+                name: "Goods engine",
+                price: 13_000 * POUND,
+                upkeep: 190 * POUND,
+                mass: 62_000.0,
+                power: 750_000.0,
+                grip: 165_000.0,
+                top_speed: 15.0,
+                burns: 24.0,
+            },
+            Self::Express => Build {
+                name: "Express engine",
+                price: 18_000 * POUND,
+                upkeep: 270 * POUND,
+                mass: 48_000.0,
+                power: 800_000.0,
+                grip: 98_000.0,
+                top_speed: 32.0,
+                burns: 36.0,
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        self.build().name
+    }
+
+    #[must_use]
+    pub fn price(self) -> Money {
+        self.build().price
+    }
+
+    /// What it costs a month, whether it runs or not.
+    #[must_use]
+    pub fn upkeep(self) -> Money {
+        self.build().upkeep
+    }
+
+    /// What the coal for so many joules of work costs, in money.
+    pub(crate) fn steam_price(self, joules: f64) -> f64 {
+        joules * 1e-6 * self.build().burns * POUND as f64
+    }
+
+    /// What it pulls at `speed`, in newtons.
+    pub(crate) fn pull(self, speed: f64) -> f64 {
+        let Build { power, grip, .. } = self.build();
+        grip.min(power / speed.max(1.0))
+    }
+
+    /// The fastest it runs, in metres a second.
+    #[must_use]
+    pub fn top_speed(self) -> f64 {
+        self.build().top_speed
+    }
+
+    /// The share of its grip it needs to keep a train of `mass` moving up a `slope`. Near one it
+    /// creeps.
+    #[must_use]
+    pub fn strain(self, mass: f64, slope: f64) -> f64 {
+        resistance(mass, slope, 0.0) / self.build().grip
+    }
+}
+
+/// What a train of `mass` resists on a `slope` at `speed`, in newtons.
+pub(crate) fn resistance(mass: f64, slope: f64, speed: f64) -> f64 {
+    mass * 9.81 * (ROLLING + slope) + 9.0 * speed * speed
+}
+
+/// The speed a curve allows, in metres a second.
+#[must_use]
+pub fn curve_speed(curvature: f64) -> f64 {
+    if curvature < 1e-6 {
+        f64::INFINITY
+    } else {
+        (SWAY / curvature).sqrt()
+    }
+}
 
 /// Cargo in one wagon.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,6 +208,7 @@ pub struct Hold {
 #[derive(Clone, Debug)]
 pub struct Train {
     pub name: String,
+    pub engine: Engine,
     pub wagons: Vec<Wagon>,
     /// What each wagon holds.
     pub loads: Vec<Option<Load>>,
@@ -115,6 +229,12 @@ pub struct Train {
     /// What it has earned and what it has cost to run, this year and in all.
     pub year: Account,
     pub total: Account,
+    /// The engine and the wagons it gets, paid for, when it next stands in a station.
+    pub ordered: Option<(Engine, Vec<Wagon>)>,
+    /// What its last load brought, and why no more or less.
+    pub trip: Option<Trip>,
+    /// The steam it burnt since then, in money.
+    pub(crate) burnt: f64,
     /// The station it was sent back to, before it goes on with its route.
     pub refuge: Option<StationId>,
     /// Whether it waits for trains that wait for it.
@@ -126,6 +246,19 @@ pub struct Train {
     pub months: Vec<Month>,
     /// The network's epoch when it last asked to go on.
     pub(crate) asked: Option<u64>,
+}
+
+/// A load that was paid for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trip {
+    pub cargo: Cargo,
+    pub units: u32,
+    pub paid: Money,
+    /// As the crow flies, in metres, and how long the train was under way, in seconds.
+    pub distance: f64,
+    pub seconds: f64,
+    /// What its steam cost since it was last paid, the way back included.
+    pub steam: Money,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -149,37 +282,17 @@ pub fn length_of(wagons: usize) -> f64 {
 
 /// What a train of `wagons` costs.
 #[must_use]
-pub fn price_of(wagons: &[Wagon]) -> Money {
-    ENGINE_PRICE + wagons.iter().map(|wagon| wagon.price()).sum::<Money>()
+pub fn price_of(engine: Engine, wagons: &[Wagon]) -> Money {
+    engine.price() + wagons.iter().map(|wagon| wagon.price()).sum::<Money>()
 }
 
-/// The mass of a train of `wagons` with every one of them full of `cargo`.
+/// The mass of a train of `wagons` with every one of them full of `cargo`, or empty.
 #[must_use]
-pub fn mass_of(wagons: &[Wagon], cargo: Cargo) -> f64 {
-    ENGINE_MASS + WAGON_MASS * wagons.len() as f64 + loaded(wagons, cargo)
-}
-
-/// The mass of what `wagons` hold when they are full of `cargo`.
-#[must_use]
-pub fn loaded(wagons: &[Wagon], cargo: Cargo) -> f64 {
-    f64::from(Wagon::CAPACITY) * wagons.len() as f64 * cargo.mass() * 1000.0
-}
-
-/// The share of its grip an engine needs to keep a train of `mass` moving up a `slope`. Near one
-/// it creeps.
-#[must_use]
-pub fn strain(mass: f64, slope: f64) -> f64 {
-    mass * 9.81 * (ROLLING + slope) / GRIP
-}
-
-/// The speed an engine keeps with a train of `mass` on a `slope`, curves apart.
-#[must_use]
-pub fn pace(mass: f64, slope: f64) -> f64 {
-    if strain(mass, slope) >= 1.0 {
-        return CREEP;
-    }
-    let resistance = mass * 9.81 * (ROLLING + slope);
-    (POWER / resistance.max(1.0)).min(TOP_SPEED)
+pub fn mass_of(engine: Engine, wagons: &[Wagon], cargo: Option<Cargo>) -> f64 {
+    let load = cargo.map_or(0.0, |cargo| {
+        f64::from(Wagon::CAPACITY) * cargo.mass() * 1000.0
+    });
+    engine.build().mass + (WAGON_MASS + load) * wagons.len() as f64
 }
 
 impl Train {
@@ -196,7 +309,36 @@ impl Train {
             .flatten()
             .map(|load| f64::from(load.units) * load.cargo.mass() * 1000.0)
             .sum();
-        ENGINE_MASS + WAGON_MASS * self.wagons.len() as f64 + cargo
+        self.engine.build().mass + WAGON_MASS * self.wagons.len() as f64 + cargo
+    }
+
+    /// Its engine and wagons, those that are ordered if any are.
+    #[must_use]
+    pub fn make(&self) -> (Engine, &[Wagon]) {
+        match &self.ordered {
+            Some((engine, wagons)) => (*engine, wagons),
+            None => (self.engine, &self.wagons),
+        }
+    }
+
+    /// Takes the engine and the wagons that were ordered.
+    pub(crate) fn take_order(&mut self) {
+        if let Some((engine, wagons)) = self.ordered.take() {
+            self.refit(engine, &wagons);
+        }
+    }
+
+    /// Becomes a train of `engine` and `wagons` where it stands. A wagon that stays keeps its load.
+    fn refit(&mut self, engine: Engine, wagons: &[Wagon]) {
+        let kept = |index: usize| {
+            let is_same = self.wagons.get(index) == wagons.get(index);
+            self.loads.get(index).copied().flatten().filter(|_| is_same)
+        };
+        self.loads = (0..wagons.len()).map(kept).collect();
+        self.engine = engine;
+        self.wagons = wagons.to_vec();
+        // A longer one stands further on; every platform is long enough for the longest.
+        self.front = self.front.max(self.length());
     }
 
     /// The length of the track it holds, from the start of its trail.
@@ -232,11 +374,7 @@ impl Train {
     fn curve_speed(&self, network: &Network, along: f64) -> f64 {
         let (leg, at) = self.locate(network, along);
         let curvature = network.segments[&leg.segment].path.curvature(at).abs();
-        if curvature < 1e-6 {
-            TOP_SPEED
-        } else {
-            (SWAY / curvature).sqrt().min(TOP_SPEED)
-        }
+        curve_speed(curvature).min(self.engine.top_speed())
     }
 
     /// Where its front comes to stand if it gets no more track. `target` is the platform it
@@ -277,9 +415,8 @@ impl Train {
         }
         let mass = self.mass();
         let rise = self.height(network, self.front) - self.height(network, self.front - length);
-        let weight = mass * 9.81;
-        let resistance = weight * (ROLLING + rise / length) + 9.0 * self.speed * self.speed;
-        let pull = GRIP.min(POWER / self.speed.max(1.0));
+        let resistance = resistance(mass, rise / length, self.speed);
+        let pull = self.engine.pull(self.speed);
         let mut steam = 0.0;
         let before = self.speed;
         if before > allowed {
@@ -289,7 +426,7 @@ impl Train {
             let creep = before.min(CREEP) + 0.02;
             self.speed = free.max(creep).min(allowed);
             let force = ((self.speed - before) / DT * mass + resistance).clamp(0.0, pull);
-            steam = force * self.speed * DT * 1e-6 * STEAM;
+            steam = self.engine.steam_price(force * self.speed * DT);
         }
         self.front += (self.speed * DT).min(left);
         self.release(network, id);
@@ -390,8 +527,12 @@ impl Train {
         });
         hasher.word(self.refuge.map_or(0, |station| u64::from(station.0)));
         hasher.word(u64::from(self.month.carried) << 32 | u64::from(self.month.waited));
+        hasher.word(self.engine as u64);
         for leg in &self.trail {
             hasher.word(u64::from(leg.segment.0) << 1 | u64::from(leg.forward));
+        }
+        if let Some((engine, wagons)) = &self.ordered {
+            hasher.word(1 << 32 | (*engine as u64) << 16 | wagons.len() as u64);
         }
         for load in self.loads.iter().flatten() {
             hasher.word(u64::from(load.units) << 32 | load.cargo as u64);

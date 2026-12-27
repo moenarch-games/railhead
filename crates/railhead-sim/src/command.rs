@@ -11,9 +11,9 @@ use crate::double::Crossover;
 use crate::signal::{Post, SignalKind};
 use crate::survey::{Money, POUND, Refusal, Survey};
 use crate::track::{NodeId, SegmentId, Spot, StationId, TrainId};
-use crate::train::{MAX_WAGONS, Stop, price_of};
+use crate::train::{Engine, MAX_WAGONS, Stop, Train, price_of};
 use crate::tunnel::Through;
-use crate::world::World;
+use crate::world::{Event, World};
 
 /// The length of a platform's track.
 pub const PLATFORM: f64 = 150.0;
@@ -96,6 +96,14 @@ pub enum Command {
     Remove(SegmentId),
     BuyTrain {
         station: StationId,
+        engine: Engine,
+        wagons: Vec<Wagon>,
+    },
+    /// Gives a train another engine or other wagons: at once in a station, else in the next one it
+    /// comes to. What it had is taken back at what it fetches; loads in wagons that go are lost.
+    Refit {
+        train: TrainId,
+        engine: Engine,
         wagons: Vec<Wagon>,
     },
     SetRoute {
@@ -120,6 +128,45 @@ pub struct Plan {
     pub price: Money,
     /// The railway as it would be, if the command builds.
     pub works: Option<Box<Works>>,
+    /// Track that a train has to leave first. The command is then an order: it builds, and is paid
+    /// for, as soon as that track is clear.
+    pub clear: Vec<SegmentId>,
+}
+
+/// A second track that is ordered and waits for a train to leave the loop that makes way for it.
+#[derive(Clone, Debug)]
+pub struct Order {
+    /// Where on the first track, and the rest of the command.
+    pub at: DVec2,
+    left: bool,
+    reach: Option<f64>,
+    clear: Vec<SegmentId>,
+    /// What it would cost now.
+    pub price: Money,
+}
+
+fn check_wagons(wagons: &[Wagon]) -> Result<(), Refusal> {
+    match wagons.len() {
+        0 => Err(Refusal::NoWagons),
+        count if count > MAX_WAGONS => Err(Refusal::TooManyWagons { most: MAX_WAGONS }),
+        _ => Ok(()),
+    }
+}
+
+/// What it costs to make `train` one of `engine` and `wagons`: the price of what is new, less what
+/// the old that goes fetches.
+fn refit_price(train: &Train, engine: Engine, wagons: &[Wagon]) -> Money {
+    let (old, had) = train.make();
+    let mut price = 0;
+    if engine != old {
+        price += engine.price() - old.price() * REFUND / 100;
+    }
+    for kind in Wagon::ALL {
+        let count = |wagons: &[Wagon]| wagons.iter().filter(|wagon| **wagon == kind).count();
+        let more = count(wagons) as Money - count(had) as Money;
+        price += more * kind.price() * if more > 0 { 100 } else { REFUND } / 100;
+    }
+    price
 }
 
 impl World {
@@ -157,6 +204,7 @@ impl World {
             surveys: Vec::new(),
             price,
             works: None,
+            clear: Vec::new(),
         };
         let mut draft = Draft::new(self);
         match command {
@@ -190,18 +238,26 @@ impl World {
                 }
                 draft.take_up(*id)?;
             }
-            Command::BuyTrain { station, wagons } => {
+            Command::Refit {
+                train,
+                engine,
+                wagons,
+            } => {
+                let train = self.trains.get(train).ok_or(Refusal::UnknownTrain)?;
+                check_wagons(wagons)?;
+                return Ok(priced(refit_price(train, *engine, wagons)));
+            }
+            Command::BuyTrain {
+                station,
+                engine,
+                wagons,
+            } => {
                 let station = self.stations.get(station).ok_or(Refusal::UnknownStation)?;
-                if wagons.is_empty() {
-                    return Err(Refusal::NoWagons);
-                }
-                if wagons.len() > MAX_WAGONS {
-                    return Err(Refusal::TooManyWagons { most: MAX_WAGONS });
-                }
+                check_wagons(wagons)?;
                 if self.free_platform(station).is_none() {
                     return Err(Refusal::StationBusy);
                 }
-                return Ok(priced(price_of(wagons)));
+                return Ok(priced(price_of(*engine, wagons)));
             }
             Command::SetRoute { train, stops } => {
                 let train = self.trains.get(train).ok_or(Refusal::UnknownTrain)?;
@@ -222,7 +278,9 @@ impl World {
                 if train.standing_at().is_none() && !train.locked {
                     return Err(Refusal::OnTheLine);
                 }
-                return Ok(priced(-price_of(&train.wagons) * REFUND / 100));
+                return Ok(priced(
+                    -price_of(train.engine, &train.wagons) * REFUND / 100,
+                ));
             }
         }
         draft.works.network.settle();
@@ -230,7 +288,51 @@ impl World {
             surveys: draft.surveys,
             price: draft.price,
             works: Some(Box::new(draft.works)),
+            clear: draft.clear,
         })
+    }
+
+    /// Keeps a second track in mind until `clear` is.
+    fn order(&mut self, command: &Command, clear: Vec<SegmentId>, price: Money) {
+        let Command::LaySecond { at, left, reach } = *command else {
+            unreachable!("nothing else waits for a train");
+        };
+        let at = self.network.segments[&at.segment].path.at(at.along).0;
+        self.orders.retain(|order| order.at.distance(at) > 1.0);
+        self.orders.push(Order {
+            at,
+            left,
+            reach,
+            clear,
+            price,
+        });
+    }
+
+    /// Builds what was ordered where the trains have gone.
+    pub(crate) fn work_off(&mut self) {
+        let is_clear = |id: &SegmentId| {
+            let segment = self.network.segments.get(id);
+            segment.is_none_or(|segment| segment.holder.is_none())
+        };
+        let ready = |order: &Order| order.clear.iter().all(is_clear);
+        let Some(index) = self.orders.iter().position(ready) else {
+            return;
+        };
+        let Order {
+            at, left, reach, ..
+        } = self.orders.remove(index);
+        let spot = self.network.nearest(at, 1.0);
+        // Another train may have come onto another loop: then it is ordered again.
+        let done = spot.ok_or(Refusal::NoTrackHere).and_then(|at| {
+            let command = Command::LaySecond { at, left, reach };
+            self.apply(&command)
+        });
+        let is_open = self.orders.iter().any(|order| order.at.distance(at) < 1.0);
+        match done {
+            Ok(()) if is_open => {}
+            Ok(()) => self.events.push(Event::Laid { at }),
+            Err(why) => self.events.push(Event::NotLaid { at, why }),
+        }
     }
 
     /// Applies `command`.
@@ -240,11 +342,30 @@ impl World {
     /// Why it is refused; the state is then unchanged.
     pub fn apply(&mut self, command: &Command) -> Result<(), Refusal> {
         let plan = self.plan(command)?;
+        if !plan.clear.is_empty() {
+            self.order(command, plan.clear, plan.price);
+            return Ok(());
+        }
         if let Some(works) = plan.works {
             self.take_over(*works);
         }
         match command {
-            Command::BuyTrain { station, wagons } => self.add_train(*station, wagons),
+            Command::BuyTrain {
+                station,
+                engine,
+                wagons,
+            } => self.add_train(*station, *engine, wagons),
+            Command::Refit {
+                train,
+                engine,
+                wagons,
+            } => {
+                let train = self.trains.get_mut(train).expect("checked");
+                train.ordered = Some((*engine, wagons.clone()));
+                if train.standing_at().is_some() {
+                    train.take_order();
+                }
+            }
             Command::SetRoute { train: id, stops } => {
                 let train = self.trains.get_mut(id).expect("checked");
                 train.route = stops.clone();

@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::dispatch::{self, Answer, Holders};
 use crate::signal::Post;
+use crate::survey::Money;
 use crate::track::{SegmentId, TrainId};
 use crate::train::{Hold, TICKS_PER_SECOND, Why};
 use crate::tunnel::Tunnel;
@@ -23,6 +24,9 @@ pub struct Month {
     /// Seconds spent waiting for track, and seconds spent running or waiting.
     pub waited: u32,
     pub out: u32,
+    /// What the trains earned, and what their steam and upkeep cost.
+    pub earned: Money,
+    pub spent: Money,
 }
 
 impl Month {
@@ -38,6 +42,8 @@ impl Month {
             carried: self.carried + other.carried,
             waited: self.waited + other.waited,
             out: self.out + other.out,
+            earned: self.earned + other.earned,
+            spent: self.spent + other.spent,
         }
     }
 }
