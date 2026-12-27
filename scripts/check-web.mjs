@@ -71,7 +71,7 @@ try {
   const picture = async (name) => {
     await frames(2);
     console.log(`${name} after ${Date.now() - begun} ms`);
-    await page.screenshot({ path: join(output, `${name}.png`), timeout: 90_000 });
+    return page.screenshot({ path: join(output, `${name}.png`), timeout: 90_000 });
   };
   await picture("title");
   const click = async (x, y) => {
@@ -90,7 +90,9 @@ try {
     await click(640, 461);
     // The charters, the first of which is taken.
     await page.mouse.move(640, 600);
-    await picture("charters");
+    // The whole map in sight: a picture of names over an empty sky takes 300 kB, with land 850.
+    const map = await picture("charters");
+    if (map.length < 550_000) throw new Error(`no land behind the charters: ${map.length} bytes`);
     await click(306, 668);
     await picture("play");
     // What it asks, by a click on the goal at the top.
