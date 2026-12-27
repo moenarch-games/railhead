@@ -49,7 +49,8 @@ Readings of the owner's words that they have not confirmed; open to correction.
 - **Q1** How is track laid? *Interim:* free track from click to click. The game finds the arc or pair
   of arcs that leaves the last piece in its direction and reaches the next point; the profile between
   them follows the ground as closely as the chosen gradient limit allows, and earthworks are priced.
-  Refused where the curve is under 110 m, the gradient over 4 % or the earthwork over 12 m; a higher hill
+  Refused where the curve is under 110 m, the gradient over 6 % or the earthwork over 12 m (it was 4 %; a
+  steep line is a way of its own now, see Q30.i18); a higher hill
   is bored through (Q8, Q18). The end of a piece can be raised or lowered by hand, a metre at a time.
   *Recommendation:* keep it; finding a line through the hills is the game.
 - **Q2** Which era and look? *Interim:* early steam, the calendar starting in 1838, small tank engines
@@ -75,9 +76,10 @@ Readings of the owner's words that they have not confirmed; open to correction.
   minutes.
 - **Q7** What wins? *Interim:* £400,000 of operating profit within five years from £250,000 of capital;
   three months in debt end the company. It was £150,000, which the scripted player reached after 14 to
-  26 months, before any line was busy enough to need a second track. With the rules of Q23 to Q27 it wins
-  97 of the maps 101 to 200, after about 33 months; before them 94, after 36. Playing in the old way, with
-  tank engines and at most six wagons, wins 90. Target and time are unchanged. One target makes every game end
+  26 months, before any line was busy enough to need a second track. With the rules of Q23 to Q27 it won 90 of the
+  maps 401 to 500, half of them within 33 months. Now that a range crosses every map (Q30.i18) it wins 99, half
+  of them within 36: the land is harder, and the player no longer leaves money idle when the target looks
+  out of reach. Target and time are unchanged. One target makes every game end
   at the same point, whichever way led there. The few maps with very steep
   hills are lowered a little, and an industry is settled where a line to its customer is not hopeless and
   where the first lines the capital can pay for earn enough (Q22). *Recommendation:* tune it after the
@@ -103,10 +105,10 @@ Readings of the owner's words that they have not confirmed; open to correction.
   fetches them from, in equal parts; while no train does, all of them. *Recommendation:* keep; so a
   second line to the ironworks takes nothing from the first.
 - **Q13** Which signals does the player get? *Interim:* two. A block signal (£350) opens when the block behind
-  it is clear. A junction signal (£550) opens when the train can also leave that block whole. Both face one
-  way and close the track to trains from the other, unless another signal faces them. They are
-  semaphores whose arm shows clear or danger; the junction signal is taller and carries a white diamond. *Recommendation:*
-  keep two; distant signals or speeds would add things to learn and nothing to decide.
+  it is clear. A junction signal (£550) opens when the train can also leave that block whole. Both face one way
+  and close the track to trains from the other, unless another signal faces them. They are semaphores whose arm
+  shows clear or danger; the junction signal is taller and carries a white diamond. *Recommendation:* keep two;
+  distant signals or speeds would add things to learn and nothing to decide.
 - **Q14** How is a line doubled? *Interim:* by one click on the side where the second track shall lie. It
   follows the first at 10 m, wide enough to see two trains side by side from above, takes stations along
   with a platform of their own, and builds a crossover before each, since trains cannot otherwise change
@@ -129,17 +131,18 @@ Readings of the owner's words that they have not confirmed; open to correction.
 - **Q18** What can be bored, and for how much? *Interim:* a tunnel is part of one piece of track. It is 40 m
   to 1,200 m long, in curves of 200 m or wider, begins and ends where the hill is 10 m above the rails, and
   its mouths need ground no steeper than 60 %. Where less than that lies above, the plan says that a
-  cutting is the answer. A metre costs £240, each mouth £4,500; a bore longer than 260 m has air shafts, at
-  most 260 m apart, for £600 and £60 a metre of depth. 140 m cost about £43,000, 480 m about £128,000, half
-  the capital. A second bore costs 0.85 of the first, its mouths 0.6. Trains keep their speed in it. The
+  cutting is the answer. A metre costs £120, each mouth £3,000; a bore longer than 260 m has air shafts, at
+  most 260 m apart, for £600 and £40 a metre of depth. It was about twice that, and hardly ever worth it
+  (Q30.i18). A second bore costs 0.85 of the first, its mouths 0.6. Trains keep their speed in it. The
   ground's character plays no part: worldgen says nothing about rock, and a price that jumps for a reason
   the player cannot see on the land would only surprise. *Recommendation:* keep, and add rock once the land
   shows it.
 - **Q19** Who chooses between surface, cutting, embankment, bridge and tunnel? *Interim:* the game, by weighing
-  the price against the climb, at £400 for a metre climbed; `U` lets the player say "in the open" or
-  "tunnel" instead, and `,` and `.` end the piece lower or higher. Where a piece goes through a hill or could,
-  the plan shows the other ways beside it, over the hill and round it, with what each costs, how long it is
-  and what it climbs. *Recommendation:* keep; so the price of a tunnel is a decision and not a surprise.
+  the price against the climb, at £400 for a metre climbed; `U` lets the player say "in the open" or "tunnel"
+  instead, and `,` and `.` end the piece lower or higher. Where a piece goes through a hill or could, the plan
+  shows the other ways beside it, over the hill and round it, with what each costs, how long it is and what it
+  climbs. The surveyor does the same for a whole line (Q31.i18). *Recommendation:* keep; so the price of a
+  tunnel is a decision and not a surprise.
 - **Q20** How is the ground reshaped? *Interim:* it is cut and filled with slopes of bare earth, and walls
   of stone or brick hold the cutting before a tunnel's mouth, where slopes would eat the hill the
   portal stands in. Elsewhere cuttings have no walls, as deep as they may be. *Recommendation:* keep;
@@ -149,18 +152,16 @@ Readings of the owner's words that they have not confirmed; open to correction.
   inside is drawn as a pale shape through the hill, at any time; smoke comes from the mouths and the shafts.
   The camera can follow a train (`J`), also through a hill, and a click on a mouth or on the dashed line tells
   which trains are in the tunnel. *Recommendation:* keep.
-- **Q22** Must every map be winnable? *Interim:* the owner's coordinator holds that a map the player cannot
-  win is a defect. The three lost maps of the first 40 had three causes. On 13 the scripted player ruined
-  itself: it doubled a line that had no freight for more trains, and it chose lines by the freight on offer,
-  not by what trains can carry; that was corrected. 33 was a trap: all the lines the capital
-  can pay for could bring £19,600 a month between them, too little to save for a better one. On 25 it was
-  £10,700, and the best line cost more than the capital. Now the map's own, stricter estimate has to find
-  lines for at most £110,000 each that together bring £10,000 a month, or the places are settled anew, up
-  to six times; 4, 25, 32 and 33 of the first 40 maps are. The player wins 13, 25 and 33 now. The scripted
-  player still loses 6 to 8 maps in 100. That does not prove those maps unwinnable: other versions of the
-  player won some and lost others. A tunnel was the better line on about 5 maps in 100, because places are
-  settled where a line on the surface is possible. *Recommendation:* let the owner play before the maps or the
-  target change again; settling some places behind hills would give tunnels more to do.
+- **Q22** Must every map be winnable? *Interim:* the owner's coordinator holds that a map the player cannot win
+  is a defect. The three lost maps of the first 40 had three causes. On 13 the scripted player ruined itself: it
+  doubled a line that had no freight for more trains, and it chose lines by the freight on offer, not by what
+  trains can carry; that was corrected. 33 was a trap: all the lines the capital can pay for could bring £19,600
+  a month between them, too little to save for a better one. On 25 it was £10,700, and the best line cost more
+  than the capital. Now the map's own, stricter estimate has to find lines for at most £110,000 each that
+  together bring £10,000 a month, or the places are settled anew, up to six times; 4, 25, 32 and 33 of the first
+  40 maps are. The player wins 13, 25 and 33 now. Since pull request 18 each of the maps 401 to 500 is won by at
+  least one of four scripted players, and 99 by the one that weighs the ways; before, two were won by none of
+  three. *Recommendation:* let the owner play before the target changes again.
 - **Q23** Do places answer to how they are served? *Interim:* yes. Where trains fetch more than two fifths of
   what a place sends, it sends up to 6 % more each month, at most three times what it did at first; where
   they fetch less, up to 2.5 % less, down to half. A town also grows up to 1.5 % a month with each of
@@ -173,18 +174,50 @@ Readings of the owner's words that they have not confirmed; open to correction.
   keep; it is what makes an express, and gentle straight track, worth their price on one line and not on
   another.
 - **Q25** Which engines are there? *Interim:* three, one model in three colours: a tank engine (£9,000), a goods
-  engine (£13,000, black) that is strong, slow and burns least, and an express (£18,000, red) that is fast and burns
-  most. A train can get another engine or other wagons at a station, for the price of what is new less two
-  fifths of what goes. *Recommendation:* keep three; models of their own when the owner wants to spend on looks.
+  engine (£13,000, black) that is strong, slow and burns least and alone takes long trains up a steep line, and
+  an express (£18,000, red) that is fast and burns most. A train can get another engine or other wagons at a
+  station, for the price of what is new less two fifths of what goes. *Recommendation:* keep three; models of
+  their own when the owner wants to spend on looks.
 - **Q26** What does running a train cost? *Interim:* mostly coal for the work it does, at £24 to £36 a megajoule
-  by engine instead of £5, so lifting, hauling and speed cost; the fixed upkeep fell by a fifth to pay for it. Coal
-  is about a tenth of income now, and was a fiftieth. *Recommendation:* keep.
+  by engine instead of £5, so lifting, hauling and speed cost; the fixed upkeep fell by a fifth to pay for it.
+  Coal is about a tenth of income, and was a fiftieth. An engine near the limit of its grip wastes coal
+  (Q30.i18). *Recommendation:* keep.
 - **Q27** Can a busy line be doubled? *Interim:* yes, as an order. A loop makes way for the second track, and
   on a busy line a train nearly always stands on it, so the click was refused just where it was needed. Now the
   track is laid and paid for the moment the loop is empty, and the player is told. *Recommendation:* keep.
-- **Q28** Should the player tell trains when to run (timetables, priority)? *Interim:* no. Trains wait a third of the time,
-  but there is a remedy already: of two scripted players alike in all else, the one that doubles busy lines
-  wins two months sooner than the one that keeps them single. *Recommendation:* wait until the owner has run a busy line (Q17).
-- **Q29** Should some places lie behind hills? *Interim:* no; places are settled as before (Q22).
-  *Recommendation:* next, with a goal that can be met in more than one way (Q7). Now that a climb costs coal and
-  time, a tunnel would have more to earn there.
+- **Q28** Should the player tell trains when to run (timetables, priority)? *Interim:* no. Trains wait a third
+  of the time, but there is a remedy already: of two scripted players alike in all else, the one that doubles
+  busy lines wins two months sooner than the one that keeps them single. *Recommendation:* wait until the owner
+  has run a busy line (Q17).
+- **Q29** Should some places lie behind hills? *Interim:* yes, since the milestone of pull request 18: see
+  Q30.i18 to Q34.i18. Before, places were settled where a line on the surface was easy, and the straight
+  way over the land was the best on nine pairs of places in ten.
+- **Q30.i18** What makes the land a question? *Interim:* a range of hills crosses every map, 44 m to 66 m high,
+  with one gap and one saddle at least 800 m apart. A rich colliery and a crowded town lie beyond it. A line
+  goes round through the gap, over the saddle or the crest at up to 6 %, or under it. An engine that pulls near
+  the limit of its grip burns up to three times the coal for the same work, so a steep line is cheap to build
+  and dear to run. Of 84 pairs of places on both sides of it (maps 401 to 412), the way over is the best on 52 %
+  over 10 months and on 29 % over 40, the way through on 38 % and 56 %, the way round on 10 % and 15 %; before,
+  on any land, the way over was the best on 89 % and 83 %. On the maps 401 to 500 a scripted player that weighs
+  the ways wins 99, after 37 months in the mean with a loss counted as 60; one that always goes through 98,
+  after 39; always over 93, after 39; always round 91, after 40. No fixed way is within a month of the best on
+  more than 56 of them. *Recommendation:* keep the range; judge how it looks and feels before more kinds of it
+  are made.
+- **Q31.i18** How does the player compare the ways? *Interim:* with the surveyor (`P`): from one station or place to
+  another it lays the way round, over and through side by side on the land, each with its price, length,
+  steepest climb, the wagons a goods engine gets up it, the trains that suit it, and the time, coal and
+  pay of a trip. A click builds the whole line with stations and a passing loop. *Recommendation:* keep the
+  comparison. The owner should judge whether building by one click takes away the laying of track (Q1),
+  which is the game; if so, the surveyor should only draw the lines and leave them to be laid.
+- **Q32.i18** Can a line be bettered later? *Interim:* yes. Between two stations trains already run between, the
+  surveyor also looks for the cut-off that saves most, and says what it costs, what it saves in a month and when
+  it has paid for itself. New track laid by hand says so too. It is seldom worth it: after 30 months one of 70
+  lines on the maps 1 to 30 had a cut-off that would pay for itself in two and a half years, because a tunnel
+  costs as much as several years of the coal it saves. *Recommendation:* leave it so until the owner has played.
+  If a tunnel should be the reward of a line that has grown, make the time a climb takes cost more on a busy
+  line, rather than make tunnels cheaper still.
+- **Q33.i18** Does every map have a range? *Interim:* yes, exactly one, wherever the seed puts it. *Recommendation:*
+  let some maps be open country once there is more than one kind of land to tell apart.
+- **Q34.i18** What do old games lose? *Interim:* a seed gives another map than before, so scores and seeds do not
+  carry over, and unfinished games of older versions are refused. *Recommendation:* accept it while nobody
+  outside plays.

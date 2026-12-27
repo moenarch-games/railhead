@@ -97,9 +97,11 @@ pub fn run() {
     }
     let done = match (pictures, frames) {
         (Some(directory), _) => {
-            stage::pictures(&directory, seed.unwrap_or(3), size, only.as_deref())
+            // A map whose land is the same in the browser (worldgen#298), where every click of
+            // `check-web.mjs` finds its place.
+            stage::pictures(&directory, seed.unwrap_or(10), size, only.as_deref())
         }
-        (None, Some(frames)) => stage::frames(frames, seed.unwrap_or(3), size),
+        (None, Some(frames)) => stage::frames(frames, seed.unwrap_or(9), size),
         (None, None) => app::run(seed),
     };
     if let Err(error) = done {
