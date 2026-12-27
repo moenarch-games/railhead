@@ -31,6 +31,14 @@ What works today is described in the [README](../../README.md).
   joined and a region to be opened as candidates, of which only those the present rules can tell apart would be
   built. The answer: "yes, go on with the charters". That settles this much of Q7 and supersedes its
   single target. Which charters there are, their terms and how many are offered stay open: Q35.i19 to Q39.i19.
+- **D10.i20** (owner, 2026-12-27): The three charters stay: a dividend, a pit to work and two towns to join. The
+  owner had been told what the three ask, how the scripted players of Q35.i19 fared with them and that two more
+  were built and dropped, and had been asked whether these are the right three. The answer: "yes, keep the three
+  charters and £700,000". That answers Q35.i19. A fourth charter is neither asked for nor ruled out.
+- **D11.i20** (owner, 2026-12-27): The dividend asks £700,000 of operating profit. The owner had been asked
+  whether that is the right figure, in the same answer: "yes, keep the three charters and £700,000". That
+  answers Q37.i19 and supersedes the £400,000 of Q7 for games begun from now on. Q36.i19, Q38.i19 and Q39.i19
+  stay open.
 
 ## Interpretations
 
