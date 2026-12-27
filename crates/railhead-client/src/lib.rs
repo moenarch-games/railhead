@@ -11,6 +11,7 @@ mod ground;
 mod hud;
 mod kit;
 mod models;
+mod running;
 mod sound;
 mod stand;
 mod store;
