@@ -46,6 +46,10 @@ What works today is described in the [README](../../README.md).
 - **D13.i23** (owner, 2026-12-28): A company in debt has not met its charter. The owner had been told that this
   rule is in the game and was left open by D12.i22. The answer: "a company in debt has not met its charter,
   keep it". With D12.i22 that answers Q38.i19.
+- **D14.i23** (owner, 2026-12-28): The land sets a charter's terms, and at most three charters are offered. The
+  answer: "the land sets a charter's terms, at most three, keep it". That answers Q36.i19 in what it asks. The
+  figures by which the land sets them today (lines up to £216,000 of track, the pit's tonnage between a single
+  and a double line, 85 % of the best speed) were not put to the owner one by one and stay as Q36.i19 has them.
 
 ## Interpretations
 
