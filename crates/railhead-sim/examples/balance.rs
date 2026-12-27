@@ -3,6 +3,7 @@
 //! once, the fourth another target in thousands of pounds; `single` after it forbids double track.
 use railhead_sim::autoplay::Manager;
 use railhead_sim::cargo::Cargo;
+use railhead_sim::charter::{Charter, DIVIDEND};
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::{Outcome, Scenario};
 use railhead_sim::survey::POUND;
@@ -78,7 +79,8 @@ fn main() {
     let (first, last) = (number(1), number(40));
     let threads = number(3);
     let mut scenario = Scenario::FIRST_PAYING_LINE;
-    scenario.target = number((scenario.target / POUND / 1000) as u64) as i64 * 1000 * POUND;
+    let profit = number((DIVIDEND / POUND / 1000) as u64) as i64 * 1000 * POUND;
+    scenario.charter = Charter::Dividend { profit };
     let single = numbers.next().is_some();
     let mut played = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use glam::DVec2;
-use railhead_sim::autoplay::Style;
+use railhead_sim::autoplay::{Aid, Style};
 use railhead_sim::cargo::Cargo;
 use railhead_sim::errand::Errand;
 use railhead_sim::forecast;
@@ -271,7 +271,7 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
     let plain = |text: String| Some((text, PAPER));
     let some = |metres: f64| (metres >= 1.0).then(|| (format!("{metres:.0} m"), BRASS));
     let journey = |column: &Column| column.service.map(|service| service.fleet.journey);
-    vec![
+    let mut rows = vec![
         row("Price", &|c| Some((pounds(c.price?), GREEN))),
         row("Whole line", &|c| plain(format!("{:.0} m", c.length))),
         row("Climb and back", &|c| plain(format!("{:.0} m", c.climb))),
@@ -298,10 +298,29 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
             plain(pounds(journey.there.steam + journey.back.steam))
         }),
         row("Paid for it", &|c| plain(pounds(journey(c)?.paid))),
+        row("For the charter", &|c| {
+            Some(match c.service?.aid.as_ref()? {
+                Aid::Carries(fleet) => (format!("{:.0} a month", fleet.counted), GREEN),
+                Aid::TooSlow(speed) => (format!("{speed:.0} km/h: slow"), RED),
+            })
+        }),
+        row("Trains for it", &|c| {
+            let Aid::Carries(fleet) = c.service?.aid.as_ref()? else {
+                return None;
+            };
+            let name = fleet.engine.name().replace(" engine", "");
+            plain(format!("{} {name}, {}", fleet.trains, fleet.wagons.len()))
+        }),
         row("Brings a month", &|c| {
             Some((pounds(c.service?.fleet.monthly), GREEN))
         }),
-    ]
+    ];
+    // Only a way that has something to do with the charter is held against it.
+    let aids = |column: &Column| column.service.is_some_and(|service| service.aid.is_some());
+    if !columns.iter().flatten().any(aids) {
+        rows.retain(|row| !["For the charter", "Trains for it"].contains(&row.label));
+    }
+    rows
 }
 
 /// What the surveyor has to say, beside the map.

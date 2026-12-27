@@ -22,7 +22,8 @@ use railhead_sim::train::{
 use railhead_sim::tunnel::Through;
 use railhead_sim::world::{Event, REACH};
 
-use crate::camera::Camera;
+use crate::camera::{Camera, FIELD};
+use crate::charter;
 use crate::controls::Controls;
 use crate::store;
 use crate::surveyor::Enquiry;
@@ -31,6 +32,10 @@ use crate::tunnels::{course_of, course_planned};
 use crate::ui::{BRASS, GREEN, PAPER, RED};
 use crate::view::{Mark, signal_place};
 
+/// The months on the calendar.
+pub const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 /// The speeds the game can run at; the first is the pause.
 pub const SPEEDS: [u32; 4] = [0, 1, 3, 8];
 /// The gradient limits the surveyor can be given.
@@ -79,6 +84,8 @@ pub enum Chosen {
 pub enum Page {
     /// The first page: which map to play.
     Title,
+    /// What the company is founded for, over the map.
+    Charter,
     Play,
     Help,
 }
@@ -187,6 +194,11 @@ pub struct Game {
     /// The seed the title page offers.
     pub seed: u64,
     pub has_save: bool,
+    /// The charters offered on this map, and the one that is looked at.
+    pub charters: charter::Offers,
+    pub looked_at: Option<usize>,
+    /// Whether the charter's panel is open.
+    pub shows_charter: bool,
     /// The company's end has been seen and played past.
     pub acknowledged: bool,
     /// The map was exchanged since the view last asked.
@@ -202,6 +214,9 @@ impl Game {
         let session = Session::new(seed, Scenario::FIRST_PAYING_LINE);
         let camera = first_look(&session);
         Self {
+            charters: charter::Offers::default(),
+            looked_at: None,
+            shows_charter: false,
             session,
             camera,
             page: Page::Title,
@@ -265,6 +280,26 @@ impl Game {
                 self.tell(&format!("The saved game cannot go on: {why}"), RED);
             }
         }
+    }
+
+    /// Shows the charters, and the whole map under them.
+    pub fn show_charters(&mut self) {
+        self.page = Page::Charter;
+        self.looked_at = None;
+        self.charters.begin();
+        self.camera = whole_look(&self.session);
+    }
+
+    /// Founds the company under the charter that was picked.
+    pub fn found(&mut self, index: usize) {
+        let charter = self.charters.drawn[index];
+        self.session.world.take_charter(charter);
+        self.camera = first_look(&self.session);
+        self.looked_at = None;
+        self.page = Page::Play;
+        let asks = charter::asks(&self.session.world, &charter);
+        let last = charter::last_month(&self.session.world);
+        self.tell(&format!("{asks} by {last}."), GREEN);
     }
 
     pub fn tell(&mut self, text: &str, color: u32) {
@@ -332,6 +367,9 @@ impl Game {
         }
         self.floating.retain(|floating| floating.age < 2.5);
         self.survey_on(seconds);
+        if self.page == Page::Charter {
+            self.charters.go_on(&self.session.world);
+        }
         let ended = self.session.world.outcome != Outcome::Open && !self.acknowledged;
         if self.page != Page::Play || ended || self.speed == 0 {
             return 0.0;
@@ -401,12 +439,12 @@ impl Game {
         let world = &self.session.world;
         match event {
             Event::Paid {
-                station,
+                load,
                 money,
-                cargo,
+                counts,
                 ..
             } => {
-                if let Some(station) = world.stations.get(station) {
+                if let Some(station) = world.stations.get(&load.to) {
                     let at = DVec3::new(
                         station.at.x,
                         world.land.height(station.at) + 22.0,
@@ -414,7 +452,12 @@ impl Game {
                     );
                     self.floating.push(Floating {
                         at,
-                        text: format!("+{} {}", pounds(*money), cargo.name().to_lowercase()),
+                        text: format!(
+                            "+{} {}{}",
+                            pounds(*money),
+                            load.cargo.name().to_lowercase(),
+                            if *counts { ", for the charter" } else { "" }
+                        ),
                         age: 0.0,
                     });
                 }
@@ -501,6 +544,10 @@ impl Game {
                 );
                 self.sounds.push("news");
                 self.tell(&text, if *profit > 0 { GREEN } else { RED });
+                if self.session.world.outcome == Outcome::Open {
+                    let (text, color) = charter::course(&self.session.world);
+                    self.tell(&format!("The charter, {text}."), color);
+                }
             }
             Event::Ended(_) => {
                 self.sounds.push("news");
@@ -526,12 +573,16 @@ impl Game {
             self.page = match self.page {
                 Page::Help => Page::Play,
                 Page::Play => Page::Help,
-                Page::Title => Page::Title,
+                before => before,
             };
         }
         if self.page != Page::Play {
-            if controls.pressed("cancel") && self.page == Page::Help {
-                self.page = Page::Play;
+            if controls.pressed("cancel") {
+                self.page = match self.page {
+                    Page::Help => Page::Play,
+                    Page::Charter => Page::Title,
+                    before => before,
+                };
             }
             return;
         }
@@ -1090,6 +1141,17 @@ impl Game {
                 dashed: false,
             }
         };
+        if self.page == Page::Charter {
+            let charter = self
+                .looked_at
+                .and_then(|index| self.charters.drawn.get(index));
+            let places = charter.map_or(Vec::new(), |charter| charter::sites(world, charter));
+            marks.extend(places.into_iter().map(|index| {
+                let is_named = charter.is_some_and(|charter| charter.places().contains(&index));
+                let color = if is_named { BRASS } else { PAPER };
+                ring(world.sites[index].at, 150.0, 9.0, color)
+            }));
+        }
         if self.shows_blocks() {
             marks.extend(traffic::blocks(world, self.camera.distance));
         } else if self.tool != Tool::Look {
@@ -1299,6 +1361,43 @@ fn first_look(session: &Session) -> Camera {
         }
         _ => Camera::over(DVec2::ZERO, 1_700.0),
     }
+}
+
+/// Looks at every place at once, above the panel with the charters, from no farther than that takes.
+fn whole_look(session: &Session) -> Camera {
+    const SIZE: Vec2 = Vec2::new(1280.0, 720.0);
+    let world = &session.world;
+    let ground = |at: DVec2| DVec3::new(at.x, world.land.height(at), at.y);
+    let sum: DVec2 = world.sites.iter().map(|site| site.at).sum();
+    let middle = sum / world.sites.len().max(1) as f64;
+    let mut camera = Camera::over(middle, 0.0);
+    for distance in (15..90).map(|step| f64::from(step) * 100.0) {
+        for turn in 0..16 {
+            camera = Camera::over(middle, distance);
+            camera.pitch = 1.15;
+            camera.yaw = f64::from(turn) * std::f64::consts::PI / 8.0;
+            camera.settle(&world.land, 10.0);
+            let shown = |camera: &Camera| {
+                let sites = world.sites.iter();
+                let shown = sites.filter_map(|site| camera.project(ground(site.at), SIZE));
+                shown.fold((SIZE, Vec2::ZERO), |(least, most), at| {
+                    (least.min(at), most.max(at))
+                })
+            };
+            // Moved so that they lie in the middle of what the panel leaves free.
+            let (least, most) = shown(&camera);
+            let metres = distance * f64::from((FIELD / 2.0).tan()) * 2.0 / f64::from(SIZE.y);
+            let off = (least + most) / 2.0 - Vec2::new(SIZE.x / 2.0, 245.0);
+            camera.pan(DVec2::new(f64::from(off.x), -f64::from(off.y)) * metres);
+            camera.settle(&world.land, 10.0);
+            let (least, most) = shown(&camera);
+            let is_free = least.x > 70.0 && most.x < SIZE.x - 70.0;
+            if is_free && least.y > 50.0 && most.y < 440.0 {
+                return camera;
+            }
+        }
+    }
+    camera
 }
 
 /// `money` in whole pounds, as `£12,345`.

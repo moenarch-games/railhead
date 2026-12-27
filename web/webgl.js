@@ -24,7 +24,8 @@ export async function start(canvas) {
   lane = {
     engine, world, renderer, mirror, scene,
     luts: await engine.loadToneMappingLuts(),
-    camera: new three.PerspectiveCamera(),
+    // Field, shape and near limit come with each frame; the whole map is in sight from far up.
+    camera: new three.PerspectiveCamera(50, 1, 1, 20_000),
     hud: hud.getContext("2d"),
   };
 }

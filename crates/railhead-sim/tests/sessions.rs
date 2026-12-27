@@ -8,7 +8,7 @@ use railhead_sim::autoplay::{self, Manager};
 use railhead_sim::cargo::{Cargo, Wagon};
 use railhead_sim::command::{Anchor, Command, StationSite};
 use railhead_sim::places::SiteKind;
-use railhead_sim::replay::{Record, Session};
+use railhead_sim::replay::{OLDEST, Record, Session};
 use railhead_sim::scenario::{Outcome, Scenario};
 use railhead_sim::survey::{POUND, Refusal};
 use railhead_sim::terrain::Terrain;
@@ -38,12 +38,7 @@ fn a_train_on_a_route_delivers_and_is_paid() {
                 .take_events()
                 .into_iter()
                 .filter_map(|event| match event {
-                    Event::Paid {
-                        station,
-                        units,
-                        money,
-                        ..
-                    } => Some((station, units, money)),
+                    Event::Paid { load, money, .. } => Some((load.to, load.units, money)),
                     _ => None,
                 }),
         );
@@ -452,7 +447,7 @@ fn a_loop_beside_the_line_gets_its_own_bridge() {
 #[test]
 fn a_save_of_another_version_is_refused() {
     let mut record = Session::new(2, Scenario::FIRST_PAYING_LINE).record();
-    record.version -= 1;
+    record.version = OLDEST - 1;
     let refused = Session::resume(record).unwrap_err();
     assert!(refused.contains("another version"), "{refused}");
 }

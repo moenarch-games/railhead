@@ -15,23 +15,21 @@ use railhead_sim::signal::SignalKind;
 use railhead_sim::survey::{MAX_EARTH, Survey};
 use railhead_sim::track::{StationId, TrainId};
 use railhead_sim::traffic::{Aspect, Bore, Month, sum};
-use railhead_sim::train::{Doing, Engine, MAX_WAGONS, Stop, Train, Trip, hauls, price_of};
+use railhead_sim::train::{Doing, Engine, MAX_WAGONS, Stop, Train, hauls, price_of};
 use railhead_sim::tunnel::Through;
 use railhead_sim::world::{REACH, World};
 
+use crate::charter;
 use crate::controls::Controls;
 use crate::game::{
-    Chosen, EVERY, GRADIENTS, Game, LIFT_STEP, Page, STRETCH, Settings, Tool, front, post_at,
-    pounds,
+    Chosen, EVERY, GRADIENTS, Game, LIFT_STEP, MONTHS, Page, STRETCH, Settings, Tool, front,
+    post_at, pounds,
 };
 use crate::store::Options;
 use crate::surveyor;
 use crate::traffic::{self, status};
 use crate::ui::{Align, Area, BRASS, FADED, GREEN, INK, PAPER, RED, Ui};
 
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
 /// Height of a line of text in a panel.
 const LINE: f32 = 22.0;
 
@@ -39,6 +37,10 @@ const LINE: f32 = 22.0;
 pub fn draw(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options) {
     match game.page {
         Page::Title => title(ui, game),
+        Page::Charter => {
+            charter::names(ui, game);
+            charter::choose(ui, game);
+        }
         Page::Help => {
             // Under the help the map stays, but no click reaches it.
             help(ui, game, controls, options);
@@ -53,6 +55,8 @@ pub fn draw(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Opt
             trains(ui, game);
             if game.traffic && game.chosen.is_none() {
                 traffic_panel(ui, game);
+            } else if game.shows_charter && game.chosen.is_none() && game.enquiry.is_none() {
+                charter::panel(ui, game);
             } else if options.hints() && game.enquiry.is_none() {
                 first_steps(ui, game, options);
             }
@@ -86,19 +90,9 @@ fn top(ui: &mut Ui, game: &mut Game, controls: &Controls) {
     let date = format!("{} {year}", MONTHS[month as usize - 1]);
     ui.text(bar.column(92.0), &date, 17.0, FADED, Align::Left);
 
-    let (profit, target) = (world.profit(), world.scenario.target);
-    let last = railhead_sim::scenario::FIRST_YEAR + world.scenario.years - 1;
-    let text = format!(
-        "Operating profit {} of {} by Dec {last}",
-        pounds(profit),
-        pounds(target)
-    );
-    let mut goal = bar.column(330.0);
-    ui.text(goal.row(18.0), &text, 14.0, PAPER, Align::Left);
-    goal.row(4.0);
-    let share = profit as f32 / target as f32;
-    let color = if profit < 0 { RED } else { GREEN };
-    ui.bar(goal.row(7.0), share, color);
+    let mut goal = bar;
+    goal.size.x = (goal.size.x - 456.0).min(460.0);
+    charter::top(ui, game, goal);
 
     if ui.button(bar.right(64.0), "Menu", false) {
         game.save();
@@ -115,6 +109,7 @@ fn top(ui: &mut Ui, game: &mut Game, controls: &Controls) {
     if ui.button(bar.right(80.0), &label, game.traffic) {
         game.traffic ^= true;
         game.chosen = None;
+        game.shows_charter = false;
     }
     bar.right(18.0);
     for (index, label) in [(3, "8x"), (2, "3x"), (1, "1x"), (0, "Pause")] {
@@ -852,8 +847,14 @@ fn names(ui: &mut Ui, game: &mut Game) {
         } else {
             format!("{does}, {growth:+.1}% a month")
         };
+        let does = match charter::tag(world, index) {
+            Some(tag) if does.is_empty() => tag,
+            Some(tag) => format!("{does}, {tag}"),
+            None => does,
+        };
         tags.push((at, Chosen::Site(index), site.name.clone(), does));
     }
+    let named = world.scenario.charter.places();
     let mut taken: Vec<Area> = Vec::new();
     let mut picked = None;
     for (at, what, name, below) in tags {
@@ -894,8 +895,10 @@ fn names(ui: &mut Ui, game: &mut Game) {
         if game.tool == Tool::Look && !ui.covered && ui.take(area) {
             picked = Some(what);
         }
+        let is_named = matches!(what, Chosen::Site(index) if named.contains(&index));
+        let shown = if is_named && !on { BRASS } else { ink };
         let mut rows = area;
-        ui.text(rows.row(21.0), &name, 15.0, ink, Align::Center);
+        ui.text(rows.row(21.0), &name, 15.0, shown, Align::Center);
         if !below.is_empty() {
             let faint = if ink == PAPER { FADED } else { 0x5d564a };
             ui.text(rows.row(13.0), &below, 12.0, faint, Align::Center);
@@ -1155,8 +1158,8 @@ fn engine_line(engine: Engine) -> String {
 }
 
 /// What the last load of a train was paid and why, against what its steam cost.
-fn trip_lines(trip: Option<&Trip>) -> Vec<(String, u32)> {
-    let Some(trip) = trip else {
+fn trip_lines(world: &World, train: &Train) -> Vec<(String, u32)> {
+    let Some(trip) = &train.trip else {
         return vec![("Nothing delivered yet".into(), FADED)];
     };
     let speed = trip.distance / trip.seconds.max(1.0) * 3.6;
@@ -1166,7 +1169,7 @@ fn trip_lines(trip: Option<&Trip>) -> Vec<(String, u32)> {
         share if share < -0.01 => (format!("{:+.0}%, late", share * 100.0), BRASS),
         _ => ("the full fare".into(), PAPER),
     };
-    vec![
+    let mut lines = vec![
         (
             format!(
                 "Last load: {} {} for {}",
@@ -1188,7 +1191,17 @@ fn trip_lines(trip: Option<&Trip>) -> Vec<(String, u32)> {
                 PAPER
             },
         ),
-    ]
+    ];
+    // Where it was brought: from the stop that sends it to the one that takes it.
+    let serves = |stop: Option<&Stop>| {
+        let station = world.stations.get(&stop?.station)?;
+        Some(station.serves.as_slice())
+    };
+    if let (Some(from), Some(to)) = (serves(train.route.first()), serves(train.route.get(1))) {
+        let line = |ends| charter::trip_line(world, trip, ends);
+        lines.extend(line([from, to]).or_else(|| line([to, from])));
+    }
+    lines
 }
 
 /// What a train of `engine` and `count` wagons would do on the route, for the player to compare.
@@ -1231,7 +1244,7 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
     // In a station it has nowhere to turn back to.
     let waits = train.waits() && train.standing_at().is_none();
     let extra = if waits { 36.0 } else { 0.0 };
-    let trip = trip_lines(train.trip.as_ref());
+    let trip = trip_lines(world, train);
     let height =
         226.0 + LINE * (1.0 + trip.len() as f32) + 134.0 + extra + 30.0 * stops.len().max(1) as f32;
     let (mut area, closed) = side_panel(ui, height, &train.name, &about);
@@ -1601,11 +1614,6 @@ fn title(ui: &mut Ui, game: &mut Game) {
     ui.text(area.row(46.0), "RAILHEAD", 44.0, BRASS, Align::Center);
     area.row(8.0);
     let scenario = &game.session.world.scenario;
-    let target = format!(
-        "make {} of operating profit within {} years.",
-        pounds(scenario.target),
-        scenario.years
-    );
     let capital = format!(
         "It is 1838 and you have {} to build a railway.",
         pounds(scenario.cash)
@@ -1613,8 +1621,8 @@ fn title(ui: &mut Ui, game: &mut Game) {
     for line in [
         capital.as_str(),
         "Find a line through the hills, carry what the country makes,",
-        "and do not end up in debt. To win,",
-        target.as_str(),
+        "and do not end up in debt. The map decides which charters",
+        "the company is offered, and you which one it takes.",
     ] {
         ui.text(area.row(LINE), line, 16.0, PAPER, Align::Center);
     }
@@ -1668,12 +1676,12 @@ fn title(ui: &mut Ui, game: &mut Game) {
         if begun {
             game.show_map(game.seed);
         }
-        game.page = Page::Play;
+        game.show_charters();
     }
 }
 
 fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options) {
-    let mut area = middle(ui, 690.0, 690.0);
+    let mut area = middle(ui, 690.0, 712.0);
     let mut head = area.row(34.0);
     if ui.button(head.right(80.0), "Close", true) {
         game.page = Page::Play;
@@ -1682,6 +1690,7 @@ fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options
     area.row(8.0);
     let key = |action| controls.name(action);
     let lines = [
+        "The company has one charter to meet, shown at the top with whether it is on course. Click it for more.".into(),
         "A mine's ore goes to the ironworks, whose ironware sells in the towns. Logs go to the".into(),
         "sawmill, lumber to the towns. People travel between towns.".into(),
         "Towns burn coal, and ironworks that get coal as well make nearly twice the ironware.".into(),
@@ -1759,25 +1768,15 @@ fn end(ui: &mut Ui, game: &mut Game) {
     }
     let (year, month) = world.date();
     let when = format!("{} {year}", MONTHS[month as usize - 1]);
+    let (met, told) = charter::ending(world, world.outcome == Outcome::Won);
     let (heading, color, line) = match world.outcome {
-        Outcome::Won => (
-            "The railway pays",
-            GREEN,
-            format!("{} of operating profit by {when}.", pounds(world.profit())),
-        ),
+        Outcome::Won => (met, GREEN, format!("{told} by {when}.")),
         Outcome::Bankrupt => (
             "Bankrupt",
             RED,
             format!("The creditors took over in {when}."),
         ),
-        _ => (
-            "Out of time",
-            RED,
-            format!(
-                "Only {} of operating profit by {when}.",
-                pounds(world.profit())
-            ),
-        ),
+        _ => ("Out of time", RED, format!("{told} by {when}.")),
     };
     let mut area = middle(ui, 430.0, 210.0);
     ui.covered = true;

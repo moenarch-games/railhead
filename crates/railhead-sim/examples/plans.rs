@@ -1,9 +1,9 @@
 //! Lets scripted players of different plans play the seeds from the first to the second argument,
 //! and tells which plans win where, what the money goes into and what the building tools do. The
 //! third argument is how many play at once; plans named after it play alone.
-use std::sync::Arc;
+mod surveys;
 
-use railhead_sim::autoplay::{Manager, Plan, Style, Way, survey_ways};
+use railhead_sim::autoplay::{Manager, Plan};
 use railhead_sim::cargo::Cargo;
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::{Outcome, Scenario};
@@ -99,41 +99,10 @@ fn figures(world: &World, idle: f64, bettered: usize) -> [f64; FIGURES.len()] {
     ]
 }
 
-/// The lines there are on a map in the styles of a plan. Surveying them takes most of a game's time,
-/// so they are kept in `target/surveys`, by seed and style: clear the directory after changing the
-/// prices and rules of building, or the maps.
-fn ways(session: &Session, plan: &Plan) -> Arc<Vec<Way>> {
-    let mut ways = Vec::new();
-    for (index, style) in plan.styles.iter().enumerate() {
-        for mut way in known_ways(session, style) {
-            way.style = index;
-            ways.push(way);
-        }
-    }
-    Arc::new(ways)
-}
-
-fn known_ways(session: &Session, style: &Style) -> Vec<Way> {
-    let name = format!("target/surveys/{}-{}.json", session.world.seed, style.name);
-    if let Some(ways) = std::fs::read(&name)
-        .ok()
-        .and_then(|text| serde_json::from_slice(&text).ok())
-    {
-        return ways;
-    }
-    let ways = survey_ways(session, std::slice::from_ref(style));
-    std::fs::create_dir_all("target/surveys").expect("target can be written");
-    // Another worker may write the same one.
-    let fresh = format!("{name}.{:?}", std::thread::current().id());
-    std::fs::write(&fresh, serde_json::to_vec(&ways).expect("plain data")).expect("written");
-    std::fs::rename(fresh, name).expect("renamed");
-    ways
-}
-
 fn play(seed: u64, plan: Plan) -> Played {
     let mut session = Session::new(seed, Scenario::FIRST_PAYING_LINE);
     let mut manager = Manager::with(plan);
-    manager.ways = Some(ways(&session, &plan));
+    manager.ways = Some(surveys::ways(&session, &plan));
     let mut idle = 0.0;
     while session.world.outcome == Outcome::Open {
         if session.world.tick.is_multiple_of(200) {

@@ -45,8 +45,8 @@ fn main() {
                     | Event::InDebt { .. } => {
                         println!("  {month}: {event:?}, £{}", world.cash / POUND);
                     }
-                    Event::Paid { units, money, .. } if month < 14 => {
-                        println!("  {month}: {units} units for £{}", money / POUND);
+                    Event::Paid { load, money, .. } if month < 14 => {
+                        println!("  {month}: {} units for £{}", load.units, money / POUND);
                     }
                     _ => {}
                 }

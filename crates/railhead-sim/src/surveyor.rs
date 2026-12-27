@@ -5,7 +5,7 @@
 
 use glam::DVec2;
 
-use crate::autoplay::{Fleet, Style, best_line, find_loop, find_station, suited};
+use crate::autoplay::{Aid, Fleet, Style, aid, best_line, find_loop, find_station, suited};
 use crate::bridge::Bridge;
 use crate::build::Draft;
 use crate::cargo::Cargo;
@@ -69,11 +69,12 @@ pub struct Proposal {
 /// A way, or why there is none.
 pub type Found = Result<Proposal, Refusal>;
 
-/// The trains that suit a way best.
+/// The trains that suit a way best, and what it does for the company's charter.
 #[derive(Clone, Debug)]
 pub struct Service {
     pub cargo: Cargo,
     pub fleet: Fleet,
+    pub aid: Option<Aid>,
 }
 
 /// Track from one place on a line to another, by way of others.
@@ -374,7 +375,8 @@ impl World {
         let serves = [one.serves.clone(), other.serves.clone()];
         let distance = one.at.distance(other.at);
         let (cargo, _, fleet) = suited(self, course, &serves, distance, most)?;
-        Some(Service { cargo, fleet })
+        let aid = aid(self, course, &serves, distance, most);
+        Some(Service { cargo, fleet, aid })
     }
 
     fn place_of(&self, end: End) -> DVec2 {
