@@ -3,7 +3,8 @@
 //! [`Terrain`] is the only thing the rest of the game knows about the land. Where its samples
 //! come from is [`Terrain::generate`]'s business alone: today worldgen's regional relief, which
 //! has no water of its own yet (worldgen#181), so the lakes are the lowest ground flooded to one
-//! level, and one river finds its way from edge to edge through them (`river`).
+//! level, one range of hills is raised across the map (`range`), and one river finds its way from
+//! edge to edge through them (`river`).
 
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use glam::DVec2;
 use worldgen_core::{RegionSettings, TerrainSurface, WorldConfig};
 
 use crate::hash::Hasher;
+use crate::range::{self, Range};
 use crate::river;
 
 /// The map's side in metres; the map's centre is the origin.
@@ -40,11 +42,11 @@ const RELIEF: RegionSettings = RegionSettings {
     resident_tiles: 32,
 };
 
-/// The mean steepness up to which the relief stays as worldgen makes it.
-const ROUGH: f64 = 0.05;
+/// The mean steepness up to which the relief stays as worldgen makes it, before the range is raised.
+const ROUGH: f64 = 0.034;
 
-/// Lowers the hills of the few maps that are too rugged for early railways, towards [`ROUGH`] but
-/// not to it: they stay the steeper ones.
+/// Lowers the hills of the maps that are rugged already, towards [`ROUGH`] but not to it: they stay
+/// the steeper ones.
 fn soften(heights: &mut [f32]) {
     // Over 32 m, as a line feels it.
     const FAR: usize = 4;
@@ -75,6 +77,7 @@ pub struct Terrain {
     heights: Arc<[f32]>,
     woods: Arc<[u8]>,
     water_level: f64,
+    range: Option<Range>,
 }
 
 impl Terrain {
@@ -96,6 +99,7 @@ impl Terrain {
             }
         }
         soften(&mut heights);
+        let range = range::raise(seed, &mut heights, STEP);
         let mut sorted = heights.clone();
         sorted.sort_by(f32::total_cmp);
         let water_level = f64::from(sorted[(sorted.len() as f64 * WATER_SHARE) as usize]);
@@ -104,6 +108,7 @@ impl Terrain {
             heights: heights.into(),
             woods: woods.into(),
             water_level,
+            range: Some(range),
         }
     }
 
@@ -120,7 +125,14 @@ impl Terrain {
             woods: vec![0; heights.len()].into(),
             heights: heights.into(),
             water_level,
+            range: None,
         }
+    }
+
+    /// The range of hills across the map; land made for a test has none.
+    #[must_use]
+    pub fn range(&self) -> Option<&Range> {
+        self.range.as_ref()
     }
 
     /// Where the sample in `column` and `row` lies: x east, y south.

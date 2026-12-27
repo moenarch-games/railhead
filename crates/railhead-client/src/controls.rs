@@ -19,6 +19,7 @@ const ACTIONS: &[(&str, &str, &[KeyCode])] = &[
     ("nearer", "Nearer", &[KeyCode::PageUp]),
     ("farther", "Farther", &[KeyCode::PageDown]),
     ("cancel", "Cancel", &[KeyCode::Escape]),
+    ("survey", "Ask the surveyor", &[KeyCode::KeyP]),
     ("track", "Lay track", &[KeyCode::KeyT]),
     ("station", "Build a station", &[KeyCode::KeyB]),
     ("loop", "Build a passing loop", &[KeyCode::KeyL]),

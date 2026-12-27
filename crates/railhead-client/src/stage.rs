@@ -61,7 +61,7 @@ fn lay([from, to]: [Anchor; 2], course: Course) -> Command {
 
 /// Where `scripts/check-web.mjs` clicks, in a frame of 1280 by 720 as the game opens, to build
 /// one after the other: a tunnel, asked for, a line over another, a bridge, a piece of track, the
-/// second track beside it and a signal on it. With them the game as it is once the bridge stands,
+/// second track beside it and a signal on it, and the two places the surveyor is asked about. With them the game as it is once the bridge stands,
 /// where the second half of the check begins.
 fn clicks(session: &Session) -> (serde_json::Value, Session) {
     const FRAME: Vec2 = Vec2::new(1280.0, 720.0);
@@ -114,6 +114,30 @@ fn clicks(session: &Session) -> (serde_json::Value, Session) {
         point(game, found, true);
         Some(found.to_array())
     };
+    let survey = {
+        let world = &game.session.world;
+        let seen: Vec<Vec2> = world
+            .sites
+            .iter()
+            .filter_map(|site| {
+                let ground = DVec3::new(site.at.x, world.land.height(site.at), site.at.y);
+                game.camera.project(ground, FRAME)
+            })
+            .filter(|at| (340.0..980.0).contains(&at.x) && (90.0..560.0).contains(&at.y))
+            .collect();
+        let mut pairs = (0..seen.len()).flat_map(|to| (0..to).map(move |from| [from, to]));
+        // Two places the surveyor finds a line between.
+        let found = pairs.find_map(|pair| {
+            let clicks = pair.map(|index| seen[index]);
+            game.take_tool(Tool::Survey);
+            clicks.iter().for_each(|at| point(&mut game, *at, true));
+            let enquiry = game.enquiry.take()?;
+            let finds = enquiry.finds_a_way(&game.session.world);
+            finds.then(|| clicks.map(|at| at.to_array()))
+        });
+        game.take_tool(Tool::Look);
+        found
+    };
     let ways = [Vec2::X, Vec2::Y, Vec2::ONE.normalize()];
     let moves = [40.0, 60.0, 90.0, 130.0].map(|far| ways.map(|way| way * far));
     let far = [100.0, 150.0, 200.0, 260.0].map(|far| ways.map(|way| way * far));
@@ -139,6 +163,7 @@ fn clicks(session: &Session) -> (serde_json::Value, Session) {
     let signal = build(&mut game, Tool::Signal);
     let places = serde_json::json!({
         "tunnel": tunnel, "over": over, "bridge": bridge, "track": track, "second": second, "signal": signal,
+        "survey": survey,
     });
     (places, half)
 }
@@ -738,6 +763,27 @@ impl Stage {
                     }
                 }
             }
+            "survey" => {
+                // The ways from the mine beyond the range to the works.
+                let at = |kind| world.sites.iter().position(|site| site.kind == kind);
+                let ends = [at(SiteKind::Colliery), at(SiteKind::Works)];
+                if let [Some(from), Some(to)] = ends {
+                    let [a, b] = [from, to].map(|index| world.sites[index].at);
+                    let way = b - a;
+                    self.look(
+                        a.midpoint(b),
+                        way.length() * 1.5,
+                        way.y.atan2(way.x) + 1.6,
+                        1.0,
+                    );
+                    self.game.take_tool(Tool::Survey);
+                    self.game.ask_surveyor(a);
+                    self.game.ask_surveyor(b);
+                    if let Some(enquiry) = &mut self.game.enquiry {
+                        enquiry.finish(&self.game.session.world);
+                    }
+                }
+            }
             "compare" => match self.hill {
                 Some(hill) => self.plan_along(&hill),
                 None => println!("no hill worth a tunnel"),
@@ -776,7 +822,7 @@ impl Stage {
     }
 }
 
-const PICTURES: [&str; 24] = [
+const PICTURES: [&str; 25] = [
     "overview",
     "town",
     "forest",
@@ -789,6 +835,7 @@ const PICTURES: [&str; 24] = [
     "train",
     "bridge",
     "build",
+    "survey",
     "title",
     // From here on the main line of `Stage::main_line`.
     "double",
@@ -805,9 +852,9 @@ const PICTURES: [&str; 24] = [
     "cutting",
 ];
 /// The first of the pictures that show the busy main line.
-const MAIN_LINE: usize = 13;
+const MAIN_LINE: usize = 14;
 /// The first of those of the hills.
-const HILLS: usize = 19;
+const HILLS: usize = 20;
 
 /// Writes the pictures into `directory`, or only those `only` names, with commas between, and the game they show as the
 /// client saves it.

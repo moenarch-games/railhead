@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::cargo::{Cargo, Wagon};
 use crate::dispatch;
 use crate::survey::Money;
-use crate::track::{Leg, StationId};
-use crate::train::{BRAKING, CREEP, Engine, curve_speed, length_of, mass_of, resistance};
+use crate::track::{Leg, Network, StationId};
+use crate::train::{
+    BRAKING, CREEP, Engine, MAX_WAGONS, SURE, curve_speed, length_of, mass_of, resistance,
+};
 use crate::world::World;
 
 /// How far apart a line is looked at, in metres.
@@ -39,6 +41,50 @@ pub struct Journey {
 }
 
 impl Course {
+    /// About how long it is, in metres.
+    #[must_use]
+    pub fn length(&self) -> f64 {
+        self.heights.len() as f64 * PACED
+    }
+
+    /// What a train climbs on it one way, in metres.
+    #[must_use]
+    pub fn climb(&self) -> f64 {
+        let steps = self.heights.windows(2);
+        steps.map(|step| (step[1] - step[0]).max(0.0)).sum()
+    }
+
+    /// The steepest climb a train of `length` ever has under it, as the slope between its ends.
+    #[must_use]
+    pub fn steepest(&self, length: f64) -> f64 {
+        let behind = ((length / PACED) as usize).max(1);
+        let far = behind as f64 * PACED;
+        let pairs = self.heights.iter().zip(self.heights.iter().skip(behind));
+        pairs
+            .map(|(tail, front)| (front - tail) / far)
+            .fold(0.0, f64::max)
+    }
+
+    /// Whether a train of `mass` gets going again wherever a signal may stop it.
+    #[must_use]
+    pub fn is_climbed(&self, engine: Engine, mass: f64, length: f64) -> bool {
+        engine.strain(mass, self.steepest(length)) < SURE
+    }
+
+    /// The most wagons full of the heaviest cargo that `engine` surely gets along it.
+    #[must_use]
+    pub fn hauls(&self, engine: Engine) -> usize {
+        let heaviest = Cargo::ALL
+            .into_iter()
+            .max_by(|a, b| a.mass().total_cmp(&b.mass()));
+        let gets_up = |count: &usize| {
+            let wagons = vec![Wagon::Hopper; *count];
+            let mass = mass_of(engine, &wagons, heaviest);
+            self.is_climbed(engine, mass, length_of(*count))
+        };
+        (1..=MAX_WAGONS).rev().find(gets_up).unwrap_or(0)
+    }
+
     #[must_use]
     pub fn reversed(&self) -> Self {
         let back = |list: &[f64]| list.iter().rev().copied().collect();
@@ -73,7 +119,7 @@ impl Course {
             slowest: f64::INFINITY,
             ..Run::default()
         };
-        let (mut speed, mut joules) = (0.0f64, 0.0);
+        let (mut speed, mut steam) = (0.0f64, 0.0);
         for index in 1..count {
             let tail = index.saturating_sub(behind.max(1));
             let slope =
@@ -83,14 +129,15 @@ impl Course {
             // One that is too heavy creeps.
             let next = free.max(CREEP * CREEP).sqrt().min(allowed[index].max(0.4));
             let gained = (next * next - speed * speed) / 2.0 * mass;
-            joules += (gained + against * PACED).clamp(0.0, engine.pull(speed) * PACED);
+            let force = (gained / PACED + against).clamp(0.0, engine.pull(speed));
+            steam += engine.steam_price(force, PACED);
             run.seconds += PACED / ((speed + next) / 2.0).max(0.4);
             speed = next;
             if (20..count - 20).contains(&index) {
                 run.slowest = run.slowest.min(speed);
             }
         }
-        run.steam = engine.steam_price(joules) as Money;
+        run.steam = steam as Money;
         run
     }
 
@@ -123,18 +170,19 @@ impl World {
     /// The line from one station to another as a train would take it now, if track leads there.
     #[must_use]
     pub fn course(&self, from: StationId, to: StationId) -> Option<Course> {
-        let platforms = &self.stations.get(&from)?.platforms;
-        let starts: Vec<Leg> = platforms
-            .iter()
-            .flat_map(|platform| {
-                let segment = platform.segment;
-                [true, false].map(|forward| Leg { segment, forward })
-            })
-            .collect();
-        let legs = dispatch::route(&self.network, &starts, to)?;
+        self.course_on(&self.network, from, to)
+    }
+
+    /// The same on a railway as it would be.
+    pub(crate) fn course_on(
+        &self,
+        network: &Network,
+        from: StationId,
+        to: StationId,
+    ) -> Option<Course> {
         let mut course = Course::default();
-        for leg in legs {
-            let segment = &self.network.segments[&leg.segment];
+        for leg in self.legs_on(network, from, to)? {
+            let segment = &network.segments[&leg.segment];
             let count = (segment.length() / PACED).round().max(1.0) as usize;
             for index in 0..count {
                 let along = segment.length() * (index as f64 + 0.5) / count as f64;
@@ -148,5 +196,21 @@ impl World {
             }
         }
         Some(course)
+    }
+
+    /// The track a train takes from one station to another, if some leads there.
+    pub(crate) fn legs(&self, from: StationId, to: StationId) -> Option<Vec<Leg>> {
+        self.legs_on(&self.network, from, to)
+    }
+
+    fn legs_on(&self, network: &Network, from: StationId, to: StationId) -> Option<Vec<Leg>> {
+        let platforms = &self.stations.get(&from)?.platforms;
+        let starts: Vec<Leg> = platforms
+            .iter()
+            .map(|platform| platform.segment)
+            .filter(|segment| network.segments.contains_key(segment))
+            .flat_map(|segment| [true, false].map(|forward| Leg { segment, forward }))
+            .collect();
+        dispatch::route(network, &starts, to)
     }
 }

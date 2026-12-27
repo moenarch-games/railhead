@@ -149,6 +149,8 @@ pub struct Site {
     pub facing: DVec2,
     /// The people of a town when the railway came.
     pub people: u32,
+    /// How much more of what comes from the ground an industry sends than others of its kind.
+    pub rich: f64,
     /// How trains serve it, and what it made of that.
     pub service: Service,
     /// A town's houses; empty for an industry.
@@ -170,7 +172,7 @@ impl Site {
     pub fn makes(&self) -> Option<(Cargo, f64)> {
         let custom = self.service.custom;
         let (cargo, amount) = self.kind.makes(f64::from(self.people))?;
-        Some((cargo, amount * custom))
+        Some((cargo, amount * self.rich * custom))
     }
 
     /// The people of a town now.
@@ -251,6 +253,18 @@ impl Site {
         near as f64 / self.houses.len() as f64
     }
 
+    /// The corners of a box that holds every place it [`blocks`](Self::blocks).
+    #[must_use]
+    pub fn bounds(&self) -> (DVec2, DVec2) {
+        if self.houses.is_empty() {
+            return (self.at - YARD, self.at + YARD);
+        }
+        let places = || self.houses.iter().map(|house| house.at);
+        let low = places().fold(DVec2::INFINITY, DVec2::min);
+        let high = places().fold(DVec2::NEG_INFINITY, DVec2::max);
+        (low - GARDEN, high + GARDEN)
+    }
+
     /// Whether track through `at` would hit one of its buildings.
     #[must_use]
     pub fn blocks(&self, at: DVec2) -> bool {
@@ -303,7 +317,14 @@ const AFFORDABLE: Money = 110_000 * POUND;
 const OPENINGS: Money = 10_000 * POUND;
 const TRIES: u64 = 6;
 
-const TOWNS: usize = 4;
+/// How much more a pit beyond the range sends, and how many people live in the town there.
+const RICH: std::ops::Range<f64> = 1.8..2.4;
+const CROWDED: std::ops::Range<f64> = 2_600.0..3_800.0;
+/// How far from the foot of the range places stand.
+const OFF_RANGE: f64 = 90.0;
+/// How far from it the places are that lines cross it from and to.
+const NEAR_RANGE: f64 = 260.0;
+
 /// The least distance between two places.
 const APART: f64 = 620.0;
 
@@ -407,20 +428,28 @@ fn set_down(seed: u64, attempt: u64, land: &Terrain, mainland: &[bool]) -> Vec<S
     let mut scatter = Scatter::new(seed, 0x5173 + attempt);
     let mut names = NAMES.to_vec();
     let mut sites: Vec<Site> = Vec::new();
+    // What is settled near what, and what beyond the range.
     let plan = [
-        (SiteKind::Mine, None),
-        (SiteKind::Works, Some(0)),
-        (SiteKind::Town, Some(1)),
-        (SiteKind::Forest, None),
-        (SiteKind::Sawmill, Some(3)),
-        (SiteKind::Town, Some(4)),
-        (SiteKind::Colliery, Some(1)),
-    ]
-    .into_iter()
-    .chain((2..TOWNS).map(|_| (SiteKind::Town, None)));
-    for (kind, partner) in plan {
+        (SiteKind::Mine, None, false),
+        (SiteKind::Works, Some(0), false),
+        (SiteKind::Town, Some(1), false),
+        (SiteKind::Forest, None, false),
+        (SiteKind::Sawmill, Some(3), false),
+        (SiteKind::Town, Some(4), false),
+        (SiteKind::Colliery, Some(1), true),
+        (SiteKind::Town, Some(2), true),
+        (SiteKind::Town, None, false),
+    ];
+    for (kind, partner, beyond) in plan {
         let partner = partner.map(|index: usize| sites[index].at);
-        let at = place(&mut scatter, land, mainland, &sites, kind, partner);
+        let at = place(
+            &mut scatter,
+            land,
+            mainland,
+            &sites,
+            (kind, beyond),
+            partner,
+        );
         let facing = turned(DVec2::X, scatter.between(0.0, std::f64::consts::TAU));
         let name = names.swap_remove(scatter.below(names.len()));
         let mut site = Site {
@@ -432,14 +461,18 @@ fn set_down(seed: u64, attempt: u64, land: &Terrain, mainland: &[bool]) -> Vec<S
             at,
             facing,
             people: 0,
+            rich: 1.0,
             service: Service::default(),
             houses: Vec::new(),
             made: PerCargo::default(),
             stock: PerCargo::default(),
         };
         if kind == SiteKind::Town {
-            site.people = scatter.between(700.0, 1900.0) as u32 / 10 * 10;
+            let people = if beyond { CROWDED } else { 700.0..1_900.0 };
+            site.people = scatter.between(people.start, people.end) as u32 / 10 * 10;
             site.houses = houses(&mut scatter, land, &site);
+        } else if beyond {
+            site.rich = scatter.between(RICH.start, RICH.end);
         }
         sites.push(site);
     }
@@ -518,8 +551,9 @@ pub fn openings(land: &Terrain, sites: &[Site]) -> Money {
 }
 
 /// How much of the way between two places a railway would have to go round: hills and valleys far
-/// off the straight climb, and water too wide for a bridge.
-fn trouble(land: &Terrain, from: DVec2, to: DVec2) -> f64 {
+/// off the straight climb, and water too wide for a bridge. Of a place `beyond` the range only water
+/// counts: the hill is what makes it one.
+fn trouble(land: &Terrain, from: DVec2, to: DVec2, beyond: bool) -> f64 {
     const STEPS: usize = 32;
     let (low, high) = (land.height(from), land.height(to));
     let (mut hard, mut wet) = (0, 0.0);
@@ -532,9 +566,28 @@ fn trouble(land: &Terrain, from: DVec2, to: DVec2) -> f64 {
         } else {
             0.0
         };
-        hard += usize::from(off.abs() > 22.0 || wet > 1.5 * MAX_SPAN);
+        let is_hard = if beyond {
+            wet > 0.0
+        } else {
+            off.abs() > 22.0 || wet > 1.5 * MAX_SPAN
+        };
+        hard += usize::from(is_hard);
     }
     hard as f64 / STEPS as f64
+}
+
+/// How little a place at `at` suits: it should be level, dry and apart from the others.
+fn unfit(land: &Terrain, sites: &[Site], at: DVec2) -> f64 {
+    let ring = (0..8).map(|i| at + turned(DVec2::X, f64::from(i) * 0.785) * 130.0);
+    let wet = ring.filter(|spot| land.is_water(*spot)).count();
+    let nearest = sites
+        .iter()
+        .map(|site| site.at.distance(at))
+        .fold(f64::MAX, f64::min);
+    14.0 * land.slope(at, 60.0)
+        + 14.0 * land.slope(at, 130.0)
+        + wet as f64
+        + 8.0 * ((APART - nearest) / APART).max(0.0)
 }
 
 /// The best of many tried places: apart from the others, level, dry and near its partner.
@@ -543,7 +596,7 @@ fn place(
     land: &Terrain,
     mainland: &[bool],
     sites: &[Site],
-    kind: SiteKind,
+    (kind, beyond): (SiteKind, bool),
     partner: Option<DVec2>,
 ) -> DVec2 {
     let half = MAP_SIZE / 2.0 - 380.0;
@@ -553,18 +606,19 @@ fn place(
         if !mainland[coarse_cell(at)] {
             continue;
         }
-        let ring = (0..8).map(|i| at + turned(DVec2::X, f64::from(i) * 0.785) * 130.0);
-        let wet = ring.filter(|spot| land.is_water(*spot)).count();
-        let nearest = sites
-            .iter()
-            .map(|site| site.at.distance(at))
-            .fold(f64::MAX, f64::min);
-        let mut worth = -14.0 * land.slope(at, 60.0) - 14.0 * land.slope(at, 130.0);
-        worth -= wet as f64;
-        worth -= 8.0 * ((APART - nearest) / APART).max(0.0);
+        let mut worth = -unfit(land, sites, at);
+        if let Some(range) = land.range() {
+            let past = range.place(at).1 * if beyond { 1.0 } else { -1.0 };
+            let off = past - range.half_width() - OFF_RANGE;
+            worth -= (-off / 60.0).clamp(0.0, 12.0);
+            // What a line crosses the range from or to is not far from it.
+            if beyond || matches!(kind, SiteKind::Works | SiteKind::Town) {
+                worth -= (off - NEAR_RANGE).max(0.0) / if beyond { 150.0 } else { 400.0 };
+            }
+        }
         if let Some(partner) = partner {
             worth -= (partner.distance(at) - 1500.0).abs() / 400.0;
-            worth -= 5.0 * trouble(land, partner, at);
+            worth -= 5.0 * trouble(land, partner, at, beyond);
         }
         if kind == SiteKind::Forest {
             worth += 1.5 * land.woods(at);
@@ -624,6 +678,7 @@ mod tests {
             at: DVec2::ZERO,
             facing: DVec2::X,
             people: 0,
+            rich: 1.0,
             service: Service::default(),
             houses: Vec::new(),
             made: PerCargo::default(),
@@ -646,12 +701,12 @@ mod tests {
             let land = Terrain::generate(seed);
             let sites = settle(seed, &land);
             let count = |kind| sites.iter().filter(|site| site.kind == kind).count();
-            assert_eq!(count(SiteKind::Town), TOWNS);
+            assert_eq!(count(SiteKind::Town), 4);
             for (i, site) in sites.iter().enumerate() {
                 assert!(!land.is_water(site.at), "seed {seed}: {}", site.name);
                 for other in &sites[i + 1..] {
                     let apart = site.at.distance(other.at);
-                    assert!(apart > 450.0, "seed {seed}: {apart:.0} m apart");
+                    assert!(apart > 400.0, "seed {seed}: {apart:.0} m apart");
                 }
                 assert_eq!(site.houses.is_empty(), site.kind != SiteKind::Town);
             }

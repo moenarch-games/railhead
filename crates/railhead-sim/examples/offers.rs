@@ -23,7 +23,7 @@ fn main() {
                 site.people
             );
         }
-        let ways = survey_ways(&session, &Plan::default());
+        let ways = survey_ways(&session, Plan::default().styles);
         let offers = Manager::default().weigh(&session.world, &ways);
         for offer in &offers {
             let [from, to] = [offer.way.from, offer.way.to].map(|index| &sites[index]);

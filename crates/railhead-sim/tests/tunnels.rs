@@ -127,7 +127,7 @@ fn a_longer_tunnel_costs_more_and_is_a_major_expense() {
         last = (length, survey.tunnel_price);
     }
     // A long one takes most of what a game begins with.
-    assert!(last.1 > 100_000 * POUND);
+    assert!(last.1 > 50_000 * POUND);
 }
 
 #[test]

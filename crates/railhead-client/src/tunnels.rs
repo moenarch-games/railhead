@@ -306,7 +306,12 @@ pub fn course_planned(land: &Terrain, survey: &Survey, half: f32, color: u32) ->
         tunnels,
         ..
     } = survey;
-    let mut marks = course(land, path, profile, tunnels, half, color);
+    on_the_land(land, course(land, path, profile, tunnels, half, color))
+}
+
+/// The bands of a line nobody has dug yet: nowhere under the land as it lies.
+#[must_use]
+pub fn on_the_land(land: &Terrain, mut marks: Vec<Mark>) -> Vec<Mark> {
     for (at, _) in marks.iter_mut().flat_map(|mark| &mut mark.points) {
         at.y = at.y.max(land.height(DVec2::new(at.x, at.z)) + OVER);
     }

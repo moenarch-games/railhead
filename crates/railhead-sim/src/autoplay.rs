@@ -3,6 +3,7 @@
 
 mod manager;
 
+pub(crate) use manager::suited;
 pub use manager::{Fleet, Manager, Offer, Plan};
 
 use std::cmp::Reverse;
@@ -16,16 +17,21 @@ use crate::cargo::{Cargo, Wagon};
 use crate::command::{Anchor, Command, Course, StationSite};
 use crate::crossing::Crossing;
 use crate::double::SPACING;
-use crate::forecast;
+use crate::errand::{at_once, pause};
 use crate::geometry::{Path, perp, turned};
-use crate::places::SiteKind;
+use crate::hills::Around;
+use crate::places::{Site, SiteKind};
 use crate::replay::Session;
 use crate::signal::SignalKind;
-use crate::survey::{Ends, MIN_RADIUS, Money, POUND, Refusal, survey};
-use crate::track::{NodeId, Segment, SegmentId, Spot, StationId, TrainId};
+use crate::survey::{
+    CLIMB_WORTH, Ends, MAX_GRADIENT, MIN_RADIUS, Money, POUND, Refusal, survey_across,
+};
+use crate::terrain::Terrain;
+use crate::track::{Leg, NodeId, Segment, SegmentId, Spot, StationId, TrainId};
 use crate::train::{Engine, Stop};
-use crate::tunnel::Tunnel;
+use crate::tunnel::{PORTAL, Through, Tunnel};
 use crate::world::World;
+use crate::{dispatch, forecast};
 
 /// How far one leg of a line goes, in metres, and how far it may turn, in radians.
 const STRIDE: f64 = 200.0;
@@ -37,6 +43,8 @@ const LEAP_TURN: f64 = 0.2;
 const SIGHT: f64 = 300.0;
 /// How many places the search for a line looks at before it gives up.
 const PATIENCE: usize = 2_500;
+/// How near to other track the search for a line may come, in metres.
+const TRACK_ROOM: f64 = 15.0;
 
 struct Reached {
     at: DVec2,
@@ -45,9 +53,132 @@ struct Reached {
     before: usize,
 }
 
+/// What a line is chosen by: how steep it may be, how it gets past hills, and what is held to be
+/// worth how much.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub name: &'static str,
+    /// The gradients tried, the one that is preferred first.
+    pub gradients: [f64; 2],
+    pub through: Through,
+    /// What a metre of climbing there and back is worth, and a metre of track besides its price, in
+    /// pounds.
+    pub climb_worth: f64,
+    pub metre_worth: f64,
+}
+
+impl Style {
+    /// Whatever is best for its price.
+    pub const FAIR: Self = Self {
+        name: "fair",
+        gradients: [0.03, 0.04],
+        through: Through::Auto,
+        climb_worth: CLIMB_WORTH,
+        metre_worth: 0.0,
+    };
+    /// The way round: on the surface, and gentle.
+    pub const ROUND: Self = Self {
+        name: "round",
+        gradients: [0.025, 0.03],
+        through: Through::Open,
+        climb_worth: CLIMB_WORTH,
+        metre_worth: 0.0,
+    };
+    /// The way over: whatever is cheapest to lay.
+    pub const OVER: Self = Self {
+        name: "over",
+        gradients: [MAX_GRADIENT, 0.05],
+        through: Through::Open,
+        climb_worth: 0.0,
+        metre_worth: 0.0,
+    };
+    /// The way through: short and gentle, by whatever that takes.
+    pub const THROUGH: Self = Self {
+        name: "through",
+        gradients: [0.02, 0.03],
+        through: Through::Auto,
+        climb_worth: CLIMB_WORTH,
+        metre_worth: 150.0,
+    };
+
+    /// What tells which of two lines is the better one, in pounds.
+    fn burden(&self, price: Money, climb: f64, length: f64) -> f64 {
+        price as f64 / POUND as f64 + self.climb_worth * climb + self.metre_worth * length
+    }
+}
+
 /// The points of an affordable line from the free side of `from` to the free side of `to`.
 #[must_use]
-pub fn find_line(world: &World, from: NodeId, to: NodeId, gradient: f64) -> Option<Vec<DVec2>> {
+pub fn find_line(
+    world: &World,
+    from: NodeId,
+    to: NodeId,
+    gradient: f64,
+    style: &Style,
+) -> Option<Vec<DVec2>> {
+    at_once(feel_line(world, from, to, gradient, style))
+}
+
+/// What a line must keep away from, each with a box round it.
+struct InTheWay<'a> {
+    sites: Vec<(Area, &'a Site)>,
+    tracks: Vec<(Area, &'a Path)>,
+}
+
+/// The corners of a box.
+type Area = (DVec2, DVec2);
+
+impl<'a> InTheWay<'a> {
+    fn of(world: &'a World) -> Self {
+        let tracks = world.network.segments.values().map(|track| {
+            let (low, high) = track.path.bounds();
+            (
+                (low - TRACK_ROOM - 1.0, high + TRACK_ROOM + 1.0),
+                &track.path,
+            )
+        });
+        Self {
+            sites: world
+                .sites
+                .iter()
+                .map(|site| (site.bounds(), site))
+                .collect(),
+            tracks: tracks.collect(),
+        }
+    }
+
+    /// Whether `path` keeps away from all of it, but for the tracks near its goals.
+    fn is_clear(&self, path: &Path, goals: [DVec2; 2]) -> bool {
+        let (low, high) = path.bounds();
+        let meets = |(least, most): &Area| least.cmple(high).all() && most.cmpge(low).all();
+        let sites: Vec<_> = self.sites.iter().filter(|(area, _)| meets(area)).collect();
+        let tracks: Vec<_> = self.tracks.iter().filter(|(area, _)| meets(area)).collect();
+        let holds = |(least, most): &Area, at: DVec2| least.cmple(at).all() && most.cmpge(at).all();
+        let steps = (path.length() / 20.0) as usize;
+        (1..steps).all(|i| {
+            let at = path.at(i as f64 * 20.0).0;
+            let is_near = || {
+                tracks
+                    .iter()
+                    .any(|(area, track)| holds(area, at) && track.nearest(at).1 <= TRACK_ROOM)
+            };
+            sites
+                .iter()
+                .all(|(area, site)| !holds(area, at) || !site.blocks(at))
+                && (goals.iter().any(|goal| at.distance(*goal) < 140.0) || !is_near())
+        })
+    }
+}
+
+/// [`find_line`], a place at a time.
+async fn feel_line(
+    world: &World,
+    from: NodeId,
+    to: NodeId,
+    gradient: f64,
+    style: &Style,
+) -> Option<Vec<DVec2>> {
+    let survey = |path, ends| survey_across(&world.land, path, gradient, ends, &[], style.through);
     let out = |id: NodeId| {
         let node = &world.network.nodes[&id];
         let ahead = node.branches.iter().all(|branch| !branch.ahead);
@@ -63,15 +194,22 @@ pub fn find_line(world: &World, from: NodeId, to: NodeId, gradient: f64) -> Opti
     };
     let (start, direction, height) = out(from);
     let (goal, goal_out, goal_height) = out(to);
-    let clear = |path: &Path| {
-        let steps = (path.length() / 20.0) as usize;
-        (1..steps).all(|i| {
-            let at = path.at(i as f64 * 20.0).0;
-            world.sites.iter().all(|site| !site.blocks(at))
-                && (at.distance(start) < 140.0
-                    || at.distance(goal) < 140.0
-                    || world.network.nearest(at, 15.0).is_none())
-        })
+    let in_the_way = InTheWay::of(world);
+    let clear = |path: &Path| in_the_way.is_clear(path, [start, goal]);
+    // How far it still is: on the surface, where the line keeps to it.
+    let around = (style.through == Through::Open).then(|| {
+        let last = goal + goal_out * STRIDE;
+        Around::from(&world.land, last, gradient)
+    });
+    let still = |at: DVec2| {
+        let straight = at.distance(goal);
+        let around = around.as_ref().map_or(0.0, |around| around.to(at));
+        // Off the ways the coarse look finds there may be one all the same.
+        if around.is_finite() {
+            around.max(straight)
+        } else {
+            2.0 * straight + 500.0
+        }
     };
     let mut reached = vec![Reached {
         at: start,
@@ -96,6 +234,7 @@ pub fn find_line(world: &World, from: NodeId, to: NodeId, gradient: f64) -> Opti
         if seen.len() > PATIENCE {
             return None;
         }
+        pause().await;
         if at.distance(goal) < 700.0
             && let Some(path) = Path::between(at, Some(direction), goal, Some(-goal_out))
         {
@@ -103,7 +242,7 @@ pub fn find_line(world: &World, from: NodeId, to: NodeId, gradient: f64) -> Opti
                 start: Some(height),
                 end: Some(goal_height),
             };
-            if clear(&path) && survey(&world.land, path, gradient, ends).is_ok() {
+            if clear(&path) && survey(path, ends).is_ok() {
                 let mut points = Vec::new();
                 let mut index = index;
                 while index != 0 {
@@ -132,21 +271,25 @@ pub fn find_line(world: &World, from: NodeId, to: NodeId, gradient: f64) -> Opti
                     start: Some(height),
                     end: None,
                 };
-                let survey = survey(&world.land, path, gradient, ends).ok()?;
+                let survey = survey(path, ends).ok()?;
                 Some((next, survey))
             };
-            let way = [&STRIDE].into_iter().chain(leaps).find_map(leg);
-            let is_hilly = way.as_ref().is_none_or(|(_, survey)| {
+            let mut legs = [&STRIDE].into_iter().chain(leaps).filter_map(leg);
+            let way = legs.next();
+            let is_hilly = way.as_ref().is_some_and(|(_, survey)| {
                 survey.tunnels.is_empty() && survey.profile.steepest() > 0.6 * gradient
             });
-            let through = leaps.iter().filter(|_| is_hilly).filter_map(leg);
-            let through = through
-                .into_iter()
-                .find(|(_, survey)| !survey.tunnels.is_empty());
+            let through = if is_hilly && style.through != Through::Open {
+                legs.find(|(_, survey)| !survey.tunnels.is_empty())
+            } else {
+                None
+            };
             for (next, survey) in way.into_iter().chain(through) {
                 let length = survey.path.length();
-                let paid = paid + survey.burden() as u64 * POUND as u64;
-                let left = (next.distance(goal) * 60.0 * POUND as f64) as u64;
+                let burden = style.burden(survey.price, survey.profile.climb(), length);
+                let paid = paid + burden as u64 * POUND as u64;
+                let metre = 60.0 + style.metre_worth;
+                let left = (still(next) * metre * POUND as f64) as u64;
                 reached.push(Reached {
                     at: next,
                     direction: survey.path.at(length).1,
@@ -174,7 +317,7 @@ pub fn build_station(
 }
 
 /// Builds a station beside a site and returns it and where it stands.
-fn find_station(
+pub(crate) fn find_station(
     session: &mut Session,
     index: usize,
     towards: DVec2,
@@ -219,37 +362,54 @@ pub fn connect(
     to: StationId,
     gradient: f64,
 ) -> Option<Vec<SegmentId>> {
-    let course = find_course(&session.world, from, to, gradient)?;
+    let course = at_once(find_course(
+        &session.world,
+        from,
+        to,
+        gradient,
+        &Style::FAIR,
+    ))?;
     lay(session, from, to, &course)
 }
 
 /// Where a line between two stations runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Track {
+pub(crate) struct Track {
     /// The end of each station's track it joins.
     ends: [usize; 2],
     points: Vec<DVec2>,
     gradient: f64,
+    through: Through,
 }
 
 /// A line that feels its way over the land, from whichever ends of the two stations have one.
-fn find_course(world: &World, from: StationId, to: StationId, gradient: f64) -> Option<Track> {
+async fn find_course(
+    world: &World,
+    from: StationId,
+    to: StationId,
+    gradient: f64,
+    style: &Style,
+) -> Option<Track> {
     let places = [to, from].map(|id| world.stations[&id].at);
     let (starts, ends) = (
         ways_out(world, from, places[0]),
         ways_out(world, to, places[1]),
     );
-    let mut pairs = starts
-        .iter()
-        .flat_map(|start| ends.iter().map(move |end| (*start, *end)));
-    pairs.find_map(|(start, end)| {
-        let nodes = [(from, start), (to, end)].map(|(id, end)| end_node(world, id, end));
-        Some(Track {
-            ends: [start, end],
-            points: find_line(world, nodes[0], nodes[1], gradient)?,
-            gradient,
-        })
-    })
+    for start in starts {
+        for end in &ends {
+            let nodes = [(from, start), (to, *end)].map(|(id, end)| end_node(world, id, end));
+            let Some(points) = feel_line(world, nodes[0], nodes[1], gradient, style).await else {
+                continue;
+            };
+            return Some(Track {
+                ends: [start, *end],
+                points,
+                gradient,
+                through: style.through,
+            });
+        }
+    }
+    None
 }
 
 /// One end of a station's first track.
@@ -257,12 +417,40 @@ fn end_node(world: &World, station: StationId, end: usize) -> NodeId {
     world.network.segments[&world.stations[&station].platforms[0].segment].nodes[end]
 }
 
-/// Lays `track` from station to station.
+/// Lays `track` from station to station. Other lines are crossed on the level, but their passing
+/// loops on bridges: one of a loop's tracks is nearly always taken, and who has to find both free
+/// waits for good.
 fn lay(
     session: &mut Session,
     from: StationId,
     to: StationId,
     track: &Track,
+) -> Option<Vec<SegmentId>> {
+    // Two stations and their platforms: there is nothing to cross yet.
+    if session.world.stations.len() <= 2 {
+        return lay_crossing(session, from, to, track, Crossing::Level);
+    }
+    let mut trial = session.clone();
+    let laid = lay_crossing(&mut trial, from, to, track, Crossing::Level)?;
+    let network = &trial.world.network;
+    let is_of_loop = |id: SegmentId| {
+        let crossed = &network.segments[&id];
+        let mut others = network.segments.iter();
+        others.any(|(other, segment)| *other != id && is_beside(crossed, segment))
+    };
+    if laid.iter().any(|id| network.crossed(*id).any(is_of_loop)) {
+        return lay_crossing(session, from, to, track, Crossing::Over);
+    }
+    *session = trial;
+    Some(laid)
+}
+
+fn lay_crossing(
+    session: &mut Session,
+    from: StationId,
+    to: StationId,
+    track: &Track,
+    crossing: Crossing,
 ) -> Option<Vec<SegmentId>> {
     let mut at = Anchor::Node(end_node(&session.world, from, track.ends[0]));
     let last = Anchor::Node(end_node(&session.world, to, track.ends[1]));
@@ -279,9 +467,12 @@ fn lay(
                 from: at,
                 to: next,
                 gradient: track.gradient,
-                crossing: Crossing::Level,
+                crossing,
                 double: false,
-                course: Course::default(),
+                course: Course {
+                    through: track.through,
+                    lift: None,
+                },
             })
             .ok()?;
         let (id, segment) = session.world.network.segments.last_key_value()?;
@@ -295,23 +486,51 @@ fn lay(
 const BOWS: [f64; 7] = [0.0, 0.08, -0.08, 0.17, -0.17, 0.3, -0.3];
 const PIECES: [f64; 3] = [420.0, 550.0, 700.0];
 
+/// How far before and behind a hill a piece of line that goes through it begins and ends.
+const CLEAR: f64 = 70.0;
+
+/// Where the pieces of a line about `length` metres long along `place` meet if one of them is to take
+/// the largest hill in its way whole, from portal to portal.
+fn joints_past_hill(
+    land: &Terrain,
+    length: f64,
+    place: impl Fn(f64) -> DVec2,
+) -> Option<Vec<DVec2>> {
+    let steps = (length / 20.0).ceil() as usize;
+    let share = |step: usize| step as f64 / steps as f64;
+    let (low, high) = (land.height(place(0.0)), land.height(place(1.0)));
+    let is_under = |step: &usize| {
+        let climb = low + (high - low) * share(*step);
+        land.height(place(share(*step))) - climb > PORTAL
+    };
+    let first = (0..=steps).find(is_under)?;
+    let last = (0..=steps).rev().find(is_under)?;
+    let [from, to] = [share(first) - CLEAR / length, share(last) + CLEAR / length];
+    if from < CLEAR / length || to > 1.0 - CLEAR / length {
+        return None;
+    }
+    let parts = |from: f64, to: f64| {
+        let count = ((to - from) * length / PIECES[1]).ceil().max(1.0) as usize;
+        (1..count).map(move |part| from + (to - from) * part as f64 / count as f64)
+    };
+    let joints = parts(0.0, from).chain([from, to]).chain(parts(to, 1.0));
+    Some(joints.map(place).collect())
+}
+
 /// Lays the best line between two stations: of the one that feels its way over the land, and of a
 /// few that go straight for the other end, through the hills if need be, the one that is worth its
 /// price and its climbs.
-fn best_line(
+pub(crate) async fn best_line(
     session: &mut Session,
     from: StationId,
     to: StationId,
-    plan: &Plan,
+    style: &Style,
 ) -> Option<(Vec<SegmentId>, Track)> {
     let burden = |after: &Session, line: &[SegmentId]| {
-        let network = &after.world.network;
-        let climb: f64 = line
-            .iter()
-            .map(|id| network.segments[id].profile.climb())
-            .sum();
-        let price = (session.world.cash - after.world.cash) / POUND;
-        price as f64 + plan.climb_worth * climb
+        let track = |id| &after.world.network.segments[id];
+        let climb = line.iter().map(|id| track(id).profile.climb()).sum();
+        let length = line.iter().map(|id| track(id).length()).sum();
+        style.burden(session.world.cash - after.world.cash, climb, length)
     };
     let mut best: Option<(f64, Session, Vec<SegmentId>, Track)> = None;
     let mut offer = |track: Track| {
@@ -326,9 +545,9 @@ fn best_line(
         true
     };
     let world = &session.world;
-    let found = |gradient: &f64| find_course(world, from, to, *gradient);
-    for gradient in &plan.gradients {
-        if found(gradient).is_some_and(&mut offer) {
+    for gradient in style.gradients {
+        let found = find_course(world, from, to, gradient, style).await;
+        if found.is_some_and(&mut offer) {
             break;
         }
     }
@@ -337,21 +556,27 @@ fn best_line(
     let end = *ways_out(world, to, places[1]).first()?;
     let [a, b] = [(from, start), (to, end)]
         .map(|(id, end)| world.network.nodes[&end_node(world, id, end)].at);
-    for piece in PIECES {
-        let count = (a.distance(b) / piece).ceil().max(2.0) as usize;
-        for bow in BOWS {
-            let points = (1..count).map(|index| {
-                let share = index as f64 / count as f64;
-                a.lerp(b, share) + perp(b - a) * bow * 4.0 * share * (1.0 - share)
+    let mut courses: Vec<Vec<DVec2>> = Vec::new();
+    for bow in BOWS {
+        let place = |share: f64| a.lerp(b, share) + perp(b - a) * bow * 4.0 * share * (1.0 - share);
+        for piece in PIECES {
+            let count = (a.distance(b) / piece).ceil().max(2.0) as usize;
+            let joints = (1..count).map(|index| place(index as f64 / count as f64));
+            courses.push(joints.collect());
+        }
+        if style.through != Through::Open {
+            courses.extend(joints_past_hill(&world.land, a.distance(b), place));
+        }
+    }
+    for points in courses {
+        for gradient in style.gradients {
+            pause().await;
+            offer(Track {
+                ends: [start, end],
+                points: points.clone(),
+                gradient,
+                through: style.through,
             });
-            let points: Vec<DVec2> = points.collect();
-            for gradient in plan.gradients {
-                offer(Track {
-                    ends: [start, end],
-                    points: points.clone(),
-                    gradient,
-                });
-            }
         }
     }
     let (_, after, line, track) = best?;
@@ -365,7 +590,7 @@ pub fn build_loop(session: &mut Session, line: &[SegmentId]) -> bool {
 }
 
 /// Builds a passing loop and returns the place and whether it lies on the left there.
-fn find_loop(session: &mut Session, line: &[SegmentId]) -> Option<(DVec2, bool)> {
+pub(crate) fn find_loop(session: &mut Session, line: &[SegmentId]) -> Option<(DVec2, bool)> {
     let mut order: Vec<SegmentId> = line.to_vec();
     let middle = line.len() / 2;
     order.sort_by_key(|id| {
@@ -455,7 +680,35 @@ pub fn double_line(session: &mut Session, line: &[DVec2]) -> Result<bool, Refusa
 
 /// Places signals along both of two tracks, each for the way trains run there, where the most of
 /// them lies between two crossovers. Beside a platform trains run both ways up to the crossover.
+/// Places none where they would close a platform's way to another station.
 pub fn signal_both(session: &mut Session, line: &[DVec2]) -> bool {
+    let before = reached(&session.world);
+    let mut trial = session.clone();
+    let is_right = place_signals(&mut trial, line) && reached(&trial.world).is_superset(&before);
+    if is_right {
+        *session = trial;
+    }
+    is_right
+}
+
+/// The stations a train gets to from each platform.
+fn reached(world: &World) -> BTreeSet<(SegmentId, StationId)> {
+    let platforms = world
+        .stations
+        .values()
+        .flat_map(|station| &station.platforms);
+    let ways = platforms.flat_map(|platform| {
+        let segment = platform.segment;
+        let starts = [true, false].map(|forward| Leg { segment, forward });
+        let stations = world.stations.keys().copied();
+        stations
+            .filter(move |to| dispatch::is_reachable(&world.network, &starts, *to))
+            .map(move |to| (segment, to))
+    });
+    ways.collect()
+}
+
+fn place_signals(session: &mut Session, line: &[DVec2]) -> bool {
     let network = &session.world.network;
     let run = |place: &DVec2| -> Option<f64> {
         let at = network.nearest(*place, 1.0)?;
@@ -531,6 +784,8 @@ pub fn add_train(
 pub struct Way {
     pub from: usize,
     pub to: usize,
+    /// Which of the styles that were asked for it follows.
+    pub style: usize,
     stations: [StationSite; 2],
     track: Track,
     /// Where a passing loop fits and whether it lies on the left there.
@@ -538,6 +793,8 @@ pub struct Way {
     /// The sites each station serves and what share of each.
     pub serves: [Vec<(usize, f64)>; 2],
     pub price: Money,
+    /// How far apart the stations are, which is what is paid for.
+    pub distance: f64,
     /// Metres of track, how many of them in tunnels and on bridges, and what a train climbs there
     /// and back.
     pub length: f64,
@@ -566,7 +823,7 @@ pub struct Opened {
 
 /// Surveys two stations and a line between two sites, with a passing loop where there is room.
 #[must_use]
-pub fn survey_way(session: &Session, from: usize, to: usize, plan: &Plan) -> Option<Way> {
+pub fn survey_way(session: &Session, from: usize, to: usize, style: &Style) -> Option<Way> {
     let mut trial = session.clone();
     trial.world.cash = 1_000_000 * POUND;
     let before = trial.world.cash;
@@ -575,9 +832,10 @@ pub fn survey_way(session: &Session, from: usize, to: usize, plan: &Plan) -> Opt
     let aside = perp((b - a).normalize_or(DVec2::X)) * 0.1 * a.distance(b);
     let (first, one) = find_station(&mut trial, from, b + aside).ok()?;
     let (second, other) = find_station(&mut trial, to, a + aside).ok()?;
-    let (line, track) = best_line(&mut trial, first, second, plan)?;
-    let course = trial.world.course(first, second)?;
+    let (line, track) = at_once(best_line(&mut trial, first, second, style))?;
     let passing = find_loop(&mut trial, &line);
+    // Some trains take the loop, whose switches slow them down.
+    let course = trial.world.course(first, second)?;
     let network = &trial.world.network;
     let laid = || {
         network
@@ -589,11 +847,15 @@ pub fn survey_way(session: &Session, from: usize, to: usize, plan: &Plan) -> Opt
     Some(Way {
         from,
         to,
+        style: 0,
         stations: [one, other],
         track,
         passing,
         serves: [first, second].map(|id| trial.world.stations[&id].serves.clone()),
         price: before - trial.world.cash,
+        distance: trial.world.stations[&first]
+            .at
+            .distance(trial.world.stations[&second].at),
         length: of(&|track| track.length()),
         bored: of(&|track| track.tunnels.iter().map(Tunnel::length).sum()),
         bridged: of(&|track| track.bridges.iter().map(Bridge::length).sum()),
@@ -627,9 +889,10 @@ pub fn open_way(session: &mut Session, way: &Way) -> Option<Opened> {
     })
 }
 
-/// Every line that could be built between two sites one of which sends what the other takes.
+/// Every line in each of the `styles` that could be built between two sites one of which sends what
+/// the other takes.
 #[must_use]
-pub fn survey_ways(session: &Session, plan: &Plan) -> Vec<Way> {
+pub fn survey_ways(session: &Session, styles: &[Style]) -> Vec<Way> {
     let sites = &session.world.sites;
     let mut ways = Vec::new();
     for (from, site) in sites.iter().enumerate() {
@@ -644,7 +907,13 @@ pub fn survey_ways(session: &Session, plan: &Plan) -> Vec<Way> {
             {
                 continue;
             }
-            ways.extend(survey_way(session, from, to, plan));
+            for (index, style) in styles.iter().enumerate() {
+                let way = survey_way(session, from, to, style);
+                ways.extend(way.map(|way| Way {
+                    style: index,
+                    ..way
+                }));
+            }
         }
     }
     ways

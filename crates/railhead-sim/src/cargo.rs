@@ -147,6 +147,8 @@ struct Make {
     holds: &'static str,
     carries: &'static [Cargo],
     pounds: Money,
+    /// Kilogrammes, empty.
+    mass: f64,
 }
 
 impl Wagon {
@@ -161,9 +163,13 @@ impl Wagon {
             holds,
             carries,
             pounds,
+            mass: 7_000.0,
         };
         match self {
-            Self::Coach => make("Coach", "coaches", "People", &[Cargo::Passengers], 1_600),
+            Self::Coach => Make {
+                mass: 13_000.0,
+                ..make("Coach", "coaches", "People", &[Cargo::Passengers], 1_600)
+            },
             Self::Flat => make("Timber flat", "timber flats", "Logs", &[Cargo::Logs], 1_000),
             Self::Hopper => make("Ore hopper", "ore hoppers", "Ore", &[Cargo::Ore], 1_000),
             Self::Tub => make("Coal wagon", "coal wagons", "Coal", &[Cargo::Coal], 1_000),
@@ -198,6 +204,12 @@ impl Wagon {
     #[must_use]
     pub fn price(self) -> Money {
         self.make().pounds * POUND
+    }
+
+    /// Its mass in kilogrammes while it is empty.
+    #[must_use]
+    pub fn mass(self) -> f64 {
+        self.make().mass
     }
 }
 

@@ -20,17 +20,22 @@ in debt end the company.
    place has to send and what it takes. `R` turns the platform.
 2. **Lay track** (`T`) from one platform's end, click by click, to the other. The game shows the
    length, the climb, the earthworks and the price before you click, and says why a piece is refused:
-   too tight a curve, too steep, too much earth. `G` changes the steepest climb it may use.
+   too tight a curve, too steep, too much earth. `G` changes the steepest climb it may use, up to 6 %,
+   and the plan says how many full wagons each engine gets up it.
    Every map has a river: **a bridge** carries the track over water and over ground too low for an
    embankment, from bank to bank in one piece. It is shown with its length, height and price before
    you click, and costs more the longer and higher it is; deep water needs one long span.
    **Hills** are cut into up to 12 m and bored through where they are higher, if that pays; `U` lets you
    ask for a tunnel or rule it out, and `,` and `.` end the piece lower or higher. A tunnel is shown with
    its length and price, and what it saves against the way over the hill and the way round it. It is dear:
-   £240 a metre and £4,500 for each mouth, more with shafts. Other track may cross above it.
+   £120 a metre and £3,000 for each mouth, more with shafts. Other track may cross above it.
+   Or **ask the surveyor** (`P`): click two places or stations, and the ways round, over and through the
+   hills are shown beside each other, on the map and in figures: price, length, climb, steepest grade, what a
+   goods engine pulls up it, the trains that suit it, the time and the coal of a trip and what it brings a
+   month. One click lays the way you choose, with its stations and a passing loop.
 3. **Click a station and buy a train**: an engine, wagons, then click the other station: its route.
    There are three engines. The tank engine is cheap and does for most; the goods engine (black) takes
-   eight full wagons up a steep line and burns least, but is slow; the express (red) is fast, dear and
+   the longest trains up a climb and burns least, but is slow; the express (red) is fast, dear and
    burns most, and earns that only with people on straight, gentle track. Before you buy, the train's panel tells how long a full trip takes, what it
    is paid and what steam it burns; there you can also give a running train another engine or other
    wagons, which it gets at its next station.
@@ -57,6 +62,23 @@ in debt end the company.
    which signal it stands and for which train. When trains have locked each other in, the game says so
    and offers what gets them out.
 
+9. **Better a line** that has outgrown its climb. Lay new track from one place on it to another, through
+   the hill this time: the plan tells what that saves the trains that run there, and in how many months it
+   has paid for itself. They take it by themselves. The surveyor finds the best place for it if you click
+   the two stations of a line that is there.
+
+### The range
+
+A range of hills runs across every map, with one gap in it and one lower saddle. Beyond it lie the places most
+worth reaching: a colliery that sends about twice what others do, and a crowded town. What is the right way to
+them depends on the map, on what you want to carry and on how far your company has got:
+
+- **Round**, through the gap: gentle and cheap by the metre, but long, and the pay counts only the distance as the
+  crow flies.
+- **Over** it, as steep as 6 %: the least money at once, so another line can be begun sooner. An engine that strains
+  burns up to three times the coal for the same work, and pulls half as many wagons or crawls.
+- **Through** it: short, level and dear. It pays once many trains use it, and can still be bored later.
+
 ### What makes a line pay
 
 - **Places answer to their railway.** Where trains fetch more than two fifths of what a place sends,
@@ -68,8 +90,8 @@ in debt end the company.
   up to four fifths more for a fast journey and much less for a slow one, and they do not wait long at a
   station: two trains carry more of them than one twice as long. Ore, coal and logs hardly mind the time
   and wait for months: a long slow train is best.
-- **Climbing costs.** Every metre a train is lifted burns coal, year after year, and a heavy train crawls
-  up a steep line. A cheap, steep line leaves money for the next one; a dear, gentle one keeps more of
+- **Climbing costs.** Every metre a train is lifted burns coal, year after year, the more so the harder its
+  engine strains, and a heavy train crawls up a steep line. A cheap, steep line leaves money for the next one; a dear, gentle one keeps more of
   what it earns. Which is better differs from map to map. A train's panel tells what its last load was paid and why, and what its steam cost.
 
 The title page picks the map: every number is another one, and `?seed=N` in the page's address opens it.
@@ -80,6 +102,7 @@ The title page picks the map: every number is another one, and `?seed=N` in the 
 | Turn it | `Q` `E`, or drag with the right button |
 | Come nearer, go farther | wheel, `Page Up`, `Page Down` |
 | Pause, set the speed | `Space`, `1` `2` `3` |
+| Ask the surveyor | `P` |
 | Take track up | `X` |
 | Second track, crossover, signal | `N`, `C`, `F` |
 | Change what the tool builds | `R`, `O` |

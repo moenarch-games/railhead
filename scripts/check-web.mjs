@@ -144,6 +144,17 @@ try {
       await press("KeyV");
       await picture("traffic");
       await press("KeyV");
+      if (places.survey) {
+        await press("KeyP");
+        for (const at of places.survey) await click(...at);
+        // The surveyor works while the picture goes on.
+        await frames(60);
+        await picture("survey");
+        await press("Escape");
+        await press("Escape");
+      } else {
+        problems.push("--screenshot found no two places for the surveyor");
+      }
     }
     // The menu, and back to the game.
     await click(1227, 33);

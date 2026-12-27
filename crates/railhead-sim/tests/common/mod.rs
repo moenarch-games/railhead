@@ -28,6 +28,7 @@ pub fn site(kind: SiteKind, x: f64, y: f64) -> Site {
         at: DVec2::new(x, y),
         facing: DVec2::X,
         people: 0,
+        rich: 1.0,
         service: Service::default(),
         houses: Vec::new(),
         made: PerCargo::default(),
