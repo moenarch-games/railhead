@@ -74,16 +74,13 @@ Readings of the owner's words that they have not confirmed; open to correction.
 - **Q6** How does time run? *Interim:* a month of the calendar is a minute at normal speed, while trains
   run at real speeds; pause, 3x and 8x. *Recommendation:* keep; a line shows whether it pays within
   minutes.
-- **Q7** What wins? *Interim:* £400,000 of operating profit within five years from £250,000 of capital;
-  three months in debt end the company. It was £150,000, which the scripted player reached after 14 to
-  26 months, before any line was busy enough to need a second track. With the rules of Q23 to Q27 it won 90 of the
-  maps 401 to 500, half of them within 33 months. Now that a range crosses every map (Q30.i18) it wins 99, half
-  of them within 36: the land is harder, and the player no longer leaves money idle when the target looks
-  out of reach. Target and time are unchanged. One target makes every game end
-  at the same point, whichever way led there. The few maps with very steep
-  hills are lowered a little, and an industry is settled where a line to its customer is not hopeless and
-  where the first lines the capital can pay for earn enough (Q22). *Recommendation:* tune it after the
-  owner has played.
+- **Q7** What wins? *Interim:* a charter, chosen on the first day (Q35.i19 to Q38.i19), met within five years from
+  £250,000 of capital; three months in debt end the company. Until pull request 19 it was £400,000 of operating
+  profit on every map. One target made every game end at the same point, whichever way led there: on the maps
+  601 to 660 the scripted player won all 60, half of them within 38 months, with about three lines each. The few
+  maps with very steep hills are lowered a little, and an industry is settled where a line to its customer is not
+  hopeless and where the first lines the capital can pay for earn enough (Q22). *Recommendation:* several charters
+  with one chosen at the start, as it is now; tune them after the owner has played.
 - **Q8** Should water and deep valleys be crossable? *Interim:* bridges (I1) over water and
   valleys (Q10), tunnels (I4) through hills (Q18). Nothing goes under water: a tunnel asked for there is
   refused with that reason. *Recommendation:* keep; the survey names water as a reason of its own, so
@@ -222,3 +219,32 @@ Readings of the owner's words that they have not confirmed; open to correction.
 - **Q34.i18** What do old games lose? *Interim:* a seed gives another map than before, so scores and seeds do not
   carry over, and unfinished games of older versions are refused. *Recommendation:* accept it while nobody
   outside plays.
+- **Q35.i19** Which charters are there? *Interim:* three. A dividend (£700,000 of operating profit), a pit to work (so
+  much coal from the rich colliery beyond the range to one place) and two towns to join (so many people between
+  two named towns, none slower than a given speed). On the maps 601 to 660, each charter played for by a scripted
+  player of its own, and that railway held against the other charters:
+
+  | Played for | meets the dividend | the pit | the towns | lines, trains | tunnel | track |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | a dividend | 80 % | 0 % | 7 % | 3.9, 9.8 | on 20 % | £523,000 |
+  | a pit to work | 6 % | 72 % | 2 % | 1.1, 3.5 | on 51 % | £221,000 |
+  | two towns to join | 32 % | 0 % | 72 % | 1.5, 3.2 | on 32 % | £240,000 |
+
+  Two more were built and dropped. "A country to open" (many places grown by half) asked for the dividend's own
+  railway: its player met the dividend on every one of eight maps, and sooner than the dividend's own player. "A
+  town to supply" (ironware) could be drawn on three of eight maps and gave the dividend's railway again. *Recommendation:* keep the three.
+  A fourth should ask for something no line is built for yet, such as a cargo that must arrive in time.
+- **Q36.i19** Who sets a charter's terms? *Interim:* the land. The surveyor looks at the lines a charter could be met
+  with, and only lines the capital can pay for count, up to £216,000. The pit's tonnage lies between what a
+  single line carries and what a double one does; the towns' speed is 85 % of the best there is, which a train
+  that waits in a loop misses. A map on which one could not be met does not offer it: 45 of the 60 maps offer all three, 14
+  two, one only the dividend. *Recommendation:* keep; a fixed speed was tried first, and on most
+  maps no train could make it.
+- **Q37.i19** What does the dividend ask? *Interim:* £700,000 instead of £400,000. The old figure was met on nearly
+  every map, after a little more than three years, also by railways built for something else. *Recommendation:* keep it until
+  the owner has played; £600,000 was met on 89 % of the maps 501 to 532 and 541 to 600.
+- **Q38.i19** Can a charter be met with borrowed time or money, or changed? *Interim:* no. A company in debt has not met its
+  charter, whatever it has carried, and the charter taken on the first day stays. After it is met, play goes on.
+  *Recommendation:* keep; changing it later would make the first choice worth nothing.
+- **Q39.i19** What do old games lose? *Interim:* nothing. Seeds keep their maps, and an unfinished game goes on for the £400,000 it was
+  begun with. A game saved from now on cannot be read by an older version. *Recommendation:* keep.

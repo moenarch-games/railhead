@@ -6,6 +6,7 @@ use glam::DVec2;
 
 use crate::build::Works;
 use crate::cargo::{Cargo, PerCargo, Wagon};
+use crate::charter::{Charter, Delivery, Standing, Tally};
 use crate::command::Order;
 use crate::dispatch::{self, Answer, Holders, Seat};
 use crate::hash::Hasher;
@@ -90,10 +91,10 @@ impl Year {
 pub enum Event {
     Paid {
         train: TrainId,
-        station: StationId,
-        cargo: Cargo,
-        units: u32,
+        load: Delivery,
         money: Money,
+        /// Whether it counts for the company's charter.
+        counts: bool,
     },
     Departed {
         train: TrainId,
@@ -149,6 +150,8 @@ pub struct World {
     /// Every year's money, the open one last.
     pub books: Vec<Year>,
     pub outcome: Outcome,
+    /// What is done of the company's charter.
+    pub tally: Tally,
     /// The traffic of this month, and of the ones before, the last one first.
     pub month: Month,
     pub months: Vec<Month>,
@@ -187,6 +190,7 @@ impl World {
             cash: scenario.cash,
             books: vec![Year::default()],
             outcome: Outcome::Open,
+            tally: Tally::of(scenario.charter),
             month: Month::default(),
             months: Vec::new(),
             orders: Vec::new(),
@@ -209,6 +213,25 @@ impl World {
     #[must_use]
     pub fn profit(&self) -> Money {
         self.books.iter().map(Year::profit).sum()
+    }
+
+    /// How far along the company is with its charter.
+    #[must_use]
+    pub fn standing(&self) -> Standing {
+        self.tally.standing(self)
+    }
+
+    /// Founds the company under `charter`. Only before its first day, and before anything is built.
+    pub fn take_charter(&mut self, charter: Charter) {
+        assert!(self.tick == 0, "a company keeps its charter");
+        self.scenario.charter = charter;
+        self.tally = Tally::of(charter);
+    }
+
+    /// The months left to meet it.
+    #[must_use]
+    pub fn months_left(&self) -> u64 {
+        (u64::from(self.scenario.years) * 12).saturating_sub(self.tick / MONTH)
     }
 
     /// What has happened since this was last asked.
@@ -688,7 +711,7 @@ impl World {
         train.asked = None;
         train.hold = None;
         let here = &self.stations[&station];
-        let mut paid = BTreeMap::<Cargo, Trip>::new();
+        let mut paid = BTreeMap::<(Cargo, StationId), Trip>::new();
         for slot in &mut train.loads {
             let Some(load) = *slot else { continue };
             // A station that has been removed since still counts from where it is not: unpaid.
@@ -696,7 +719,7 @@ impl World {
             if load.origin != station && self.takes(here, load.cargo, origin) {
                 let seconds = (self.tick - load.since) as f64 / f64::from(TICKS_PER_SECOND);
                 let distance = origin.map_or(0.0, |origin| origin.at.distance(here.at));
-                let trip = paid.entry(load.cargo).or_insert(Trip {
+                let trip = paid.entry((load.cargo, load.origin)).or_insert(Trip {
                     cargo: load.cargo,
                     units: 0,
                     paid: 0,
@@ -717,7 +740,8 @@ impl World {
             let steam = std::mem::take(&mut train.burnt) as Money;
             train.trip = Some(Trip { steam, ..*trip });
         }
-        for (cargo, trip) in paid {
+        let mut tally = self.tally.clone();
+        for ((cargo, from), trip) in paid {
             let (units, money) = (trip.units, trip.paid);
             if let Some((index, _)) = serves
                 .iter()
@@ -733,14 +757,23 @@ impl World {
                 month.carried += units;
                 month.earned += money;
             }
-            self.events.push(Event::Paid {
-                train: id,
-                station,
+            let load = Delivery {
                 cargo,
                 units,
+                from,
+                to: station,
+                distance: trip.distance,
+                seconds: trip.seconds,
+            };
+            let counts = tally.note(self, &load);
+            self.events.push(Event::Paid {
+                train: id,
+                load,
                 money,
+                counts,
             });
         }
+        self.tally = tally;
     }
 
     /// Whether another stop of the route than `here` takes `cargo` from `origin`.
@@ -942,8 +975,12 @@ impl World {
             let months_left = PATIENCE + 1 - self.months_in_debt;
             self.events.push(Event::InDebt { months_left });
         }
+        let mut tally = self.tally.clone();
+        tally.close_month(self);
+        self.tally = tally;
         if self.outcome == Outcome::Open {
-            if self.profit() >= self.scenario.target {
+            // Who is in debt has not met it, whatever was carried.
+            if self.standing().is_met() && self.cash >= 0 {
                 self.end(Outcome::Won);
             } else if months >= u64::from(self.scenario.years) * 12 {
                 self.end(Outcome::TooLate);
@@ -995,6 +1032,7 @@ impl World {
         hasher.word(self.cash as u64);
         hasher.word(self.profit() as u64);
         hasher.word(self.outcome as u64);
+        self.tally.digest(&mut hasher);
         hasher.word(self.orders.len() as u64);
         hasher.real(self.land.water_level());
         self.network.digest(&mut hasher);

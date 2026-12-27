@@ -2,17 +2,39 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::charter::{Charter, DIVIDEND};
 use crate::survey::{Money, POUND};
 
 /// The task of a map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Written")]
 pub struct Scenario {
     pub cash: Money,
-    /// The operating profit to reach in all: what trains earn, less what running them and
-    /// keeping the line costs. Building does not count against it.
-    pub target: Money,
-    /// The years there are for it.
+    /// What the company has to do, and the years there are for it.
+    pub charter: Charter,
     pub years: u32,
+}
+
+/// A scenario as saves have it. Before there were charters every company had a profit to make, its
+/// target.
+#[derive(Deserialize)]
+struct Written {
+    cash: Money,
+    #[serde(default)]
+    target: Money,
+    charter: Option<Charter>,
+    years: u32,
+}
+
+impl From<Written> for Scenario {
+    fn from(written: Written) -> Self {
+        let profit = written.target;
+        Self {
+            cash: written.cash,
+            charter: written.charter.unwrap_or(Charter::Dividend { profit }),
+            years: written.years,
+        }
+    }
 }
 
 /// The first year on the calendar.
@@ -23,16 +45,22 @@ pub const PATIENCE: u32 = 3;
 impl Scenario {
     pub const FIRST_PAYING_LINE: Self = Self {
         cash: 250_000 * POUND,
-        target: 400_000 * POUND,
+        charter: Charter::Dividend { profit: DIVIDEND },
         years: 5,
     };
+
+    /// The same task under another charter.
+    #[must_use]
+    pub fn with(self, charter: Charter) -> Self {
+        Self { charter, ..self }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Outcome {
     #[default]
     Open,
-    /// The target was reached; play goes on.
+    /// The charter was met; play goes on.
     Won,
     Bankrupt,
     /// The years ran out.

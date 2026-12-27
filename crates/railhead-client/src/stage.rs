@@ -573,6 +573,15 @@ impl Stage {
                 self.game.page = Page::Title;
                 self.look(DVec2::ZERO, 1_900.0, 0.45, 0.8);
             }
+            "charters" => {
+                self.game.show_charters();
+                self.game.charters.finish(&self.game.session.world);
+                self.game.looked_at = Some(1);
+            }
+            "charter" => {
+                self.game.shows_charter = true;
+                self.look(DVec2::ZERO, 1_700.0, 0.45, 0.9);
+            }
             "overview" => self.look(DVec2::ZERO, 3_000.0, 0.45, 0.95),
             "colliery" => self.visit(SiteKind::Colliery, 210.0),
             "ironworks" => self.visit(SiteKind::Works, 210.0),
@@ -822,7 +831,7 @@ impl Stage {
     }
 }
 
-const PICTURES: [&str; 25] = [
+const PICTURES: [&str; 27] = [
     "overview",
     "town",
     "forest",
@@ -836,7 +845,9 @@ const PICTURES: [&str; 25] = [
     "bridge",
     "build",
     "survey",
+    "charter",
     "title",
+    "charters",
     // From here on the main line of `Stage::main_line`.
     "double",
     "junction",
@@ -852,9 +863,9 @@ const PICTURES: [&str; 25] = [
     "cutting",
 ];
 /// The first of the pictures that show the busy main line.
-const MAIN_LINE: usize = 14;
+const MAIN_LINE: usize = 16;
 /// The first of those of the hills.
-const HILLS: usize = 20;
+const HILLS: usize = 22;
 
 /// Writes the pictures into `directory`, or only those `only` names, with commas between, and the game they show as the
 /// client saves it.
@@ -911,6 +922,8 @@ pub fn pictures(
         println!("{}", path.display());
         stage.game.take_tool(Tool::Look);
         stage.game.traffic = false;
+        stage.game.shows_charter = false;
+        stage.game.page = Page::Play;
         stage.game.chosen = None;
         stage.pointer = Vec2::ZERO;
     }

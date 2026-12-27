@@ -23,6 +23,7 @@ use railhead_sim::tunnel::Through;
 use railhead_sim::world::{Event, REACH};
 
 use crate::camera::Camera;
+use crate::charter;
 use crate::controls::Controls;
 use crate::store;
 use crate::surveyor::Enquiry;
@@ -31,6 +32,10 @@ use crate::tunnels::{course_of, course_planned};
 use crate::ui::{BRASS, GREEN, PAPER, RED};
 use crate::view::{Mark, signal_place};
 
+/// The months on the calendar.
+pub const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 /// The speeds the game can run at; the first is the pause.
 pub const SPEEDS: [u32; 4] = [0, 1, 3, 8];
 /// The gradient limits the surveyor can be given.
@@ -79,6 +84,8 @@ pub enum Chosen {
 pub enum Page {
     /// The first page: which map to play.
     Title,
+    /// What the company is founded for, over the map.
+    Charter,
     Play,
     Help,
 }
@@ -187,6 +194,11 @@ pub struct Game {
     /// The seed the title page offers.
     pub seed: u64,
     pub has_save: bool,
+    /// The charters offered on this map, and the one that is looked at.
+    pub charters: charter::Offers,
+    pub looked_at: Option<usize>,
+    /// Whether the charter's panel is open.
+    pub shows_charter: bool,
     /// The company's end has been seen and played past.
     pub acknowledged: bool,
     /// The map was exchanged since the view last asked.
@@ -202,6 +214,9 @@ impl Game {
         let session = Session::new(seed, Scenario::FIRST_PAYING_LINE);
         let camera = first_look(&session);
         Self {
+            charters: charter::Offers::default(),
+            looked_at: None,
+            shows_charter: false,
             session,
             camera,
             page: Page::Title,
@@ -265,6 +280,27 @@ impl Game {
                 self.tell(&format!("The saved game cannot go on: {why}"), RED);
             }
         }
+    }
+
+    /// Shows the charters, and the whole map under them.
+    pub fn show_charters(&mut self) {
+        self.page = Page::Charter;
+        self.looked_at = None;
+        self.charters.begin();
+        self.camera = Camera::over(DVec2::new(0.0, 350.0), 3_300.0);
+        self.camera.pitch = 1.05;
+    }
+
+    /// Founds the company under the charter that was picked.
+    pub fn found(&mut self, index: usize) {
+        let charter = self.charters.drawn[index];
+        self.session.world.take_charter(charter);
+        self.camera = first_look(&self.session);
+        self.looked_at = None;
+        self.page = Page::Play;
+        let asks = charter::asks(&self.session.world, &charter);
+        let last = charter::last_month(&self.session.world);
+        self.tell(&format!("{asks} by {last}."), GREEN);
     }
 
     pub fn tell(&mut self, text: &str, color: u32) {
@@ -332,6 +368,9 @@ impl Game {
         }
         self.floating.retain(|floating| floating.age < 2.5);
         self.survey_on(seconds);
+        if self.page == Page::Charter {
+            self.charters.go_on(&self.session.world);
+        }
         let ended = self.session.world.outcome != Outcome::Open && !self.acknowledged;
         if self.page != Page::Play || ended || self.speed == 0 {
             return 0.0;
@@ -401,12 +440,12 @@ impl Game {
         let world = &self.session.world;
         match event {
             Event::Paid {
-                station,
+                load,
                 money,
-                cargo,
+                counts,
                 ..
             } => {
-                if let Some(station) = world.stations.get(station) {
+                if let Some(station) = world.stations.get(&load.to) {
                     let at = DVec3::new(
                         station.at.x,
                         world.land.height(station.at) + 22.0,
@@ -414,7 +453,12 @@ impl Game {
                     );
                     self.floating.push(Floating {
                         at,
-                        text: format!("+{} {}", pounds(*money), cargo.name().to_lowercase()),
+                        text: format!(
+                            "+{} {}{}",
+                            pounds(*money),
+                            load.cargo.name().to_lowercase(),
+                            if *counts { ", for the charter" } else { "" }
+                        ),
                         age: 0.0,
                     });
                 }
@@ -501,6 +545,10 @@ impl Game {
                 );
                 self.sounds.push("news");
                 self.tell(&text, if *profit > 0 { GREEN } else { RED });
+                if self.session.world.outcome == Outcome::Open {
+                    let (text, color) = charter::course(&self.session.world);
+                    self.tell(&format!("The charter, {text}."), color);
+                }
             }
             Event::Ended(_) => {
                 self.sounds.push("news");
@@ -526,12 +574,16 @@ impl Game {
             self.page = match self.page {
                 Page::Help => Page::Play,
                 Page::Play => Page::Help,
-                Page::Title => Page::Title,
+                before => before,
             };
         }
         if self.page != Page::Play {
-            if controls.pressed("cancel") && self.page == Page::Help {
-                self.page = Page::Play;
+            if controls.pressed("cancel") {
+                self.page = match self.page {
+                    Page::Help => Page::Play,
+                    Page::Charter => Page::Title,
+                    before => before,
+                };
             }
             return;
         }
@@ -1090,6 +1142,17 @@ impl Game {
                 dashed: false,
             }
         };
+        if self.page == Page::Charter {
+            let charter = self
+                .looked_at
+                .and_then(|index| self.charters.drawn.get(index));
+            let places = charter.map_or(Vec::new(), |charter| charter::sites(world, charter));
+            marks.extend(places.into_iter().map(|index| {
+                let is_named = charter.is_some_and(|charter| charter.places().contains(&index));
+                let color = if is_named { BRASS } else { PAPER };
+                ring(world.sites[index].at, 150.0, 9.0, color)
+            }));
+        }
         if self.shows_blocks() {
             marks.extend(traffic::blocks(world, self.camera.distance));
         } else if self.tool != Tool::Look {

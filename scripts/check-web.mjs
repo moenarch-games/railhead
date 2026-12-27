@@ -88,7 +88,14 @@ try {
   };
   if (half !== "2") {
     await click(640, 461);
+    // The charters, the first of which is taken.
+    await page.mouse.move(640, 600);
+    await picture("charters");
+    await click(306, 659);
     await picture("play");
+    // What it asks, by a click on the goal at the top.
+    await click(400, 33);
+    await picture("charter");
   }
   const shots = join(root, "../../target/shots");
   const begins = half === "2" ? "half.json" : "game.json";

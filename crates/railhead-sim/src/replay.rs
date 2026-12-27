@@ -8,7 +8,10 @@ use crate::survey::Refusal;
 use crate::world::World;
 
 /// Raised whenever the same commands no longer give the same session.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
+/// The oldest version whose commands still give the same session. Its companies had no charter but a
+/// profit to make.
+pub const OLDEST: u32 = 7;
 
 /// Everything needed to play a session again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -77,7 +80,7 @@ impl Session {
     ///
     /// Why the record does not belong to this version of the game.
     pub fn resume(record: Record) -> Result<Self, String> {
-        if record.version != VERSION {
+        if !(OLDEST..=VERSION).contains(&record.version) {
             return Err("the save is from another version of the game".into());
         }
         let mut session = Self::new(record.seed, record.scenario);

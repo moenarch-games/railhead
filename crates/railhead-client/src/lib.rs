@@ -4,6 +4,7 @@
 //! them to a window and `stage` to image files.
 mod bridges;
 mod camera;
+mod charter;
 mod controls;
 mod game;
 mod gpu;

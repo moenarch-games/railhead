@@ -3,8 +3,8 @@
 
 mod manager;
 
-pub(crate) use manager::suited;
-pub use manager::{Fleet, Manager, Offer, Plan};
+pub use manager::{Aid, Fleet, Manager, Offer, Plan};
+pub(crate) use manager::{aid, carriers, fastest, suited};
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
@@ -824,6 +824,16 @@ pub struct Opened {
 /// Surveys two stations and a line between two sites, with a passing loop where there is room.
 #[must_use]
 pub fn survey_way(session: &Session, from: usize, to: usize, style: &Style) -> Option<Way> {
+    at_once(find_way(session, from, to, style))
+}
+
+/// [`survey_way`], a bit at a time.
+pub(crate) async fn find_way(
+    session: &Session,
+    from: usize,
+    to: usize,
+    style: &Style,
+) -> Option<Way> {
     let mut trial = session.clone();
     trial.world.cash = 1_000_000 * POUND;
     let before = trial.world.cash;
@@ -832,7 +842,7 @@ pub fn survey_way(session: &Session, from: usize, to: usize, style: &Style) -> O
     let aside = perp((b - a).normalize_or(DVec2::X)) * 0.1 * a.distance(b);
     let (first, one) = find_station(&mut trial, from, b + aside).ok()?;
     let (second, other) = find_station(&mut trial, to, a + aside).ok()?;
-    let (line, track) = at_once(best_line(&mut trial, first, second, style))?;
+    let (line, track) = best_line(&mut trial, first, second, style).await?;
     let passing = find_loop(&mut trial, &line);
     // Some trains take the loop, whose switches slow them down.
     let course = trial.world.course(first, second)?;

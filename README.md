@@ -13,8 +13,21 @@ terrain, connect towns and industries, buy trains, set their routes and make the
 
 ## How to play
 
-It is 1838 and you have £250,000. Make £400,000 of operating profit within five years; three months
-in debt end the company.
+It is 1838 and you have £250,000. A company is founded for a purpose: before the first day you are shown
+the map and up to three **charters** drawn for it, and take one. You have five years to meet it; three months
+in debt end the company, and a company in debt has not met its charter.
+
+| Charter | Asks | The railway for it |
+| --- | --- | --- |
+| **A dividend** | £700,000 of operating profit | three or four lines, whatever pays, begun early |
+| **A pit to work** | so many units of coal from the rich pit beyond the range to one place | one gentle line, often through a tunnel, with the longest trains and later a second track |
+| **Two towns to join** | so many people between two named towns, none slower than a given speed | the fastest way there is, and no train that waits for another |
+
+The last two are drawn from what the land allows, so their figures differ from map to map, and a map on which
+one could not be met does not offer it. A railway built for one of them does badly at the others.
+The bar at the top tells how far along you are and whether that is enough: "on course for Mar 1842" or "too
+slow". Click it for what is needed a month from now on. The places a charter names are brass on the map, a load
+that counts says so when it is paid, and the surveyor (`P`) tells of every way what it would do for the charter.
 
 1. **Build a station** (`B`) by the iron mine and another by the ironworks. The label tells what a
    place has to send and what it takes. `R` turns the platform.
@@ -139,7 +152,8 @@ A lower hill is cut open:
 - `cargo run -p railhead-sim --example relief -- SEED…`: maps into `target/`.
 - `cargo run -p railhead-sim --example play -- SEED…`: a scripted player plays the scenario.
 - `cargo run --release -p railhead-sim --example balance -- FIRST LAST`: it plays every seed between,
-  one line each. `--example plans` lets players of different plans play them, and compares.
+  one line each. `--example plans` lets players of different plans play them, and compares;
+  `--example charters` lets a player for each charter play them, and tells how each does at the others.
 
 `crates/railhead-sim` holds the rules, `crates/railhead-client` the picture, the panels and the input.
 It is built on render-engine, worldgen, input-bindings, settings and game-audio. The models are

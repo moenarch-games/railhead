@@ -3,6 +3,7 @@
 
 use glam::DVec2;
 use railhead_sim::cargo::PerCargo;
+use railhead_sim::charter::Charter;
 use railhead_sim::command::{Anchor, Command, Course, StationSite};
 use railhead_sim::crossing::Crossing;
 use railhead_sim::places::{Site, SiteKind};
@@ -17,7 +18,7 @@ use railhead_sim::world::World;
 
 pub const RICH: Scenario = Scenario {
     cash: 10_000_000 * POUND,
-    target: i64::MAX,
+    charter: Charter::Dividend { profit: i64::MAX },
     years: 1000,
 };
 
