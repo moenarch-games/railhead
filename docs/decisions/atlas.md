@@ -43,6 +43,9 @@ What works today is described in the [README](../../README.md).
   owner had been asked whether a charter may be changed after the first day, and told that today it cannot.
   The answer: "a charter can't be changed later, keep it". That answers this part of Q38.i19. Its other part,
   that a company in debt has not met its charter, is not answered by this.
+- **D13.i23** (owner, 2026-12-28): A company in debt has not met its charter. The owner had been told that this
+  rule is in the game and was left open by D12.i22. The answer: "a company in debt has not met its charter,
+  keep it". With D12.i22 that answers Q38.i19.
 
 ## Interpretations
 
