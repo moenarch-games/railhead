@@ -7,25 +7,32 @@ use std::sync::Arc;
 use glam::DVec2;
 
 use super::{
-    Opened, SIGHT, Way, add_train, double_line, open_way, signal_both, survey_way, survey_ways,
+    Opened, SIGHT, Style, Way, add_train, double_line, open_way, signal_both, survey_way,
+    survey_ways,
 };
 use crate::cargo::{Cargo, Wagon};
 use crate::command::Command;
-use crate::forecast::Course;
+use crate::forecast::{Course, Journey, Run};
 use crate::places::{Site, SiteKind};
 use crate::replay::Session;
 use crate::service::{MOST, answer};
-use crate::survey::{CLIMB_WORTH, MAX_GRADIENT, Money, POUND, Refusal};
+use crate::survey::{Money, POUND, Refusal};
 use crate::track::{StationId, TrainId};
 use crate::train::{Engine, MAX_WAGONS, Stop, TICKS_PER_SECOND, price_of};
 use crate::world::{MONTH, World};
 
+/// What a second track costs for each pound of the first line.
+const SECOND: f64 = 0.7;
 /// How many more trains a line can get once it is double.
 const MORE: usize = 5;
 /// The seconds a journey loses at stations, and what a unit takes to load.
 const TURNING: f64 = 60.0;
 /// How much longer a journey takes on a single line with a loop that so many trains share.
 const SHARED: [f64; 3] = [1.0, 1.25, 1.6];
+/// The seconds between two trains that a station lets come one after the other.
+const HEADWAY: f64 = 75.0;
+/// The share of their journeys that three passenger trains make for people, and not for each other.
+const BUNCHED: f64 = 0.6;
 const LOADING: f64 = 1.0 / 6.0;
 /// The slowest a train may become on its climb, in metres a second.
 const SLOWEST: f64 = 2.5;
@@ -39,9 +46,13 @@ const PURSE: Money = 4_000 * POUND;
 const HORIZON: f64 = 30.0;
 /// How many months a second track may take to pay back where another line could be had instead.
 const SOON: f64 = 15.0;
+/// The months a new line's profit is behind what it is reckoned to bring.
+const STARTING: f64 = 2.0;
 /// How many months it saves for one.
 const SAVES: f64 = 4.0;
 const LOOKS_AGAIN: u64 = 4;
+/// How many months pass before it asks again whether a line could be bettered.
+const BETTERS: u64 = 8;
 /// The part of the ore or the logs there are that is held to reach a mill nobody serves yet.
 const REACHES: f64 = 0.5;
 
@@ -58,23 +69,24 @@ pub struct Manager {
     pub ways: Option<Arc<Vec<Way>>>,
     /// How often each train was turned back.
     turned: BTreeMap<TrainId, u32>,
+    /// The month, and the lines and the ways there were, when it found nothing to build.
+    looked: Option<(u64, usize, usize)>,
 }
 
 /// A way of playing: what the scripted player builds and carries, to compare one with another.
 #[derive(Clone, Copy, Debug)]
 pub struct Plan {
     pub name: &'static str,
-    /// The gradients it tries for a line, the one it would rather have first.
-    pub gradients: [f64; 2],
-    /// What a metre of climbing there and back is worth to it, in pounds.
-    pub climb_worth: f64,
+    /// The lines it lays: of several styles it weighs one against the others.
+    pub styles: &'static [Style],
     /// What it carries.
     pub carries: &'static [Cargo],
     /// The engines it buys, and the fewest and the most wagons its trains have.
     pub engines: &'static [Engine],
     pub wagons: [usize; 2],
-    /// Whether it doubles lines.
+    /// Whether it doubles lines, and whether it betters them.
     pub doubles: bool,
+    pub betters: bool,
 }
 
 impl Default for Plan {
@@ -92,38 +104,39 @@ const FREIGHT: &[Cargo] = &[
 ];
 
 impl Plan {
-    /// Takes whatever pays back soonest.
+    /// Takes whatever pays back soonest, and weighs the ways past the hills for each line.
     pub const ALLROUND: Self = Self {
         name: "allround",
-        gradients: [0.03, MAX_GRADIENT],
-        climb_worth: CLIMB_WORTH,
+        styles: &[Style::ROUND, Style::OVER, Style::THROUGH],
         carries: &Cargo::ALL,
         engines: &Engine::ALL,
         wagons: [2, MAX_WAGONS],
         doubles: true,
+        betters: true,
     };
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::ALLROUND,
+        // One way past the hills on every line.
+        Self {
+            name: "round",
+            styles: &[Style::ROUND],
+            ..Self::ALLROUND
+        },
+        Self {
+            name: "over",
+            styles: &[Style::OVER],
+            ..Self::ALLROUND
+        },
+        Self {
+            name: "through",
+            styles: &[Style::THROUGH],
+            ..Self::ALLROUND
+        },
         // Plays as one did before engines differed and places answered.
         Self {
             name: "plain",
             engines: &[Engine::Tank],
             wagons: [3, 6],
-            ..Self::ALLROUND
-        },
-        // Many cheap lines, as steep as they may be.
-        Self {
-            name: "cheap",
-            gradients: [MAX_GRADIENT, MAX_GRADIENT],
-            climb_worth: 0.0,
-            doubles: false,
-            ..Self::ALLROUND
-        },
-        // Few lines, as gentle as the land allows.
-        Self {
-            name: "gentle",
-            gradients: [0.015, 0.025],
-            climb_worth: 1500.0,
             ..Self::ALLROUND
         },
         Self {
@@ -150,6 +163,16 @@ pub struct Offer {
     pub way: Way,
     pub cargo: Cargo,
     pub fleet: Fleet,
+    /// What it costs to double it once it is busy, trains and all, and what that brings a month.
+    pub doubled: Option<(Money, Money)>,
+}
+
+impl Offer {
+    /// What the line and its trains cost.
+    #[must_use]
+    pub fn price(&self) -> Money {
+        self.way.price + self.fleet.each() * self.fleet.trains as Money
+    }
 }
 
 /// The trains for a line and what they are reckoned to bring.
@@ -160,6 +183,8 @@ pub struct Fleet {
     pub trains: usize,
     /// What the line earns in a month, less steam and what the trains cost.
     pub monthly: Money,
+    /// One of them going there full and back again.
+    pub journey: Journey,
 }
 
 impl Fleet {
@@ -183,6 +208,8 @@ struct Trade {
 }
 
 struct Line {
+    /// The name of the style it was laid in.
+    style: &'static str,
     from: usize,
     to: usize,
     cargo: Cargo,
@@ -198,6 +225,9 @@ struct Line {
     stays_single: bool,
     /// Whether the second track has yet to be laid and signalled.
     is_ordered: bool,
+    /// The month it was last looked at for a better way, and how many it got.
+    looked: u64,
+    bettered: usize,
 }
 
 impl Manager {
@@ -215,19 +245,33 @@ impl Manager {
     pub fn describe(&self) -> String {
         let line = |line: &Line| {
             format!(
-                "{:?} {}-{}: {} of {} trains, {:?} with {}, double {}",
+                "{:?} {}-{} {}: {} of {} trains, {:?} with {}, double {}, bettered {}, reckoned {}",
                 line.cargo,
                 line.from,
                 line.to,
+                line.style,
                 line.trains.len(),
                 line.most,
                 line.fleet.engine,
                 line.fleet.wagons.len(),
                 line.is_double,
+                line.bettered,
+                line.fleet.monthly / POUND,
             )
         };
         let lines: Vec<String> = self.lines.iter().map(line).collect();
         lines.join("; ")
+    }
+
+    /// How many better ways it has laid where trains ran already.
+    #[must_use]
+    pub fn bettered(&self) -> usize {
+        self.lines.iter().map(|line| line.bettered).sum()
+    }
+
+    /// The trains of each line.
+    pub fn trains(&self) -> impl Iterator<Item = &[TrainId]> {
+        self.lines.iter().map(|line| line.trains.as_slice())
     }
 
     /// Looks after the railway. Called every few seconds of the session.
@@ -253,8 +297,14 @@ impl Manager {
         }
         // A second track that soon pays back goes before another line.
         let doubles = self.plan.doubles;
-        if !(doubles && self.double(session, SOON)) && !self.open(session) && doubles {
-            self.double(session, HORIZON);
+        if doubles && self.double(session, SOON) || self.open(session) {
+            return;
+        }
+        if doubles && self.double(session, HORIZON) {
+            return;
+        }
+        if self.plan.betters {
+            self.better(session);
         }
     }
 
@@ -267,9 +317,12 @@ impl Manager {
         locked.sort_by_key(|id| self.turned.get(id).copied().unwrap_or(0));
         for id in locked {
             let turned = self.turned.entry(id).or_insert(0);
-            if *turned < TURNED && session.apply(Command::TurnBack(id)).is_ok() {
+            if *turned < TURNED {
                 *turned += 1;
-                break;
+                if session.apply(Command::TurnBack(id)).is_ok() {
+                    break;
+                }
+                continue;
             }
             if *turned >= TURNED && session.apply(Command::SellTrain(id)).is_ok() {
                 for line in &mut self.lines {
@@ -291,7 +344,13 @@ impl Manager {
             let room = (Wagon::CAPACITY as usize * line.fleet.wagons.len()) as f64;
             let is_piling = waits(line.stops[0]).max(waits(line.stops[1])) > room;
             let count = line.trains.len();
-            let is_wanted = count < line.most && (count < line.fleet.trains.min(2) || is_piling);
+            // People who find a train in their train's way pay less than it costs.
+            let most = if line.cargo == Cargo::Passengers && !line.is_double {
+                line.fleet.trains
+            } else {
+                line.most
+            };
+            let is_wanted = count < most && (count < line.fleet.trains.min(2) || is_piling);
             if is_wanted && session.world.cash > line.fleet.each() + PURSE {
                 let mut stops = line.stops;
                 stops.rotate_left(count % 2);
@@ -351,23 +410,27 @@ impl Manager {
         }
         let ways = self
             .ways
-            .get_or_insert_with(|| Arc::new(survey_ways(session, &self.plan)));
+            .get_or_insert_with(|| Arc::new(survey_ways(session, self.plan.styles)));
         let ways = Arc::clone(ways);
+        // What there is to build changes with the month, and with every line.
+        let now = (session.world.tick / MONTH, self.lines.len(), ways.len());
+        if self.looked == Some(now) {
+            return false;
+        }
         let offers = self.weigh(&session.world, &ways);
-        // A line that earns now is worth more than a better one to save up for.
-        let next = offers.into_iter().find(|offer| {
-            session.world.cash >= offer.way.price + RESERVE && self.is_open(&session.world, offer)
-        });
-        let Some(offer) = next else {
+        let Some(offer) = self.next(&session.world, &offers) else {
+            self.looked = Some(now);
             return false;
         };
+        let offer = offer.clone();
         // Track laid since may be in the way: then another line is looked for.
         let mut trial = session.clone();
         let mut opened = open_way(&mut trial, &offer.way);
         let mut way = offer.way.clone();
         if opened.is_none() {
             trial = session.clone();
-            if let Some(other) = survey_way(session, way.from, way.to, &self.plan) {
+            if let Some(other) = survey_way(session, way.from, way.to, &self.plan.styles[way.style])
+            {
                 opened = open_way(&mut trial, &other);
                 way = other;
             }
@@ -376,13 +439,117 @@ impl Manager {
             && trial.world.cash >= RESERVE - PURSE
         {
             *session = trial;
-            self.lines.push(line(&way, offer, opened));
+            let mut line = line(&way, offer, opened);
+            line.style = self.plan.styles[way.style].name;
+            self.lines.push(line);
             return true;
         }
         // Nothing comes of it: it is not asked for again.
         let is_other = |other: &&Way| (other.from, other.to) != (way.from, way.to);
         self.ways = Some(Arc::new(ways.iter().filter(is_other).cloned().collect()));
         false
+    }
+
+    /// The part of the people of two towns that is left for a line between them where others call.
+    fn part(&self, way: &Way, cargo: Cargo) -> f64 {
+        if cargo != Cargo::Passengers {
+            return 1.0;
+        }
+        let calls = |end: usize| {
+            let lines = self.lines.iter().filter(|line| line.cargo == cargo);
+            lines
+                .filter(|line| [line.from, line.to].contains(&end))
+                .count()
+        };
+        let part = |end| 1.0 / (1 + calls(end)) as f64;
+        (part(way.from) + part(way.to)) / 2.0
+    }
+
+    /// The line to build now: the first of those, up to three one after the other, with which the
+    /// target is met soonest. `None` if there is money to be saved for it first, or if nothing is
+    /// worth building.
+    fn next<'a>(&self, world: &World, offers: &'a [Offer]) -> Option<&'a Offer> {
+        let left = months_left(world);
+        let now = Outlook {
+            month: 0.0,
+            cash: world.cash as f64,
+            profit: world.profit() as f64,
+            income: brings(world).max(0.0),
+        };
+        let target = world.scenario.target as f64;
+        let looked_at = self.look_at(world, offers);
+        let mut best = (now.met(target).min(left), None);
+        let mut open = vec![(now, Vec::<&'a Offer>::new())];
+        while let Some((outlook, chosen)) = open.pop() {
+            for offer in &looked_at {
+                let Some(mut after) = outlook.until(offer.way.price as f64 + RESERVE as f64) else {
+                    continue;
+                };
+                if !self.is_open(world, offer, &chosen) {
+                    continue;
+                }
+                let is_shared = chosen.iter().any(|other| shares(other, offer));
+                after.build(offer, if is_shared { 0.55 } else { 1.0 });
+                let doubles = chosen
+                    .iter()
+                    .chain([offer])
+                    .filter_map(|offer| offer.doubled);
+                let met = after.met_doubling(doubles, target);
+                let mut chosen = chosen.clone();
+                chosen.push(offer);
+                if met < best.0 - 0.01 {
+                    let is_paid = chosen[0].way.price + RESERVE <= world.cash;
+                    best = (met, is_paid.then_some(chosen[0]));
+                }
+                if chosen.len() < 3 && after.month < best.0 {
+                    open.push((after, chosen));
+                }
+            }
+        }
+        best.1
+    }
+
+    /// The offers worth a closer look: every way of the lines that are the best for their price, or
+    /// the best of all, of those that can begin now and of those that wait for another.
+    fn look_at<'a>(&self, world: &World, offers: &'a [Offer]) -> Vec<&'a Offer> {
+        let line = |offer: &Offer| (offer.way.from, offer.way.to, offer.cargo);
+        let brings = |offer: &Offer| offer.fleet.monthly as f64;
+        let ratio = |offer: &Offer| brings(offer) / offer.price() as f64;
+        let mut lines = Vec::new();
+        for (is_open, count, rank) in [
+            (true, 7, &ratio as &dyn Fn(&Offer) -> f64),
+            (true, 4, &brings),
+            (false, 4, &ratio),
+        ] {
+            let mut ranked: Vec<&Offer> = offers
+                .iter()
+                .filter(|o| brings(o) > 0.0 && self.is_open(world, o, &[]) == is_open)
+                .collect();
+            ranked.sort_by(|a, b| rank(b).total_cmp(&rank(a)));
+            let mut found = Vec::new();
+            for offer in ranked {
+                if !found.contains(&line(offer)) {
+                    found.push(line(offer));
+                }
+            }
+            lines.extend(found.into_iter().take(count));
+        }
+        // A way that costs more and brings less than another of the same line is no choice.
+        let gain = |offer: &Offer| offer.doubled.map_or(0, |(_, gain)| gain);
+        let is_worse = |one: &Offer, other: &Offer| {
+            line(one) == line(other)
+                && other.price() <= one.price()
+                && other.fleet.monthly >= one.fleet.monthly
+                && gain(other) >= gain(one)
+        };
+        let mut looked_at: Vec<&Offer> = Vec::new();
+        for offer in offers.iter().filter(|o| lines.contains(&line(o))) {
+            if !looked_at.iter().any(|other| is_worse(offer, other)) {
+                looked_at.retain(|other| !is_worse(other, offer));
+                looked_at.push(offer);
+            }
+        }
+        looked_at
     }
 
     /// What each of `ways` could be built for, the soonest paid back first.
@@ -398,8 +565,8 @@ impl Manager {
                 }
                 let trade = Trade {
                     cargo,
-                    supply: monthly(world, &way.serves, cargo, site),
-                    distance: site.at.distance(other.at),
+                    supply: monthly(world, &way.serves, cargo, site) * self.part(way, cargo),
+                    distance: way.distance,
                     most: way.most(),
                     is_double: false,
                     grows: site.makes().is_some(),
@@ -409,12 +576,14 @@ impl Manager {
                 };
                 let price = (way.price + fleet.each() * fleet.trains as Money) as f64;
                 let worth = fleet.monthly.max(1) as f64;
+                let doubled = self.plan.doubles.then(|| doubled(way, trade, &fleet));
                 offers.push((
                     [price, worth],
                     Offer {
                         way: way.clone(),
                         cargo,
                         fleet,
+                        doubled: doubled.flatten(),
                     },
                 ));
             }
@@ -444,7 +613,10 @@ impl Manager {
     fn double(&mut self, session: &mut Session, within: f64) -> bool {
         let world = &session.world;
         for line in &mut self.lines {
-            if line.is_double || line.stays_single || line.trains.len() < line.most {
+            if line.is_double
+                || line.stays_single
+                || line.trains.len() < line.most.min(line.fleet.trains.max(2))
+            {
                 continue;
             }
             let Some(course) = world.course(line.stops[0].station, line.stops[1].station) else {
@@ -508,28 +680,151 @@ impl Manager {
         false
     }
 
+    /// Lays a better way beside a climb where trains run already, if what it saves them pays for it.
+    fn better(&mut self, session: &mut Session) {
+        let month = session.world.tick / MONTH;
+        let months = months_left(&session.world).min(HORIZON);
+        for line in &mut self.lines {
+            if line.trains.len() < 2 || month < line.looked + BETTERS || line.is_ordered {
+                continue;
+            }
+            line.looked = month;
+            let [from, to] = line.stops.map(|stop| stop.station);
+            let Some(way) = session.world.better(from, to) else {
+                continue;
+            };
+            let saved = way.savings.map_or(0, |savings| savings.monthly) as f64;
+            let is_worth = saved * months > way.price as f64;
+            if is_worth && session.world.cash > way.price + PURSE && way.lay(session).is_ok() {
+                line.bettered += 1;
+                return;
+            }
+        }
+    }
+
     /// Whether there is something to carry on an offered line: an industry has one line for each
     /// cargo, and what it makes of deliveries waits for the line that brings them.
-    fn is_open(&self, world: &World, offer: &Offer) -> bool {
+    /// `first` are lines that are to be built before it.
+    fn is_open(&self, world: &World, offer: &Offer, first: &[&Offer]) -> bool {
         let (from, to) = (offer.way.from, offer.way.to);
-        if self
+        let built = self
             .lines
             .iter()
-            .any(|line| (line.from, line.to) == (from, to))
-        {
+            .map(|line| (line.from, line.to, line.cargo));
+        let first = first.iter().map(|o| (o.way.from, o.way.to, o.cargo));
+        let lines: Vec<(usize, usize, Cargo)> = built.chain(first).collect();
+        if lines.iter().any(|line| (line.0, line.1) == (from, to)) {
             return false;
         }
         let site = &world.sites[from];
         if site.kind == SiteKind::Town {
             return true;
         }
-        let is_taken = |line: &Line| line.from == from && line.cargo == offer.cargo;
-        let feeds = |line: &Line| {
+        let is_taken = |line: &(usize, usize, Cargo)| line.0 == from && line.2 == offer.cargo;
+        let feeds = |line: &(usize, usize, Cargo)| {
             let recipe = site.kind.recipe();
-            line.to == from && recipe.is_some_and(|recipe| recipe.from == line.cargo)
+            line.1 == from && recipe.is_some_and(|recipe| recipe.from == line.2)
         };
-        !self.lines.iter().any(is_taken) && (site.makes().is_some() || self.lines.iter().any(feeds))
+        !lines.iter().any(is_taken) && (site.makes().is_some() || lines.iter().any(feeds))
     }
+}
+
+/// What the company can look forward to.
+#[derive(Clone, Copy)]
+struct Outlook {
+    /// Months from now.
+    month: f64,
+    cash: f64,
+    profit: f64,
+    income: f64,
+}
+
+impl Outlook {
+    fn pass(&mut self, months: f64) {
+        self.month += months;
+        self.cash += self.income * months;
+        self.profit += self.income * months;
+    }
+
+    /// When there is so much money, if that comes.
+    fn until(mut self, money: f64) -> Option<Self> {
+        if self.cash < money {
+            if self.income <= 0.0 {
+                return None;
+            }
+            self.pass((money - self.cash) / self.income);
+        }
+        Some(self)
+    }
+
+    /// Builds a line that brings `share` of what is reckoned.
+    fn build(&mut self, offer: &Offer, share: f64) {
+        self.cash -= offer.price() as f64;
+        let brings = offer.fleet.monthly as f64 * share;
+        // Its trains come one by one.
+        self.profit -= brings * STARTING;
+        self.income += brings;
+    }
+
+    /// The month the profit reaches the target if lines are doubled on the way, as far as that helps.
+    fn met_doubling(self, doubles: impl Iterator<Item = (Money, Money)>, target: f64) -> f64 {
+        let mut doubles: Vec<(Money, Money)> = doubles.collect();
+        doubles.sort_by_key(|(price, gain)| price / gain.max(&1));
+        let mut at = self;
+        let mut best = self.met(target);
+        for (price, gain) in doubles {
+            let Some(mut after) = at.until((price + PURSE) as f64) else {
+                continue;
+            };
+            after.cash -= price as f64;
+            after.profit -= gain as f64 * STARTING;
+            after.income += gain as f64;
+            let met = after.met(target);
+            if met < best {
+                (at, best) = (after, met);
+            }
+        }
+        best
+    }
+
+    /// The month the profit reaches the target.
+    fn met(&self, target: f64) -> f64 {
+        if self.income <= 0.0 {
+            return f64::INFINITY;
+        }
+        self.month + ((target - self.profit) / self.income).max(0.0)
+    }
+}
+
+/// What doubling a way brings that is served by `fleet` until then.
+fn doubled(way: &Way, trade: Trade, fleet: &Fleet) -> Option<(Money, Money)> {
+    if way.most() < 2 {
+        return None;
+    }
+    let trade = Trade {
+        is_double: true,
+        ..trade
+    };
+    let blocks = (2.0 * way.distance / SIGHT) as usize;
+    let track = (way.price as f64 * SECOND) as Money;
+    let more = (way.most()..=(way.most() + MORE).min(blocks)).filter_map(|trains| {
+        let then = reckon(&way.course, trade, fleet.engine, &fleet.wagons, trains)?;
+        let trains = trains.saturating_sub(fleet.trains) as Money;
+        let gain = then.monthly - fleet.monthly;
+        (gain > 0).then_some((track + trains * fleet.each(), gain))
+    });
+    more.max_by_key(|(price, gain)| gain * HORIZON as Money - price)
+}
+
+/// Whether two lines have a town in common, which shares its people out between them.
+fn shares(one: &Offer, other: &Offer) -> bool {
+    let is_people = |offer: &Offer| offer.cargo == Cargo::Passengers;
+    let ends = [other.way.from, other.way.to];
+    is_people(one)
+        && is_people(other)
+        && [one.way.from, one.way.to]
+            .iter()
+            .any(|end| ends.contains(end))
 }
 
 impl Line {
@@ -545,6 +840,54 @@ impl Line {
             grows: world.sites[self.from].makes().is_some(),
         }
     }
+}
+
+/// The trains that suit a line best along `course` between two stations that serve what `serves`
+/// says, what they carry, and whether they carry it from the second to the first. `None` if there is
+/// nothing to carry.
+pub(crate) fn suited(
+    world: &World,
+    course: &Course,
+    serves: &[Vec<(usize, f64)>; 2],
+    distance: f64,
+    most: usize,
+) -> Option<(Cargo, bool, Fleet)> {
+    let mut best: Option<(Cargo, bool, Fleet)> = None;
+    for is_back in [false, true] {
+        let [from, to] = if is_back { [1, 0] } else { [0, 1] };
+        let course = if is_back {
+            course.reversed()
+        } else {
+            course.clone()
+        };
+        for (site, _) in &serves[from] {
+            let site = &world.sites[*site];
+            for cargo in Cargo::ALL {
+                let mut takers = serves[to].iter();
+                let is_taken = takers.any(|(other, _)| world.sites[*other].accepts(cargo));
+                if !site.offers(cargo) || !is_taken || (is_back && cargo == Cargo::Passengers) {
+                    continue;
+                }
+                let trade = Trade {
+                    cargo,
+                    supply: monthly(world, serves, cargo, site),
+                    distance,
+                    most,
+                    is_double: false,
+                    grows: site.makes().is_some(),
+                };
+                let fleet = fit(&course, trade, &Plan::ALLROUND, 0);
+                if let Some(fleet) = fleet
+                    && best
+                        .as_ref()
+                        .is_none_or(|(.., least)| fleet.monthly > least.monthly)
+                {
+                    best = Some((cargo, is_back, fleet));
+                }
+            }
+        }
+    }
+    best
 }
 
 /// What the railway earned in a month of late.
@@ -600,15 +943,20 @@ fn reckon(
     };
     let units = f64::from(Wagon::CAPACITY) * wagons.len() as f64;
     let run = journey.there.seconds + journey.back.seconds;
+    // On two tracks they queue at the stations instead.
     let shared = if trade.is_double {
-        1.0
+        let alone = run + TURNING + ways * units * LOADING;
+        1.0 + (trains as f64 * HEADWAY - alone).max(0.0) / run
     } else {
         SHARED[trains.clamp(1, SHARED.len()) - 1]
     };
     let round = run * shared + TURNING + ways * units * LOADING;
-    let rounds = MONTH_SECONDS * trains as f64 / round;
-    // Some of what waits is lost before the next train comes.
-    let lost = trade.cargo.spoils() / rounds;
+    // Three on a single line run in a bunch: the second one finds few people left.
+    let is_bunched = trade.cargo == Cargo::Passengers && !trade.is_double && trains > 2;
+    let seen = if is_bunched { BUNCHED } else { 1.0 };
+    let rounds = MONTH_SECONDS * trains as f64 * seen / round;
+    // Some of what waits is lost before the next train comes, though not while one stands there.
+    let lost = 0.4 * trade.cargo.spoils() / rounds;
     let kept = (1.0 - libm::exp(-lost)) / lost;
     // The place answers to how much of it is fetched, month by month.
     let (mut supply, mut carried) = (trade.supply, 0.0);
@@ -620,7 +968,18 @@ fn reckon(
             supply = supply.min(trade.supply * MOST);
         }
     }
-    let earned = journey.paid as f64 * carried / (ways * units);
+    // Who waits at a loop comes late, and people pay for that.
+    let load = Wagon::CAPACITY * wagons.len() as u32;
+    let paid = |run: Run| {
+        trade
+            .cargo
+            .payment(load, trade.distance, run.seconds * shared) as f64
+    };
+    let mut each = paid(journey.there);
+    if ways > 1.0 {
+        each = (each + paid(journey.back)) / 2.0;
+    }
+    let earned = each * carried / units;
     let steam = (journey.there.steam + journey.back.steam) as f64 * rounds;
     let upkeep = engine.upkeep() as f64 * trains as f64;
     Some(Fleet {
@@ -628,12 +987,14 @@ fn reckon(
         wagons: wagons.to_vec(),
         trains,
         monthly: (earned - steam - upkeep) as Money,
+        journey,
     })
 }
 
 fn line(way: &Way, offer: Offer, opened: Opened) -> Line {
     let stations: [StationId; 2] = opened.stations.into();
     Line {
+        style: "",
         from: way.from,
         to: way.to,
         cargo: offer.cargo,
@@ -654,6 +1015,8 @@ fn line(way: &Way, offer: Offer, opened: Opened) -> Line {
         is_double: false,
         stays_single: false,
         is_ordered: false,
+        looked: 0,
+        bettered: 0,
     }
 }
 

@@ -738,6 +738,27 @@ impl Stage {
                     }
                 }
             }
+            "survey" => {
+                // The ways from the mine beyond the range to the works.
+                let at = |kind| world.sites.iter().position(|site| site.kind == kind);
+                let ends = [at(SiteKind::Colliery), at(SiteKind::Works)];
+                if let [Some(from), Some(to)] = ends {
+                    let [a, b] = [from, to].map(|index| world.sites[index].at);
+                    let way = b - a;
+                    self.look(
+                        a.midpoint(b),
+                        way.length() * 1.5,
+                        way.y.atan2(way.x) + 1.6,
+                        1.0,
+                    );
+                    self.game.take_tool(Tool::Survey);
+                    self.game.ask_surveyor(a);
+                    self.game.ask_surveyor(b);
+                    for _ in 0..5 {
+                        self.game.survey_on();
+                    }
+                }
+            }
             "compare" => match self.hill {
                 Some(hill) => self.plan_along(&hill),
                 None => println!("no hill worth a tunnel"),
@@ -776,7 +797,7 @@ impl Stage {
     }
 }
 
-const PICTURES: [&str; 24] = [
+const PICTURES: [&str; 25] = [
     "overview",
     "town",
     "forest",
@@ -789,6 +810,7 @@ const PICTURES: [&str; 24] = [
     "train",
     "bridge",
     "build",
+    "survey",
     "title",
     // From here on the main line of `Stage::main_line`.
     "double",
@@ -805,9 +827,9 @@ const PICTURES: [&str; 24] = [
     "cutting",
 ];
 /// The first of the pictures that show the busy main line.
-const MAIN_LINE: usize = 13;
+const MAIN_LINE: usize = 14;
 /// The first of those of the hills.
-const HILLS: usize = 19;
+const HILLS: usize = 20;
 
 /// Writes the pictures into `directory`, or only those `only` names, with commas between, and the game they show as the
 /// client saves it.

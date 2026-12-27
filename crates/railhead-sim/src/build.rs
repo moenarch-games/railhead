@@ -28,6 +28,8 @@ pub const STUB: f64 = 24.0;
 /// The steepest and the most curved track a platform stands on.
 const PLATFORM_GRADIENT: f64 = 0.01;
 const PLATFORM_RADIUS: f64 = 600.0;
+/// The gradient a passing loop may have even where the track beside it is gentler.
+const GENTLE_LOOP: f64 = 0.015;
 /// What a second platform costs.
 pub const PLATFORM_PRICE: Money = 3_500 * POUND;
 /// The share of its price a track, a signal or a train is worth when it is given up, in percent.
@@ -496,7 +498,10 @@ impl<'a> Draft<'a> {
             start: Some(height(*from)),
             end: Some(height(*to)),
         };
-        let survey = survey(self.land, path, MAX_GRADIENT, ends)?;
+        // As gentle as the track beside it, where the land allows that.
+        let gentle = stretch.steepest(self.network()).max(GENTLE_LOOP);
+        let survey = survey(self.land, path.clone(), gentle, ends)
+            .or_else(|_| survey(self.land, path, MAX_GRADIENT, ends))?;
         self.keep_off_sites(&survey)?;
         let shared = [line.at(*from).0, line.at(*to).0];
         let hits = self.network().hits(&survey.path, &shared);

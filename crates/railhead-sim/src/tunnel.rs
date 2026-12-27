@@ -33,10 +33,10 @@ const BORE: f64 = 8.5;
 const DRY: f64 = 1.0;
 
 /// Pounds: for a metre, for a portal with its walls, and for a shaft and each metre of its depth.
-const METRE: f64 = 240.0;
-const PORTAL_PRICE: f64 = 4_500.0;
+const METRE: f64 = 120.0;
+const PORTAL_PRICE: f64 = 3_000.0;
 const SHAFT: f64 = 600.0;
-const SHAFT_METRE: f64 = 60.0;
+const SHAFT_METRE: f64 = 40.0;
 /// The share of the price of a metre and of the portals that a second bore beside the first needs:
 /// the shafts are there, and the ground is known.
 const SECOND_METRE: f64 = 0.85;

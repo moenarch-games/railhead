@@ -3,7 +3,7 @@
 //! third argument is how many play at once; plans named after it play alone.
 use std::sync::Arc;
 
-use railhead_sim::autoplay::{Manager, Plan, Way, survey_ways};
+use railhead_sim::autoplay::{Manager, Plan, Style, Way, survey_ways};
 use railhead_sim::cargo::Cargo;
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::{Outcome, Scenario};
@@ -12,7 +12,7 @@ use railhead_sim::train::Engine;
 use railhead_sim::world::{MONTH, World};
 
 /// The figures of a game, each summed up over all games of a plan.
-const FIGURES: [&str; 20] = [
+const FIGURES: [&str; 22] = [
     "lines",
     "trains",
     "months idle",
@@ -33,6 +33,8 @@ const FIGURES: [&str; 20] = [
     "wagons",
     "grown",
     "shrunk",
+    "past the range",
+    "bettered",
 ];
 
 struct Played {
@@ -42,7 +44,7 @@ struct Played {
     earned: [f64; Cargo::ALL.len()],
 }
 
-fn figures(world: &World, idle: f64) -> [f64; FIGURES.len()] {
+fn figures(world: &World, idle: f64, bettered: usize) -> [f64; FIGURES.len()] {
     let segments = || world.network.segments.values();
     let of = |test: bool| f64::from(u8::from(test));
     let (mut out, mut waited, mut carried) = (0.0, 0.0, 0.0);
@@ -89,31 +91,43 @@ fn figures(world: &World, idle: f64) -> [f64; FIGURES.len()] {
         wagons / world.trains.len().max(1) as f64,
         sites(&|custom| custom > 1.1),
         sites(&|custom| custom < 0.95),
+        of(world.stations.values().any(|station| {
+            let range = world.land.range();
+            range.is_some_and(|range| range.place(station.at).1 > 0.0)
+        })),
+        bettered as f64,
     ]
 }
 
-/// The lines there are on a map for a plan's way of laying them. Surveying them takes most of a
-/// game's time, so they are kept in `target/surveys`; what a survey depends on besides the seed is
-/// in the name, except the prices and rules of building: clear the directory after changing those.
+/// The lines there are on a map in the styles of a plan. Surveying them takes most of a game's time,
+/// so they are kept in `target/surveys`, by seed and style: clear the directory after changing the
+/// prices and rules of building, or the maps.
 fn ways(session: &Session, plan: &Plan) -> Arc<Vec<Way>> {
-    let [first, second] = plan.gradients.map(|gradient| (gradient * 1000.0) as u32);
-    let name = format!(
-        "target/surveys/{}-{first}-{second}-{}.json",
-        session.world.seed, plan.climb_worth
-    );
+    let mut ways = Vec::new();
+    for (index, style) in plan.styles.iter().enumerate() {
+        for mut way in known_ways(session, style) {
+            way.style = index;
+            ways.push(way);
+        }
+    }
+    Arc::new(ways)
+}
+
+fn known_ways(session: &Session, style: &Style) -> Vec<Way> {
+    let name = format!("target/surveys/{}-{}.json", session.world.seed, style.name);
     if let Some(ways) = std::fs::read(&name)
         .ok()
         .and_then(|text| serde_json::from_slice(&text).ok())
     {
-        return Arc::new(ways);
+        return ways;
     }
-    let ways = survey_ways(session, plan);
+    let ways = survey_ways(session, std::slice::from_ref(style));
     std::fs::create_dir_all("target/surveys").expect("target can be written");
     // Another worker may write the same one.
     let fresh = format!("{name}.{:?}", std::thread::current().id());
     std::fs::write(&fresh, serde_json::to_vec(&ways).expect("plain data")).expect("written");
     std::fs::rename(fresh, name).expect("renamed");
-    Arc::new(ways)
+    ways
 }
 
 fn play(seed: u64, plan: Plan) -> Played {
@@ -134,7 +148,7 @@ fn play(seed: u64, plan: Plan) -> Played {
     Played {
         won: world.outcome == Outcome::Won,
         month: world.tick / MONTH,
-        figures: figures(world, idle),
+        figures: figures(world, idle, manager.bettered()),
         earned: Cargo::ALL.map(|cargo| {
             let all = world.books.iter().map(|year| year.earned[cargo.index()]);
             all.sum::<i64>() as f64 / POUND as f64 / 1000.0
@@ -151,8 +165,9 @@ fn main() {
     let (first, last, threads) = (number(0, 1), number(1, 40), number(2, 4));
     let named = |plan: &Plan| arguments.len() < 4 || arguments[3..].iter().any(|n| n == plan.name);
     let plans: Vec<Plan> = Plan::ALL.into_iter().filter(named).collect();
-    let games: Vec<(u64, usize)> = (first..=last)
-        .flat_map(|seed| (0..plans.len()).map(move |plan| (seed, plan)))
+    // One plan after the other, so that no two workers survey the same map at once.
+    let games: Vec<(u64, usize)> = (0..plans.len())
+        .flat_map(|plan| (first..=last).map(move |seed| (seed, plan)))
         .collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut played: Vec<((u64, usize), Played)> = std::thread::scope(|scope| {

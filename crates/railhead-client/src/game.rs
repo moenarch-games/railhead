@@ -9,9 +9,11 @@ use railhead_sim::double::Crossover;
 use railhead_sim::geometry::{perp, turned};
 use railhead_sim::places::SiteKind;
 use railhead_sim::replay::Session;
+use railhead_sim::savings::Savings;
 use railhead_sim::scenario::{Outcome, Scenario};
 use railhead_sim::signal::{Post, SignalKind};
 use railhead_sim::survey::{MAX_EARTH, Money, POUND, Refusal};
+use railhead_sim::surveyor::End;
 use railhead_sim::track::{Network, Segment, SegmentId, Spot, StationId, TrainId};
 use railhead_sim::traffic::Bore;
 use railhead_sim::train::{
@@ -23,6 +25,7 @@ use railhead_sim::world::{Event, REACH};
 use crate::camera::Camera;
 use crate::controls::Controls;
 use crate::store;
+use crate::surveyor::Enquiry;
 use crate::traffic;
 use crate::tunnels::{course_of, course_planned};
 use crate::ui::{BRASS, GREEN, PAPER, RED};
@@ -31,7 +34,7 @@ use crate::view::{Mark, signal_place};
 /// The speeds the game can run at; the first is the pause.
 pub const SPEEDS: [u32; 4] = [0, 1, 3, 8];
 /// The gradient limits the surveyor can be given.
-pub const GRADIENTS: [f64; 4] = [0.01, 0.02, 0.03, 0.04];
+pub const GRADIENTS: [f64; 5] = [0.01, 0.02, 0.03, 0.04, 0.06];
 /// Ticks one frame may catch up with; a slower machine runs a slower game.
 const MOST_TICKS: u32 = 24;
 /// How much of a line gets its second track where not all of it does, and how far apart signals
@@ -52,6 +55,8 @@ const SAVE_EVERY: f64 = 15.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Look,
+    /// Asks for the ways between two places.
+    Survey,
     Track,
     Station,
     Loop,
@@ -169,6 +174,11 @@ pub struct Game {
     pub dear: Option<Plan>,
     /// What the planned tunnel saves, once the pointer rests.
     pub compared: Option<Comparison>,
+    /// What the planned track saves the trains there are, once the pointer rests.
+    pub saves: Option<Savings>,
+    /// Where the surveyor is to begin, and what it was asked.
+    pub from: Option<End>,
+    pub enquiry: Option<Enquiry>,
     /// The train the camera goes along with.
     pub follow: Option<TrainId>,
     pub notices: Vec<Notice>,
@@ -211,6 +221,9 @@ impl Game {
             plan: None,
             dear: None,
             compared: None,
+            saves: None,
+            from: None,
+            enquiry: None,
             follow: None,
             notices: Vec::new(),
             floating: Vec::new(),
@@ -292,6 +305,8 @@ impl Game {
     pub fn take_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.start = None;
+        self.from = None;
+        self.enquiry = None;
         self.plan = None;
         if tool != Tool::Look {
             self.chosen = None;
@@ -316,6 +331,7 @@ impl Game {
             floating.age += seconds as f32;
         }
         self.floating.retain(|floating| floating.age < 2.5);
+        self.survey_on();
         let ended = self.session.world.outcome != Outcome::Open && !self.acknowledged;
         if self.page != Page::Play || ended || self.speed == 0 {
             return 0.0;
@@ -520,6 +536,7 @@ impl Game {
             return;
         }
         for (action, tool) in [
+            ("survey", Tool::Survey),
             ("track", Tool::Track),
             ("station", Tool::Station),
             ("loop", Tool::Loop),
@@ -614,7 +631,10 @@ impl Game {
 
     /// Drops what was begun: first the piece of track, then the tool, then what is chosen.
     fn step_back(&mut self) {
-        if self.start.take().is_none() {
+        if self.start.take().is_none()
+            && self.from.take().is_none()
+            && self.enquiry.take().is_none()
+        {
             if self.tool == Tool::Look {
                 self.chosen = None;
                 self.route = None;
@@ -671,6 +691,12 @@ impl Game {
             }
             return;
         }
+        if self.tool == Tool::Survey {
+            if pointer.click {
+                self.ask_surveyor(at);
+            }
+            return;
+        }
         let command = self.intent(at);
         let before = self.plan.take().map(|(command, _)| command);
         self.plan = command.map(|command| {
@@ -699,14 +725,21 @@ impl Game {
         let Some((command, plan)) = &self.plan else {
             self.dear = None;
             self.compared = None;
+            self.saves = None;
             return;
         };
         let is_dear = matches!(plan, Err(Refusal::TooExpensive { .. }));
         self.dear = is_dear.then(|| world.survey(command).ok()).flatten();
         if before != Some(command) {
             self.compared = None;
-        } else if self.compared.is_none() {
+            self.saves = None;
+        } else if self.compared.is_none() && self.saves.is_none() {
             self.compared = world.compare(command);
+            let is_track = matches!(command, Command::LayTrack { .. });
+            let plan = plan.as_ref().ok().or(self.dear.as_ref());
+            self.saves = plan
+                .filter(|_| is_track)
+                .and_then(|plan| world.savings(plan));
         }
     }
 
@@ -745,7 +778,7 @@ impl Game {
     /// The command a click at `at` would give with the tool in hand.
     fn intent(&self, at: DVec2) -> Option<Command> {
         match self.tool {
-            Tool::Look => None,
+            Tool::Look | Tool::Survey => None,
             Tool::Track => Some(Command::LayTrack {
                 from: self.start?,
                 to: self.anchor(at),
@@ -1027,6 +1060,10 @@ impl Game {
         self.plan.as_ref()?.1.as_ref().ok()
     }
 
+    fn asked(&self) -> impl Iterator<Item = End> {
+        self.enquiry.iter().flat_map(|enquiry| enquiry.ends)
+    }
+
     /// Whether the blocks are shown on the track.
     #[must_use]
     pub fn shows_blocks(&self) -> bool {
@@ -1064,6 +1101,12 @@ impl Game {
         }
         if let Some(at) = self.start.and_then(|start| self.place(start)) {
             marks.push(ring(at, 9.0, 1.6, BRASS));
+        }
+        for end in self.from.into_iter().chain(self.asked()) {
+            marks.extend(self.end_at(end).map(|at| ring(at, 60.0, 2.4, BRASS)));
+        }
+        if let Some(enquiry) = &self.enquiry {
+            marks.extend(enquiry.marks(world));
         }
         match &self.plan {
             Some((command, Ok(plan))) => {

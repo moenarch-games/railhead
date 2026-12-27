@@ -15,7 +15,7 @@ use railhead_sim::signal::SignalKind;
 use railhead_sim::survey::{MAX_EARTH, Survey};
 use railhead_sim::track::{StationId, TrainId};
 use railhead_sim::traffic::{Aspect, Bore, Month, sum};
-use railhead_sim::train::{Doing, Engine, MAX_WAGONS, Stop, Train, Trip, price_of};
+use railhead_sim::train::{Doing, Engine, MAX_WAGONS, Stop, Train, Trip, hauls, price_of};
 use railhead_sim::tunnel::Through;
 use railhead_sim::world::{REACH, World};
 
@@ -25,6 +25,7 @@ use crate::game::{
     pounds,
 };
 use crate::store::Options;
+use crate::surveyor;
 use crate::traffic::{self, status};
 use crate::ui::{Align, Area, BRASS, FADED, GREEN, INK, PAPER, RED, Ui};
 
@@ -47,11 +48,12 @@ pub fn draw(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Opt
             let first = ui.items.len();
             top(ui, game, controls);
             tools(ui, game, controls);
+            surveyor::panel(ui, game);
             chosen(ui, game);
             trains(ui, game);
             if game.traffic && game.chosen.is_none() {
                 traffic_panel(ui, game);
-            } else if options.hints() {
+            } else if options.hints() && game.enquiry.is_none() {
                 first_steps(ui, game, options);
             }
             end(ui, game);
@@ -127,6 +129,7 @@ fn top(ui: &mut Ui, game: &mut Game, controls: &Controls) {
 fn tools(ui: &mut Ui, game: &mut Game, controls: &Controls) {
     let entries = [
         (Tool::Look, "Look", "cancel"),
+        (Tool::Survey, "Surveyor", "survey"),
         (Tool::Track, "Track", "track"),
         (Tool::Station, "Station", "station"),
         (Tool::Loop, "Loop", "loop"),
@@ -135,7 +138,7 @@ fn tools(ui: &mut Ui, game: &mut Game, controls: &Controls) {
         (Tool::Signal, "Signal", "signal"),
         (Tool::Remove, "Take up", "remove"),
     ];
-    let widths = [58.0, 76.0, 88.0, 72.0, 122.0, 106.0, 82.0, 92.0];
+    let widths = [58.0, 102.0, 76.0, 88.0, 72.0, 122.0, 106.0, 82.0, 92.0];
     let total: f32 = widths.iter().map(|width| width + 6.0).sum::<f32>() + 10.0;
     let mut bar = Area::new((ui.size.x - total) / 2.0, ui.size.y - 58.0, total, 48.0);
     ui.panel(bar);
@@ -156,6 +159,11 @@ fn tools(ui: &mut Ui, game: &mut Game, controls: &Controls) {
             "Click the stations the train shall call at, in order.".to_string()
         }
         (Tool::Look, _) => return,
+        (Tool::Survey, _) => match game.from {
+            None => "Click a station or a place, then another: the surveyor shows the ways round, over and through the hills.",
+            Some(_) => "Click where the line is to go. Where trains run already it looks for a better way.",
+        }
+        .to_string(),
         (Tool::Track, None) => {
             "Click where the track begins: a track's end, anywhere along a track, or open ground."
                 .to_string()
@@ -395,6 +403,13 @@ fn beside_pointer(ui: &mut Ui, game: &Game) {
     if let Some(compared) = &game.compared {
         lines.extend(compared_lines(compared));
     }
+    if let Some(savings) = &game.saves {
+        let price = game
+            .planned()
+            .or(game.dear.as_ref())
+            .map_or(0, |plan| plan.price);
+        lines.push(surveyor::saved(savings, price));
+    }
     if let Command::BuildStation(site) = command {
         let world = &game.session.world;
         let at = match site {
@@ -436,6 +451,14 @@ fn track_lines(surveys: &[Survey]) -> Vec<(String, u32)> {
     let length: f64 = surveys.iter().map(|survey| survey.path.length()).sum();
     let steepest = most(|survey| survey.profile.steepest()) * 100.0;
     lines.push((format!("{length:.0} m, climbs up to {steepest:.1}%"), PAPER));
+    if steepest >= 1.0 {
+        let pulls = Engine::ALL.map(|engine| {
+            let name = engine.name().replace(" engine", "").to_lowercase();
+            format!("{name} {}", hauls(engine, steepest / 100.0))
+        });
+        let text = format!("Full wagons an engine gets up it: {}", pulls.join(", "));
+        lines.push((text, FADED));
+    }
     let radii = surveys.iter().map(|survey| survey.path.tightest_radius());
     let radius = radii.fold(f64::INFINITY, f64::min);
     if radius < 600.0 {
@@ -924,6 +947,10 @@ fn chosen(ui: &mut Ui, game: &mut Game) {
             if let Some((cargo, amount)) = site.makes() {
                 let sends = format!("Sends {amount:.0} {} a month", lower(cargo));
                 lines.push((sends, PAPER));
+            }
+            if site.rich > 1.05 {
+                let text = format!("Rich: {:.1} times what others send", site.rich);
+                lines.push((text, BRASS));
             }
             lines.extend(service_lines(site));
             match site.kind.recipe() {
@@ -1497,10 +1524,10 @@ fn first_steps(ui: &mut Ui, game: &Game, options: &mut Options) {
     };
     let joined = world.trains.values().any(|train| train.route.len() >= 2);
     let steps = [
-        ("Build a station (B) by the iron mine", serves(true)),
-        ("Build another by the ironworks", serves(false)),
+        ("Ask the surveyor (P), or build a station (B)", serves(true)),
+        ("Join the iron mine and the ironworks", serves(false)),
         (
-            "Join them with track (T), piece by piece",
+            "By hand: track (T), piece by piece",
             world.network.segments.len() > world.stations.len() && world.stations.len() > 1,
         ),
         ("Click a station and buy a train", !world.trains.is_empty()),
@@ -1665,13 +1692,16 @@ fn help(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options
         "Steep track costs less to build but burns steam on every trip and slows a heavy train. A goods".into(),
         "engine climbs with a long train; an express needs straight, gentle track to earn its price.".into(),
         "A bridge goes from bank to bank in one piece; it costs more the longer and higher it is.".into(),
-        "Where a hill is too high for a cutting the track goes under it, if that pays: a tunnel is dear,".into(),
-        "but a line through a hill is shorter and flatter than one round it. You can ask for one.".into(),
+        "A hill too high for a cutting is bored through, if that pays: dear, but shorter and flatter.".into(),
+        "A range crosses the map; beyond it wait a rich colliery and a crowded town. Round, over or through?".into(),
+        format!(
+            "{} asks the surveyor for the ways between two places, or for a better one where trains run.",
+            key("survey")
+        ),
         "Two trains never share a piece of track. On a single line they meet at stations and loops.".into(),
         "A second track gives each way its own, for a place that outgrew its line. Signals divide it: trains".into(),
         "follow each other, one to a block. A signal faces one way and closes the track to the other.".into(),
-        "Before a junction, a crossing or a station use a junction signal: it holds a train back until".into(),
-        "it can also leave the block, so that it never stands in the way of others.".into(),
+        "Before a junction use a junction signal: it holds a train until it can also leave the block.".into(),
         String::new(),
         "Drag the map to move it, drag with the right button to turn it, scroll to come nearer.".into(),
         format!(

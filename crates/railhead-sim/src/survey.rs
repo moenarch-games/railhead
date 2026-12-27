@@ -16,7 +16,7 @@ pub type Money = i64;
 pub const POUND: Money = 100;
 
 /// The steepest gradient any track may have.
-pub const MAX_GRADIENT: f64 = 0.04;
+pub const MAX_GRADIENT: f64 = 0.06;
 /// The gentlest gradient a player can ask the surveyor to keep to.
 pub const MIN_GRADIENT: f64 = 0.005;
 /// The tightest curve, as a radius in metres.

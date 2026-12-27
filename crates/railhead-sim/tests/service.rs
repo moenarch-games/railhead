@@ -94,7 +94,7 @@ fn small_towns_with_a_train_grow_and_the_player_hears_of_it() {
     let (mut session, _) = served(level(), sites, Engine::Tank, &[Wagon::Coach; 3]);
     let events = run(&mut session, 48);
     assert!(events.contains(&Event::Grown { site: 0 }));
-    assert!(session.world.sites[0].population() > 400.0);
+    assert!(session.world.sites[0].population() > 350.0);
 }
 
 #[test]

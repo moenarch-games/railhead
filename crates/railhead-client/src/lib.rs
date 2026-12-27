@@ -14,6 +14,7 @@ mod models;
 mod sound;
 mod stand;
 mod store;
+mod surveyor;
 mod traffic;
 mod tunnels;
 mod ui;

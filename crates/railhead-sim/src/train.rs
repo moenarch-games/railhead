@@ -21,7 +21,6 @@ pub const MAX_WAGONS: usize = 8;
 pub const ENGINE_LENGTH: f64 = 22.0;
 pub const WAGON_LENGTH: f64 = 14.0;
 
-const WAGON_MASS: f64 = 7_000.0;
 /// What a train resists on the level, as a slope.
 const ROLLING: f64 = 0.004;
 /// A train that is too heavy for its climb still creeps.
@@ -31,6 +30,9 @@ pub(crate) const BRAKING: f64 = 0.55;
 const SWAY: f64 = 1.1;
 /// Where a train stops short of the end of a platform.
 const PLATFORM_END: f64 = 7.0;
+
+/// How much more coal an engine burns for the same work when it pulls as hard as it can.
+const WASTE: f64 = 2.0;
 
 /// A kind of engine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -55,7 +57,7 @@ struct Build {
     power: f64,
     grip: f64,
     top_speed: f64,
-    /// Pounds for the coal that does a megajoule of work.
+    /// Pounds for the coal that does a megajoule of work, if it hardly strains.
     burns: f64,
 }
 
@@ -72,7 +74,7 @@ impl Engine {
                 power: 430_000.0,
                 grip: 88_000.0,
                 top_speed: 22.0,
-                burns: 30.0,
+                burns: 17.0,
             },
             Self::Goods => Build {
                 name: "Goods engine",
@@ -80,9 +82,9 @@ impl Engine {
                 upkeep: 190 * POUND,
                 mass: 62_000.0,
                 power: 750_000.0,
-                grip: 165_000.0,
+                grip: 120_000.0,
                 top_speed: 15.0,
-                burns: 24.0,
+                burns: 14.0,
             },
             Self::Express => Build {
                 name: "Express engine",
@@ -92,7 +94,7 @@ impl Engine {
                 power: 800_000.0,
                 grip: 98_000.0,
                 top_speed: 32.0,
-                burns: 36.0,
+                burns: 20.0,
             },
         }
     }
@@ -113,9 +115,12 @@ impl Engine {
         self.build().upkeep
     }
 
-    /// What the coal for so many joules of work costs, in money.
-    pub(crate) fn steam_price(self, joules: f64) -> f64 {
-        joules * 1e-6 * self.build().burns * POUND as f64
+    /// What the coal costs, in money, for pulling with `force` newtons over so many metres. An engine
+    /// that strains wastes steam: at the limit of its grip it burns [`WASTE`] times as much more.
+    pub(crate) fn steam_price(self, force: f64, metres: f64) -> f64 {
+        let Build { grip, burns, .. } = self.build();
+        let strain = force / grip;
+        force * metres * 1e-6 * burns * (1.0 + WASTE * strain * strain) * POUND as f64
     }
 
     /// What it pulls at `speed`, in newtons.
@@ -136,6 +141,19 @@ impl Engine {
     pub fn strain(self, mass: f64, slope: f64) -> f64 {
         resistance(mass, slope, 0.0) / self.build().grip
     }
+}
+
+/// The most wagons full of the heaviest cargo that `engine` gets up a `slope` without creeping.
+#[must_use]
+pub fn hauls(engine: Engine, slope: f64) -> usize {
+    let heaviest = Cargo::ALL
+        .into_iter()
+        .max_by(|a, b| a.mass().total_cmp(&b.mass()));
+    let gets_up = |count: &usize| {
+        let wagons = vec![Wagon::Hopper; *count];
+        engine.strain(mass_of(engine, &wagons, heaviest), slope) < 0.95
+    };
+    (1..=MAX_WAGONS).rev().find(gets_up).unwrap_or(0)
 }
 
 /// What a train of `mass` resists on a `slope` at `speed`, in newtons.
@@ -292,7 +310,8 @@ pub fn mass_of(engine: Engine, wagons: &[Wagon], cargo: Option<Cargo>) -> f64 {
     let load = cargo.map_or(0.0, |cargo| {
         f64::from(Wagon::CAPACITY) * cargo.mass() * 1000.0
     });
-    engine.build().mass + (WAGON_MASS + load) * wagons.len() as f64
+    let empty: f64 = wagons.iter().map(|wagon| wagon.mass()).sum();
+    engine.build().mass + empty + load * wagons.len() as f64
 }
 
 impl Train {
@@ -309,7 +328,7 @@ impl Train {
             .flatten()
             .map(|load| f64::from(load.units) * load.cargo.mass() * 1000.0)
             .sum();
-        self.engine.build().mass + WAGON_MASS * self.wagons.len() as f64 + cargo
+        mass_of(self.engine, &self.wagons, None) + cargo
     }
 
     /// Its engine and wagons, those that are ordered if any are.
@@ -426,7 +445,7 @@ impl Train {
             let creep = before.min(CREEP) + 0.02;
             self.speed = free.max(creep).min(allowed);
             let force = ((self.speed - before) / DT * mass + resistance).clamp(0.0, pull);
-            steam = self.engine.steam_price(force * self.speed * DT);
+            steam = self.engine.steam_price(force, self.speed * DT);
         }
         self.front += (self.speed * DT).min(left);
         self.release(network, id);
