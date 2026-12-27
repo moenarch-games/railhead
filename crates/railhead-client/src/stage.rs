@@ -6,6 +6,7 @@ use std::time::Instant;
 use glam::{DVec2, DVec3, Vec2};
 use railhead_sim::autoplay::Manager;
 use railhead_sim::cargo::Wagon;
+use railhead_sim::charter::{Kind, Tally};
 use railhead_sim::command::{Anchor, Command, Course, StationSite};
 use railhead_sim::crossing::Crossing;
 use railhead_sim::geometry::turned;
@@ -579,6 +580,12 @@ impl Stage {
                 self.game.looked_at = Some(1);
             }
             "charter" => {
+                // As if the company had been founded for the pit.
+                if let Some(charter) = world.charter_of(Kind::Pit) {
+                    let world = &mut self.game.session.world;
+                    world.scenario.charter = charter;
+                    world.tally = Tally::of(charter);
+                }
                 self.game.shows_charter = true;
                 self.look(DVec2::ZERO, 1_700.0, 0.45, 0.9);
             }

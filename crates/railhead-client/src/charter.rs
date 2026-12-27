@@ -10,7 +10,7 @@ use railhead_sim::places::Site;
 use railhead_sim::scenario::FIRST_YEAR;
 use railhead_sim::survey::POUND;
 use railhead_sim::train::Trip;
-use railhead_sim::world::World;
+use railhead_sim::world::{MONTH, World};
 use web_time::Instant;
 
 use crate::game::{Chosen, Game, MONTHS, Page, Tool, pounds};
@@ -167,6 +167,10 @@ pub fn course(world: &World) -> (String, u32) {
     match standing.ahead {
         Some(months) if months <= world.months_left() as f64 => {
             (format!("on course for {}", month_in(world, months)), GREEN)
+        }
+        // One line pays little in its first months, whatever becomes of it.
+        _ if !world.trains.is_empty() && world.tick < 12 * MONTH => {
+            ("too early to tell".into(), BRASS)
         }
         Some(months) if months < 600.0 => (
             format!("too slow: {} at this pace", month_in(world, months)),
@@ -335,7 +339,7 @@ fn wrap(ui: &Ui, text: &str, size: f32, width: f32) -> Vec<String> {
 
 /// The page where the company gets its charter: the map, and the offers below it.
 pub fn choose(ui: &mut Ui, game: &mut Game) {
-    const CARD: Vec2 = Vec2::new(322.0, 226.0);
+    const CARD: Vec2 = Vec2::new(322.0, 206.0);
     let world = &game.session.world;
     // The places stay where they are while the offers come in.
     let count = OFFERED as f32;
@@ -371,7 +375,7 @@ pub fn choose(ui: &mut Ui, game: &mut Game) {
         let mut card = card.inset(12.0);
         ui.text(card.row(28.0), charter.name(), 20.0, BRASS, Align::Left);
         let asks = wrap(ui, &asks(world, charter), 15.0, CARD.x - 26.0);
-        let mut text = card.row(3.0 * LINE + 6.0);
+        let mut text = card.row(2.0 * LINE + 6.0);
         for line in asks {
             ui.text(text.row(LINE), &line, 15.0, PAPER, Align::Left);
         }

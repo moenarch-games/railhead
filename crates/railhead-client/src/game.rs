@@ -22,7 +22,7 @@ use railhead_sim::train::{
 use railhead_sim::tunnel::Through;
 use railhead_sim::world::{Event, REACH};
 
-use crate::camera::Camera;
+use crate::camera::{Camera, FIELD};
 use crate::charter;
 use crate::controls::Controls;
 use crate::store;
@@ -287,8 +287,7 @@ impl Game {
         self.page = Page::Charter;
         self.looked_at = None;
         self.charters.begin();
-        self.camera = Camera::over(DVec2::new(0.0, 350.0), 3_300.0);
-        self.camera.pitch = 1.05;
+        self.camera = whole_look(&self.session);
     }
 
     /// Founds the company under the charter that was picked.
@@ -1362,6 +1361,43 @@ fn first_look(session: &Session) -> Camera {
         }
         _ => Camera::over(DVec2::ZERO, 1_700.0),
     }
+}
+
+/// Looks at every place at once, above the panel with the charters, from no farther than that takes.
+fn whole_look(session: &Session) -> Camera {
+    const SIZE: Vec2 = Vec2::new(1280.0, 720.0);
+    let world = &session.world;
+    let ground = |at: DVec2| DVec3::new(at.x, world.land.height(at), at.y);
+    let sum: DVec2 = world.sites.iter().map(|site| site.at).sum();
+    let middle = sum / world.sites.len().max(1) as f64;
+    let mut camera = Camera::over(middle, 0.0);
+    for distance in (15..90).map(|step| f64::from(step) * 100.0) {
+        for turn in 0..16 {
+            camera = Camera::over(middle, distance);
+            camera.pitch = 1.15;
+            camera.yaw = f64::from(turn) * std::f64::consts::PI / 8.0;
+            camera.settle(&world.land, 10.0);
+            let shown = |camera: &Camera| {
+                let sites = world.sites.iter();
+                let shown = sites.filter_map(|site| camera.project(ground(site.at), SIZE));
+                shown.fold((SIZE, Vec2::ZERO), |(least, most), at| {
+                    (least.min(at), most.max(at))
+                })
+            };
+            // Moved so that they lie in the middle of what the panel leaves free.
+            let (least, most) = shown(&camera);
+            let metres = distance * f64::from((FIELD / 2.0).tan()) * 2.0 / f64::from(SIZE.y);
+            let off = (least + most) / 2.0 - Vec2::new(SIZE.x / 2.0, 245.0);
+            camera.pan(DVec2::new(f64::from(off.x), -f64::from(off.y)) * metres);
+            camera.settle(&world.land, 10.0);
+            let (least, most) = shown(&camera);
+            let is_free = least.x > 70.0 && most.x < SIZE.x - 70.0;
+            if is_free && least.y > 50.0 && most.y < 440.0 {
+                return camera;
+            }
+        }
+    }
+    camera
 }
 
 /// `money` in whole pounds, as `£12,345`.

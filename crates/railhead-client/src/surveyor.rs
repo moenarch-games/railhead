@@ -271,7 +271,7 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
     let plain = |text: String| Some((text, PAPER));
     let some = |metres: f64| (metres >= 1.0).then(|| (format!("{metres:.0} m"), BRASS));
     let journey = |column: &Column| column.service.map(|service| service.fleet.journey);
-    vec![
+    let mut rows = vec![
         row("Price", &|c| Some((pounds(c.price?), GREEN))),
         row("Whole line", &|c| plain(format!("{:.0} m", c.length))),
         row("Climb and back", &|c| plain(format!("{:.0} m", c.climb))),
@@ -304,7 +304,7 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
                 Aid::TooSlow(speed) => (format!("{speed:.0} km/h: slow"), RED),
             })
         }),
-        row("with", &|c| {
+        row("Trains for it", &|c| {
             let Aid::Carries(fleet) = c.service?.aid.as_ref()? else {
                 return None;
             };
@@ -314,7 +314,13 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
         row("Brings a month", &|c| {
             Some((pounds(c.service?.fleet.monthly), GREEN))
         }),
-    ]
+    ];
+    // Only a way that has something to do with the charter is held against it.
+    let aids = |column: &Column| column.service.is_some_and(|service| service.aid.is_some());
+    if !columns.iter().flatten().any(aids) {
+        rows.retain(|row| !["For the charter", "Trains for it"].contains(&row.label));
+    }
+    rows
 }
 
 /// What the surveyor has to say, beside the map.

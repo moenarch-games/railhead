@@ -91,7 +91,7 @@ try {
     // The charters, the first of which is taken.
     await page.mouse.move(640, 600);
     await picture("charters");
-    await click(306, 659);
+    await click(306, 668);
     await picture("play");
     // What it asks, by a click on the goal at the top.
     await click(400, 33);

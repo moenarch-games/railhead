@@ -220,7 +220,7 @@ impl Tally {
         let ahead = if done >= asked {
             Some(0.0)
         } else {
-            (pace > 0.0).then(|| (asked - done) / pace)
+            (pace > 0.0).then_some((asked - done) / pace)
         };
         Standing {
             done,
