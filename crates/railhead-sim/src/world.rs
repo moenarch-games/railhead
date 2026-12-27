@@ -123,7 +123,7 @@ pub enum Event {
     Grown {
         site: usize,
     },
-    /// Less than half of what a place sends is fetched, and it begins to send less.
+    /// Too little of what a place sends is fetched, and it begins to send less.
     Neglected {
         site: usize,
     },

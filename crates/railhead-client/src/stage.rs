@@ -102,10 +102,12 @@ fn clicks(session: &Session) -> (serde_json::Value, Session) {
         point(game, found[1], true);
         Some(found.map(|at| at.to_array()))
     };
-    // Builds with `tool` at the first place it can.
+    // Builds with `tool` at the nearest place it can: far away a pixel is many metres.
     let build = |game: &mut Game, tool: Tool| {
         game.take_tool(tool);
-        let found = places(5).find(|at| {
+        let mut near: Vec<Vec2> = places(5).collect();
+        near.reverse();
+        let found = near.into_iter().find(|at| {
             point(game, *at, false);
             game.planned().is_some_and(|plan| plan.price > 0)
         })?;
@@ -131,6 +133,8 @@ fn clicks(session: &Session) -> (serde_json::Value, Session) {
     let track = track(&mut game, &[Vec2::X * 150.0], |_, survey| {
         survey.bridges.is_empty()
     });
+    // The check asks for a part of the line, not for all of it.
+    game.settings.whole = false;
     let second = build(&mut game, Tool::Second);
     let signal = build(&mut game, Tool::Signal);
     let places = serde_json::json!({

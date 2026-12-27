@@ -75,8 +75,10 @@ Readings of the owner's words that they have not confirmed; open to correction.
   minutes.
 - **Q7** What wins? *Interim:* £400,000 of operating profit within five years from £250,000 of capital;
   three months in debt end the company. It was £150,000, which the scripted player reached after 14 to
-  26 months, before any line was busy enough to need a second track. Now it wins on 39 of the first 40 maps, 92 of the first 100 and
-  94 of the next 100, after about 37 months. Target and time are unchanged. The few maps with very steep
+  26 months, before any line was busy enough to need a second track. With the rules of Q23 to Q27 it wins
+  97 of the maps 101 to 200, after about 33 months; before them 94, after 36. Playing in the old way, with
+  tank engines and at most six wagons, wins 90. Target and time are unchanged. One target makes every game end
+  at the same point, whichever way led there. The few maps with very steep
   hills are lowered a little, and an industry is settled where a line to its customer is not hopeless and
   where the first lines the capital can pay for earn enough (Q22). *Recommendation:* tune it after the
   owner has played.
@@ -181,8 +183,8 @@ Readings of the owner's words that they have not confirmed; open to correction.
   on a busy line a train nearly always stands on it, so the click was refused just where it was needed. Now the
   track is laid and paid for the moment the loop is empty, and the player is told. *Recommendation:* keep.
 - **Q28** Should the player tell trains when to run (timetables, priority)? *Interim:* no. Trains wait a third of the time,
-  but the scripted player that doubles its lines wins no less often than one that spends the money elsewhere,
-  so there is a remedy already. *Recommendation:* wait until the owner has run a busy line (Q17).
+  but there is a remedy already: of two scripted players alike in all else, the one that doubles busy lines
+  wins two months sooner than the one that keeps them single. *Recommendation:* wait until the owner has run a busy line (Q17).
 - **Q29** Should some places lie behind hills? *Interim:* no; places are settled as before (Q22).
   *Recommendation:* next, with a goal that can be met in more than one way (Q7). Now that a climb costs coal and
   time, a tunnel would have more to earn there.
