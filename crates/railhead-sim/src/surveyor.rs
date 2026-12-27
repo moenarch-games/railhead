@@ -18,7 +18,7 @@ use crate::savings::Savings;
 use crate::survey::{Money, POUND, Refusal, Survey};
 use crate::track::{Segment, Spot, StationId};
 use crate::tunnel::Tunnel;
-use crate::world::World;
+use crate::world::{REACH, World};
 
 /// How far apart the places are that a cut-off is tried from, how short and how long it may be, and
 /// how much higher than the straight way the line has to go between them, all in metres.
@@ -81,12 +81,39 @@ struct Cutoff {
 
 impl World {
     /// Surveys a way in `style` between two places, with stations where there are none and a
-    /// passing loop where there is room.
+    /// passing loop where there is room. Where no line leaves a station, for its track is taken at
+    /// both ends, it gets another station beside it.
     ///
     /// # Errors
     ///
     /// Why there is none.
     pub fn propose(&self, from: End, to: End, style: &Style) -> Result<Proposal, Refusal> {
+        let asked = self.propose_from(from, to, style);
+        let Err(refusal) = asked else {
+            return asked;
+        };
+        let [first, second] = [from, to].map(|end| self.beside(end));
+        let others = [(first, Some(to)), (Some(from), second), (first, second)];
+        others
+            .into_iter()
+            .find_map(|(from, to)| self.propose_from(from?, to?, style).ok())
+            .ok_or(refusal)
+    }
+
+    /// The place a station serves, for another station there.
+    fn beside(&self, end: End) -> Option<End> {
+        let End::Station(id) = end else {
+            return None;
+        };
+        let at = self.stations.get(&id)?.at;
+        let sites = self.sites.iter().enumerate();
+        let sites = sites.map(|(index, site)| (site.at.distance(at), index));
+        let near = sites.filter(|(far, _)| *far < REACH);
+        let (_, index) = near.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some(End::Site(index))
+    }
+
+    fn propose_from(&self, from: End, to: End, style: &Style) -> Result<Proposal, Refusal> {
         let mut trial = Session::of(self.clone());
         trial.world.cash = 1_000_000 * POUND;
         let before = trial.world.cash;

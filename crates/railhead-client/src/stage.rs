@@ -125,7 +125,18 @@ fn clicks(session: &Session) -> (serde_json::Value, Session) {
             })
             .filter(|at| (340.0..980.0).contains(&at.x) && (90.0..560.0).contains(&at.y))
             .collect();
-        (seen.len() > 1).then(|| [seen[0].to_array(), seen[1].to_array()])
+        let mut pairs = (0..seen.len()).flat_map(|to| (0..to).map(move |from| [from, to]));
+        // Two places the surveyor finds a line between.
+        let found = pairs.find_map(|pair| {
+            let clicks = pair.map(|index| seen[index]);
+            game.take_tool(Tool::Survey);
+            clicks.iter().for_each(|at| point(&mut game, *at, true));
+            let enquiry = game.enquiry.take()?;
+            let finds = enquiry.finds_a_way(&game.session.world);
+            finds.then(|| clicks.map(|at| at.to_array()))
+        });
+        game.take_tool(Tool::Look);
+        found
     };
     let ways = [Vec2::X, Vec2::Y, Vec2::ONE.normalize()];
     let moves = [40.0, 60.0, 90.0, 130.0].map(|far| ways.map(|way| way * far));

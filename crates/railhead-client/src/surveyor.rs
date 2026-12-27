@@ -11,7 +11,7 @@ use railhead_sim::train::Engine;
 use railhead_sim::world::{REACH, World};
 
 use crate::game::{Game, Tool, pounds};
-use crate::tunnels::course_of;
+use crate::tunnels::{course_of, on_the_land};
 use crate::ui::{Align, Area, BRASS, FADED, GREEN, PAPER, RED, Ui};
 use crate::view::Mark;
 
@@ -90,6 +90,15 @@ impl Enquiry {
         self.next += 1;
     }
 
+    /// Whether there is a line to propose, asked in one go.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn finds_a_way(mut self, world: &World) -> bool {
+        while !self.is_done() {
+            self.go_on(world);
+        }
+        self.now.is_none() && self.ways.iter().any(|way| way.found.is_ok())
+    }
+
     /// The ways on the map.
     #[must_use]
     pub fn marks(&self, world: &World) -> Vec<Mark> {
@@ -101,7 +110,7 @@ impl Enquiry {
             let mark = |track: &Segment| course_of(&world.land, track, half, way.color);
             marks.extend(tracks.flat_map(mark));
         }
-        marks
+        on_the_land(&world.land, marks)
     }
 }
 
@@ -378,6 +387,14 @@ fn notes(enquiry: &Enquiry) -> Vec<(String, u32)> {
         notes.push((
             "No way found: bring the stations nearer, or lay it by hand.".into(),
             FADED,
+        ));
+    }
+    let asked = enquiry.ends.iter();
+    let asked = asked.filter(|end| matches!(end, End::Site(_))).count();
+    if ways().any(|way| way.stations.len() > asked) {
+        notes.push((
+            "A station there has no track free: another is built beside it.".into(),
+            BRASS,
         ));
     }
     if let Some(cargo) = cargo {

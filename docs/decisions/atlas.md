@@ -206,7 +206,8 @@ Readings of the owner's words that they have not confirmed; open to correction.
 - **Q31.i18** How does the player compare the ways? *Interim:* with the surveyor (`P`): from one station or place to
   another it lays the way round, over and through side by side on the land, each with its price, length,
   steepest climb, the wagons a goods engine gets up it, the trains that suit it, and the time, coal and
-  pay of a trip. A click builds the whole line with stations and a passing loop. *Recommendation:* keep the
+  pay of a trip. A click builds the whole line with stations and a passing loop. A station whose
+  track is taken at both ends gets another beside it, and the surveyor says so. *Recommendation:* keep the
   comparison. The owner should judge whether building by one click takes away the laying of track (Q1),
   which is the game; if so, the surveyor should only draw the lines and leave them to be laid.
 - **Q32.i18** Can a line be bettered later? *Interim:* yes. Between two stations trains already run between, the

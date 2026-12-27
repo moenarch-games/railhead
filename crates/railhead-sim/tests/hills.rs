@@ -111,6 +111,25 @@ fn the_surveyor_knows_a_cheap_way_over_and_a_gentle_way_through() {
 }
 
 #[test]
+fn a_station_with_no_track_free_gets_another_beside_it() {
+    let mut session = chain(ridge());
+    let ends = [End::Site(0), End::Site(1)];
+    // Every line takes an end of each station's track, so the third finds both taken.
+    for laid in 1..=3 {
+        let known: Vec<StationId> = session.world.stations.keys().copied().collect();
+        let ends = match known.first_chunk() {
+            Some(first) => first.map(End::Station),
+            None => ends,
+        };
+        let way = session.world.propose(ends[0], ends[1], &Style::OVER);
+        let way = way.unwrap_or_else(|reason| panic!("line {laid}: {reason:?}"));
+        assert!(laid < 3 || !way.stations.is_empty());
+        session.world.cash += way.price;
+        way.lay(&mut session).unwrap();
+    }
+}
+
+#[test]
 fn a_climb_gets_a_tunnel_once_trains_pay_for_it() {
     let (mut session, [west, east]) = over_the_ridge();
     let before = session.world.course(west, east).unwrap();
