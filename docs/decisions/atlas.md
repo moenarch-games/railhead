@@ -39,6 +39,10 @@ What works today is described in the [README](../../README.md).
   whether that is the right figure, in the same answer: "yes, keep the three charters and £700,000". That
   answers Q37.i19 and supersedes the £400,000 of Q7 for games begun from now on. Q36.i19, Q38.i19 and Q39.i19
   stay open.
+- **D12.i22** (owner, 2026-12-27): The charter taken on the first day stays; it cannot be changed later. The
+  owner had been asked whether a charter may be changed after the first day, and told that today it cannot.
+  The answer: "a charter can't be changed later, keep it". That answers this part of Q38.i19. Its other part,
+  that a company in debt has not met its charter, is not answered by this.
 
 ## Interpretations
 
