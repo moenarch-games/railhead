@@ -331,7 +331,7 @@ impl Game {
             floating.age += seconds as f32;
         }
         self.floating.retain(|floating| floating.age < 2.5);
-        self.survey_on();
+        self.survey_on(seconds);
         let ended = self.session.world.outcome != Outcome::Open && !self.acknowledged;
         if self.page != Page::Play || ended || self.speed == 0 {
             return 0.0;

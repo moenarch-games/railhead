@@ -17,9 +17,10 @@ use crate::cargo::{Cargo, Wagon};
 use crate::command::{Anchor, Command, Course, StationSite};
 use crate::crossing::Crossing;
 use crate::double::SPACING;
+use crate::errand::{at_once, pause};
 use crate::geometry::{Path, perp, turned};
 use crate::hills::Around;
-use crate::places::SiteKind;
+use crate::places::{Site, SiteKind};
 use crate::replay::Session;
 use crate::signal::SignalKind;
 use crate::survey::{
@@ -42,6 +43,8 @@ const LEAP_TURN: f64 = 0.2;
 const SIGHT: f64 = 300.0;
 /// How many places the search for a line looks at before it gives up.
 const PATIENCE: usize = 2_500;
+/// How near to other track the search for a line may come, in metres.
+const TRACK_ROOM: f64 = 15.0;
 
 struct Reached {
     at: DVec2,
@@ -113,6 +116,68 @@ pub fn find_line(
     gradient: f64,
     style: &Style,
 ) -> Option<Vec<DVec2>> {
+    at_once(feel_line(world, from, to, gradient, style))
+}
+
+/// What a line must keep away from, each with a box round it.
+struct InTheWay<'a> {
+    sites: Vec<(Area, &'a Site)>,
+    tracks: Vec<(Area, &'a Path)>,
+}
+
+/// The corners of a box.
+type Area = (DVec2, DVec2);
+
+impl<'a> InTheWay<'a> {
+    fn of(world: &'a World) -> Self {
+        let tracks = world.network.segments.values().map(|track| {
+            let (low, high) = track.path.bounds();
+            (
+                (low - TRACK_ROOM - 1.0, high + TRACK_ROOM + 1.0),
+                &track.path,
+            )
+        });
+        Self {
+            sites: world
+                .sites
+                .iter()
+                .map(|site| (site.bounds(), site))
+                .collect(),
+            tracks: tracks.collect(),
+        }
+    }
+
+    /// Whether `path` keeps away from all of it, but for the tracks near its goals.
+    fn is_clear(&self, path: &Path, goals: [DVec2; 2]) -> bool {
+        let (low, high) = path.bounds();
+        let meets = |(least, most): &Area| least.cmple(high).all() && most.cmpge(low).all();
+        let sites: Vec<_> = self.sites.iter().filter(|(area, _)| meets(area)).collect();
+        let tracks: Vec<_> = self.tracks.iter().filter(|(area, _)| meets(area)).collect();
+        let holds = |(least, most): &Area, at: DVec2| least.cmple(at).all() && most.cmpge(at).all();
+        let steps = (path.length() / 20.0) as usize;
+        (1..steps).all(|i| {
+            let at = path.at(i as f64 * 20.0).0;
+            let is_near = || {
+                tracks
+                    .iter()
+                    .any(|(area, track)| holds(area, at) && track.nearest(at).1 <= TRACK_ROOM)
+            };
+            sites
+                .iter()
+                .all(|(area, site)| !holds(area, at) || !site.blocks(at))
+                && (goals.iter().any(|goal| at.distance(*goal) < 140.0) || !is_near())
+        })
+    }
+}
+
+/// [`find_line`], a place at a time.
+async fn feel_line(
+    world: &World,
+    from: NodeId,
+    to: NodeId,
+    gradient: f64,
+    style: &Style,
+) -> Option<Vec<DVec2>> {
     let survey = |path, ends| survey_across(&world.land, path, gradient, ends, &[], style.through);
     let out = |id: NodeId| {
         let node = &world.network.nodes[&id];
@@ -129,16 +194,8 @@ pub fn find_line(
     };
     let (start, direction, height) = out(from);
     let (goal, goal_out, goal_height) = out(to);
-    let clear = |path: &Path| {
-        let steps = (path.length() / 20.0) as usize;
-        (1..steps).all(|i| {
-            let at = path.at(i as f64 * 20.0).0;
-            world.sites.iter().all(|site| !site.blocks(at))
-                && (at.distance(start) < 140.0
-                    || at.distance(goal) < 140.0
-                    || world.network.nearest(at, 15.0).is_none())
-        })
-    };
+    let in_the_way = InTheWay::of(world);
+    let clear = |path: &Path| in_the_way.is_clear(path, [start, goal]);
     // How far it still is: on the surface, where the line keeps to it.
     let around = (style.through == Through::Open).then(|| {
         let last = goal + goal_out * STRIDE;
@@ -177,6 +234,7 @@ pub fn find_line(
         if seen.len() > PATIENCE {
             return None;
         }
+        pause().await;
         if at.distance(goal) < 700.0
             && let Some(path) = Path::between(at, Some(direction), goal, Some(-goal_out))
         {
@@ -216,14 +274,16 @@ pub fn find_line(
                 let survey = survey(path, ends).ok()?;
                 Some((next, survey))
             };
-            let way = [&STRIDE].into_iter().chain(leaps).find_map(leg);
-            let is_hilly = way.as_ref().is_none_or(|(_, survey)| {
+            let mut legs = [&STRIDE].into_iter().chain(leaps).filter_map(leg);
+            let way = legs.next();
+            let is_hilly = way.as_ref().is_some_and(|(_, survey)| {
                 survey.tunnels.is_empty() && survey.profile.steepest() > 0.6 * gradient
             });
-            let through = leaps.iter().filter(|_| is_hilly).filter_map(leg);
-            let through = through
-                .into_iter()
-                .find(|(_, survey)| !survey.tunnels.is_empty());
+            let through = if is_hilly && style.through != Through::Open {
+                legs.find(|(_, survey)| !survey.tunnels.is_empty())
+            } else {
+                None
+            };
             for (next, survey) in way.into_iter().chain(through) {
                 let length = survey.path.length();
                 let burden = style.burden(survey.price, survey.profile.climb(), length);
@@ -302,7 +362,13 @@ pub fn connect(
     to: StationId,
     gradient: f64,
 ) -> Option<Vec<SegmentId>> {
-    let course = find_course(&session.world, from, to, gradient, &Style::FAIR)?;
+    let course = at_once(find_course(
+        &session.world,
+        from,
+        to,
+        gradient,
+        &Style::FAIR,
+    ))?;
     lay(session, from, to, &course)
 }
 
@@ -317,7 +383,7 @@ pub(crate) struct Track {
 }
 
 /// A line that feels its way over the land, from whichever ends of the two stations have one.
-fn find_course(
+async fn find_course(
     world: &World,
     from: StationId,
     to: StationId,
@@ -329,18 +395,21 @@ fn find_course(
         ways_out(world, from, places[0]),
         ways_out(world, to, places[1]),
     );
-    let mut pairs = starts
-        .iter()
-        .flat_map(|start| ends.iter().map(move |end| (*start, *end)));
-    pairs.find_map(|(start, end)| {
-        let nodes = [(from, start), (to, end)].map(|(id, end)| end_node(world, id, end));
-        Some(Track {
-            ends: [start, end],
-            points: find_line(world, nodes[0], nodes[1], gradient, style)?,
-            gradient,
-            through: style.through,
-        })
-    })
+    for start in starts {
+        for end in &ends {
+            let nodes = [(from, start), (to, *end)].map(|(id, end)| end_node(world, id, end));
+            let Some(points) = feel_line(world, nodes[0], nodes[1], gradient, style).await else {
+                continue;
+            };
+            return Some(Track {
+                ends: [start, *end],
+                points,
+                gradient,
+                through: style.through,
+            });
+        }
+    }
+    None
 }
 
 /// One end of a station's first track.
@@ -451,7 +520,7 @@ fn joints_past_hill(
 /// Lays the best line between two stations: of the one that feels its way over the land, and of a
 /// few that go straight for the other end, through the hills if need be, the one that is worth its
 /// price and its climbs.
-pub(crate) fn best_line(
+pub(crate) async fn best_line(
     session: &mut Session,
     from: StationId,
     to: StationId,
@@ -476,9 +545,9 @@ pub(crate) fn best_line(
         true
     };
     let world = &session.world;
-    let found = |gradient: &f64| find_course(world, from, to, *gradient, style);
-    for gradient in &style.gradients {
-        if found(gradient).is_some_and(&mut offer) {
+    for gradient in style.gradients {
+        let found = find_course(world, from, to, gradient, style).await;
+        if found.is_some_and(&mut offer) {
             break;
         }
     }
@@ -501,6 +570,7 @@ pub(crate) fn best_line(
     }
     for points in courses {
         for gradient in style.gradients {
+            pause().await;
             offer(Track {
                 ends: [start, end],
                 points: points.clone(),
@@ -762,7 +832,7 @@ pub fn survey_way(session: &Session, from: usize, to: usize, style: &Style) -> O
     let aside = perp((b - a).normalize_or(DVec2::X)) * 0.1 * a.distance(b);
     let (first, one) = find_station(&mut trial, from, b + aside).ok()?;
     let (second, other) = find_station(&mut trial, to, a + aside).ok()?;
-    let (line, track) = best_line(&mut trial, first, second, style)?;
+    let (line, track) = at_once(best_line(&mut trial, first, second, style))?;
     let passing = find_loop(&mut trial, &line);
     // Some trains take the loop, whose switches slow them down.
     let course = trial.world.course(first, second)?;

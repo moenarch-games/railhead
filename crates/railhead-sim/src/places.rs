@@ -253,6 +253,18 @@ impl Site {
         near as f64 / self.houses.len() as f64
     }
 
+    /// The corners of a box that holds every place it [`blocks`](Self::blocks).
+    #[must_use]
+    pub fn bounds(&self) -> (DVec2, DVec2) {
+        if self.houses.is_empty() {
+            return (self.at - YARD, self.at + YARD);
+        }
+        let places = || self.houses.iter().map(|house| house.at);
+        let low = places().fold(DVec2::INFINITY, DVec2::min);
+        let high = places().fold(DVec2::NEG_INFINITY, DVec2::max);
+        (low - GARDEN, high + GARDEN)
+    }
+
     /// Whether track through `at` would hit one of its buildings.
     #[must_use]
     pub fn blocks(&self, at: DVec2) -> bool {

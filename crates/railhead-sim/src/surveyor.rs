@@ -11,6 +11,7 @@ use crate::build::Draft;
 use crate::cargo::Cargo;
 use crate::command::{Anchor, Command, Course, Plan};
 use crate::crossing::Crossing;
+use crate::errand::{Errand, at_once, pause};
 use crate::forecast;
 use crate::geometry::perp;
 use crate::replay::Session;
@@ -65,6 +66,9 @@ pub struct Proposal {
     pub savings: Option<Savings>,
 }
 
+/// A way, or why there is none.
+pub type Found = Result<Proposal, Refusal>;
+
 /// The trains that suit a way best.
 #[derive(Clone, Debug)]
 pub struct Service {
@@ -88,16 +92,41 @@ impl World {
     ///
     /// Why there is none.
     pub fn propose(&self, from: End, to: End, style: &Style) -> Result<Proposal, Refusal> {
-        let asked = self.propose_from(from, to, style);
+        at_once(self.look_for_way(from, to, style))
+    }
+
+    /// [`propose`](Self::propose), for the world as it is now, a bit at a time.
+    #[must_use]
+    pub fn proposing(&self, [from, to]: [End; 2], style: Style) -> Errand<Found> {
+        let world = self.clone();
+        Errand::new(async move { world.look_for_way(from, to, &style).await })
+    }
+
+    /// [`better`](Self::better), for the world as it is now, a bit at a time.
+    #[must_use]
+    pub fn bettering(&self, from: StationId, to: StationId) -> Errand<Found> {
+        let world = self.clone();
+        Errand::new(async move {
+            let better = world.look_for_better(from, to).await;
+            better.ok_or(Refusal::NoTrackHere)
+        })
+    }
+
+    async fn look_for_way(&self, from: End, to: End, style: &Style) -> Found {
+        let asked = self.propose_from(from, to, style).await;
         let Err(refusal) = asked else {
             return asked;
         };
         let [first, second] = [from, to].map(|end| self.beside(end));
         let others = [(first, Some(to)), (Some(from), second), (first, second)];
-        others
-            .into_iter()
-            .find_map(|(from, to)| self.propose_from(from?, to?, style).ok())
-            .ok_or(refusal)
+        for ends in others {
+            if let (Some(from), Some(to)) = ends
+                && let Ok(found) = self.propose_from(from, to, style).await
+            {
+                return Ok(found);
+            }
+        }
+        Err(refusal)
     }
 
     /// The place a station serves, for another station there.
@@ -113,7 +142,7 @@ impl World {
         Some(End::Site(index))
     }
 
-    fn propose_from(&self, from: End, to: End, style: &Style) -> Result<Proposal, Refusal> {
+    async fn propose_from(&self, from: End, to: End, style: &Style) -> Found {
         let mut trial = Session::of(self.clone());
         trial.world.cash = 1_000_000 * POUND;
         let before = trial.world.cash;
@@ -124,7 +153,8 @@ impl World {
             End::Site(index) => find_station(&mut trial, index, towards).map(|(id, _)| id),
         };
         let (first, second) = (station(from, b + aside)?, station(to, a + aside)?);
-        let (line, _) = best_line(&mut trial, first, second, style).ok_or(Refusal::NoTrackHere)?;
+        let line = best_line(&mut trial, first, second, style).await;
+        let (line, _) = line.ok_or(Refusal::NoTrackHere)?;
         let most = if find_loop(&mut trial, &line).is_some() {
             3
         } else {
@@ -180,6 +210,10 @@ impl World {
     /// climb worth the trouble.
     #[must_use]
     pub fn better(&self, from: StationId, to: StationId) -> Option<Proposal> {
+        at_once(self.look_for_better(from, to))
+    }
+
+    async fn look_for_better(&self, from: StationId, to: StationId) -> Option<Proposal> {
         let spots = self.spots(from, to)?;
         let mut best: Option<(f64, Cutoff, Plan, Savings)> = None;
         for (index, (start, one)) in spots.iter().enumerate() {
@@ -191,6 +225,7 @@ impl World {
                 if !(SHORTEST..LONGEST).contains(&apart) || top - straight < HUMP {
                     continue;
                 }
+                pause().await;
                 // Beside the old line where it runs straight on.
                 let aside = |off: f64| {
                     let at =

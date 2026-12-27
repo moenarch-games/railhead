@@ -779,8 +779,8 @@ impl Stage {
                     self.game.take_tool(Tool::Survey);
                     self.game.ask_surveyor(a);
                     self.game.ask_surveyor(b);
-                    for _ in 0..5 {
-                        self.game.survey_on();
+                    if let Some(enquiry) = &mut self.game.enquiry {
+                        enquiry.finish(&self.game.session.world);
                     }
                 }
             }

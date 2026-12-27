@@ -147,8 +147,8 @@ try {
       if (places.survey) {
         await press("KeyP");
         for (const at of places.survey) await click(...at);
-        // One way a frame.
-        await frames(6);
+        // The surveyor works while the picture goes on.
+        await frames(60);
         await picture("survey");
         await press("Escape");
         await press("Escape");

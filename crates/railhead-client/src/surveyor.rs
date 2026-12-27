@@ -1,14 +1,19 @@
 //! The surveyor: asked for the ways between two places, it shows them side by side, on the map and
 //! in figures, and has the one that is taken laid.
+
+use std::time::Duration;
+
 use glam::DVec2;
 use railhead_sim::autoplay::Style;
 use railhead_sim::cargo::Cargo;
+use railhead_sim::errand::Errand;
 use railhead_sim::forecast;
-use railhead_sim::survey::{Money, Refusal};
-use railhead_sim::surveyor::{End, Proposal, Service};
+use railhead_sim::survey::Money;
+use railhead_sim::surveyor::{End, Found, Service};
 use railhead_sim::track::Segment;
 use railhead_sim::train::Engine;
 use railhead_sim::world::{REACH, World};
+use web_time::Instant;
 
 use crate::game::{Game, Tool, pounds};
 use crate::tunnels::{course_of, on_the_land};
@@ -26,23 +31,26 @@ const LABELS: f32 = 104.0;
 const COLUMN: f32 = 112.0;
 const LINE: f32 = 21.0;
 
+/// The least and the most time of a frame the surveyor takes; in between, as long as the picture
+/// does.
+const SHIFT: [Duration; 2] = [Duration::from_millis(8), Duration::from_millis(50)];
+
 /// What was asked, and what is known so far.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Enquiry {
     pub ends: [End; 2],
     /// The line there is, where the two are joined already.
     now: Option<(forecast::Course, Option<Service>)>,
     ways: Vec<Way>,
-    /// Which way is surveyed next, and whether the player has been told so.
-    next: usize,
-    is_told: bool,
+    /// The way that is being surveyed.
+    work: Option<Errand<Found>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Way {
     name: &'static str,
     color: u32,
-    found: Result<Proposal, Refusal>,
+    found: Found,
 }
 
 impl Enquiry {
@@ -56,46 +64,50 @@ impl Enquiry {
             ends,
             now,
             ways: Vec::new(),
-            next: 0,
-            is_told: false,
+            work: None,
         }
     }
 
     fn is_done(&self) -> bool {
-        self.next >= if self.now.is_some() { 1 } else { STYLES.len() }
+        self.ways.len() >= if self.now.is_some() { 1 } else { STYLES.len() }
     }
 
-    /// Surveys the next way. One a frame: each takes a moment.
+    /// Does the next bit of the survey.
     fn go_on(&mut self, world: &World) {
         if self.is_done() {
             return;
         }
-        if !self.is_told {
-            self.is_told = true;
+        let next = self.ways.len();
+        let work = self
+            .work
+            .get_or_insert_with(|| match (&self.now, self.ends) {
+                (Some(_), [End::Station(from), End::Station(to)]) => world.bettering(from, to),
+                _ => world.proposing(self.ends, STYLES[next]),
+            });
+        let Some(found) = work.go_on() else {
             return;
-        }
-        let way = match (&self.now, self.ends) {
-            (Some(_), [End::Station(from), End::Station(to)]) => Way {
-                name: "Better",
-                color: COLORS[3],
-                found: world.better(from, to).ok_or(Refusal::NoTrackHere),
-            },
-            _ => Way {
-                name: ["Round", "Over", "Through"][self.next],
-                color: COLORS[self.next],
-                found: world.propose(self.ends[0], self.ends[1], &STYLES[self.next]),
-            },
         };
-        self.ways.push(way);
-        self.next += 1;
+        self.work = None;
+        let (name, color) = if self.now.is_some() {
+            ("Better", COLORS[3])
+        } else {
+            (["Round", "Over", "Through"][next], COLORS[next])
+        };
+        self.ways.push(Way { name, color, found });
     }
 
-    /// Whether there is a line to propose, asked in one go.
+    /// Surveys all of it in one go.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn finds_a_way(mut self, world: &World) -> bool {
+    pub fn finish(&mut self, world: &World) {
         while !self.is_done() {
             self.go_on(world);
         }
+    }
+
+    /// Whether there is a line to propose.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn finds_a_way(mut self, world: &World) -> bool {
+        self.finish(world);
         self.now.is_none() && self.ways.iter().any(|way| way.found.is_ok())
     }
 
@@ -166,7 +178,8 @@ impl Game {
     }
 
     /// Lets the surveyor go on, and forgets what it was asked about a station that is gone.
-    pub(crate) fn survey_on(&mut self) {
+    /// `seconds` is how long the last frame took.
+    pub(crate) fn survey_on(&mut self, seconds: f64) {
         let is_gone = |game: &Self, end: End| game.end_at(end).is_none();
         if self.from.is_some_and(|end| is_gone(self, end)) {
             self.from = None;
@@ -177,7 +190,13 @@ impl Game {
         if self.tool != Tool::Survey || enquiry.ends.iter().any(|end| is_gone(self, *end)) {
             return;
         }
-        enquiry.go_on(&self.session.world);
+        let begun = Instant::now();
+        // Half the frame, so that the other half is left for the picture.
+        let shift = Duration::from_secs_f64(0.5 * seconds.clamp(0.0, 1.0));
+        let shift = shift.clamp(SHIFT[0], SHIFT[1]);
+        while !enquiry.is_done() && begun.elapsed() < shift {
+            enquiry.go_on(&self.session.world);
+        }
         self.enquiry = Some(enquiry);
     }
 
@@ -460,12 +479,12 @@ mod tests {
         for end in ends {
             game.ask_surveyor(end);
         }
-        // One frame to say so, and one for each way.
-        for _ in 0..4 {
-            game.survey_on();
+        // A few frames, each of them short.
+        let is_done = |game: &Game| game.enquiry.as_ref().expect("asked").is_done();
+        while !is_done(&game) {
+            game.survey_on(0.016);
         }
         let enquiry = game.enquiry.as_ref().expect("asked");
-        assert!(enquiry.is_done());
         assert!(!enquiry.marks(&game.session.world).is_empty());
         let found = enquiry.ways.iter().position(|way| way.found.is_ok());
         game.lay_way(found.expect("a way between neighbours"));

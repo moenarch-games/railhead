@@ -15,6 +15,7 @@ pub mod compare;
 pub mod crossing;
 pub mod dispatch;
 pub mod double;
+pub mod errand;
 pub mod forecast;
 pub mod geometry;
 pub mod hash;
