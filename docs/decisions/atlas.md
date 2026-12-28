@@ -54,6 +54,9 @@ What works today is described in the [README](../../README.md).
   "Today they lose nothing; an unfinished game goes on for the £400,000 it was begun with." The answer: "old
   games lose nothing, keep it". That answers Q39.i19. It was asked about charters; what a later change to the
   rules may cost old games (Q34.i18) was not asked and stays open.
+- **D16.i25** (owner, 2026-12-28): The surveyor may lay a whole line by one click. The owner had been asked:
+  "Does laying a whole line by one click take away the laying of track?" The answer: "one-click laying is fine,
+  keep it". That answers the part of Q31.i18 left to the owner; track can still be laid by hand (Q1).
 
 ## Interpretations
 
