@@ -10,6 +10,7 @@ pub mod autoplay;
 pub mod bridge;
 pub mod build;
 pub mod cargo;
+pub mod changeover;
 pub mod charter;
 pub mod command;
 pub mod compare;

@@ -320,15 +320,7 @@ impl Stage {
                     let _ = session.apply(Command::SetRoute { train: id, stops });
                 }
             }
-            for tick in 0..1_500 {
-                // Who was on the wrong track of the two when they became two turns back.
-                if tick % 200 == 0 {
-                    let trains = session.world.trains.iter();
-                    let locked = trains.filter(|(_, train)| train.locked).map(|(id, _)| *id);
-                    for id in locked.collect::<Vec<_>>() {
-                        let _ = session.apply(Command::TurnBack(id));
-                    }
-                }
+            for _ in 0..1_500 {
                 session.world.tick();
             }
         }
@@ -800,6 +792,31 @@ impl Stage {
                     }
                 }
             }
+            "remedy" => {
+                // What can be done about the line the first train runs on.
+                let train = world.trains.values().next();
+                let stops = train.map(|train| train.route.iter().map(|stop| stop.station));
+                let ends: Vec<DVec2> = stops
+                    .into_iter()
+                    .flatten()
+                    .map(|id| world.stations[&id].at)
+                    .collect();
+                if let [a, b] = ends[..] {
+                    let way = b - a;
+                    self.look(
+                        a.midpoint(b),
+                        way.length() * 1.6,
+                        way.y.atan2(way.x) + 1.6,
+                        1.0,
+                    );
+                    self.game.take_tool(Tool::Survey);
+                    self.game.ask_surveyor(a);
+                    self.game.ask_surveyor(b);
+                    if let Some(enquiry) = &mut self.game.enquiry {
+                        enquiry.finish(&self.game.session.world);
+                    }
+                }
+            }
             "compare" => match self.hill {
                 Some(hill) => self.plan_along(&hill),
                 None => println!("no hill worth a tunnel"),
@@ -838,7 +855,7 @@ impl Stage {
     }
 }
 
-const PICTURES: [&str; 27] = [
+const PICTURES: [&str; 28] = [
     "overview",
     "town",
     "forest",
@@ -852,6 +869,7 @@ const PICTURES: [&str; 27] = [
     "bridge",
     "build",
     "survey",
+    "remedy",
     "charter",
     "title",
     "charters",
@@ -870,9 +888,9 @@ const PICTURES: [&str; 27] = [
     "cutting",
 ];
 /// The first of the pictures that show the busy main line.
-const MAIN_LINE: usize = 16;
+const MAIN_LINE: usize = 17;
 /// The first of those of the hills.
-const HILLS: usize = 22;
+const HILLS: usize = 23;
 
 /// Writes the pictures into `directory`, or only those `only` names, with commas between, and the game they show as the
 /// client saves it.

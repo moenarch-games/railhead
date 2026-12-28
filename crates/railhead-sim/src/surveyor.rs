@@ -5,11 +5,14 @@
 
 use glam::DVec2;
 
-use crate::autoplay::{Aid, Fleet, Style, aid, best_line, find_loop, find_station, suited};
+use crate::autoplay::{
+    Aid, Fleet, Gain, Plan, Running, Style, aid, best_line, find_loop, find_station, room_for,
+    suited,
+};
 use crate::bridge::Bridge;
 use crate::build::Draft;
 use crate::cargo::Cargo;
-use crate::command::{Anchor, Command, Course, Plan};
+use crate::command::{self, Anchor, Command, Course};
 use crate::crossing::Crossing;
 use crate::errand::{Errand, at_once, pause};
 use crate::forecast;
@@ -64,6 +67,10 @@ pub struct Proposal {
     pub service: Option<Service>,
     /// What it saves the trains there are.
     pub savings: Option<Savings>,
+    /// What it brings, if it is something done to a line that is there.
+    pub gain: Option<Gain>,
+    /// Places along two tracks that are only ordered: they are to be signalled once they are laid.
+    pub unsigned: Vec<DVec2>,
 }
 
 /// A way, or why there is none.
@@ -101,16 +108,6 @@ impl World {
     pub fn proposing(&self, [from, to]: [End; 2], style: Style) -> Errand<Found> {
         let world = self.clone();
         Errand::new(async move { world.look_for_way(from, to, &style).await })
-    }
-
-    /// [`better`](Self::better), for the world as it is now, a bit at a time.
-    #[must_use]
-    pub fn bettering(&self, from: StationId, to: StationId) -> Errand<Found> {
-        let world = self.clone();
-        Errand::new(async move {
-            let better = world.look_for_better(from, to).await;
-            better.ok_or(Refusal::NoTrackHere)
-        })
     }
 
     async fn look_for_way(&self, from: End, to: End, style: &Style) -> Found {
@@ -156,11 +153,8 @@ impl World {
         let (first, second) = (station(from, b + aside)?, station(to, a + aside)?);
         let line = best_line(&mut trial, first, second, style).await;
         let (line, _) = line.ok_or(Refusal::NoTrackHere)?;
-        let most = if find_loop(&mut trial, &line).is_some() {
-            3
-        } else {
-            1
-        };
+        let loops = usize::from(find_loop(&mut trial, &line).is_some());
+        let most = room_for(loops);
         let network = &trial.world.network;
         let known = &self.network.segments;
         let laid: Vec<&Segment> = network
@@ -197,6 +191,8 @@ impl World {
             course,
             service,
             savings: None,
+            gain: None,
+            unsigned: Vec::new(),
             commands: trial
                 .record()
                 .commands
@@ -211,12 +207,18 @@ impl World {
     /// climb worth the trouble.
     #[must_use]
     pub fn better(&self, from: StationId, to: StationId) -> Option<Proposal> {
-        at_once(self.look_for_better(from, to))
+        let line = Running::between(self, from, to, &Plan::ALLROUND)?;
+        at_once(self.look_for_better(from, to, &line))
     }
 
-    async fn look_for_better(&self, from: StationId, to: StationId) -> Option<Proposal> {
+    pub(crate) async fn look_for_better(
+        &self,
+        from: StationId,
+        to: StationId,
+        line: &Running<'_>,
+    ) -> Option<Proposal> {
         let spots = self.spots(from, to)?;
-        let mut best: Option<(f64, Cutoff, Plan, Savings)> = None;
+        let mut best: Option<(f64, Cutoff, command::Plan, Savings)> = None;
         for (index, (start, one)) in spots.iter().enumerate() {
             let mut top: f64 = 0.0;
             for (end, other) in &spots[index + 1..] {
@@ -246,13 +248,15 @@ impl World {
                 });
                 let found = ways.into_iter().find_map(|cutoff| {
                     let plan = self.plan_cutoff(&cutoff)?;
+                    let works = plan.works.as_ref()?;
+                    let gain = line.on(&works.network, false)?;
                     let savings = self.savings(&plan)?;
-                    (savings.climb > 0.0 && savings.monthly > 0).then_some((cutoff, plan, savings))
+                    (gain.monthly() > 0).then_some((cutoff, gain, plan, savings))
                 });
-                let Some((cutoff, plan, savings)) = found else {
+                let Some((cutoff, gain, plan, savings)) = found else {
                     continue;
                 };
-                let worth = savings.monthly as f64 * PATIENT - plan.price as f64;
+                let worth = gain.worth(plan.price, PATIENT);
                 if best.as_ref().is_none_or(|(most, ..)| worth > *most) {
                     best = Some((worth, cutoff, plan, savings));
                 }
@@ -271,6 +275,13 @@ impl World {
         let course = self.course_on(&works.network, from, to)?;
         let sum = |what: &dyn Fn(&Survey) -> f64| surveys.iter().map(what).sum();
         let steepest = surveys.iter().map(|survey| survey.profile.steepest());
+        let gain = line.on(&works.network, true)?;
+        let service = self
+            .service(from, to, &course, room_for(1))
+            .map(|service| Service {
+                fleet: gain.then.clone(),
+                ..service
+            });
         Some(Proposal {
             name: "better",
             commands,
@@ -280,15 +291,17 @@ impl World {
             bridged: sum(&|survey| survey.bridges.iter().map(Bridge::length).sum()),
             steepest: steepest.fold(0.0, f64::max),
             stations: Vec::new(),
-            service: self.service(from, to, &course, 3),
+            service,
             course,
             tracks,
             savings: Some(savings),
+            gain: Some(gain),
+            unsigned: Vec::new(),
         })
     }
 
     /// The whole of a cut-off as one plan.
-    fn plan_cutoff(&self, cutoff: &Cutoff) -> Option<Plan> {
+    fn plan_cutoff(&self, cutoff: &Cutoff) -> Option<command::Plan> {
         let mut draft = Draft::new(self);
         let mut at = Anchor::Track(cutoff.ends[0]);
         let course = Course::default();
@@ -309,11 +322,11 @@ impl World {
             .track(at, end, cutoff.gradient, Crossing::Level, course)
             .ok()?;
         draft.works.network.settle();
-        Some(Plan {
+        Some(command::Plan {
             surveys: draft.surveys,
             price: draft.price,
             works: Some(Box::new(draft.works)),
-            clear: draft.clear,
+            clear: Vec::new(),
         })
     }
 
@@ -360,7 +373,7 @@ impl World {
         to: StationId,
     ) -> Option<(forecast::Course, Option<Service>)> {
         let course = self.course(from, to)?;
-        let service = self.service(from, to, &course, 3);
+        let service = self.service(from, to, &course, room_for(1));
         Some((course, service))
     }
 
@@ -391,7 +404,8 @@ impl World {
         let mut spots = Vec::new();
         for leg in self.legs(from, to)? {
             let track = &self.network.segments[&leg.segment];
-            if track.station.is_some() {
+            // Where signals stand a cut-off without any would make one long block of the line.
+            if track.station.is_some() || self.network.blocks.around(leg.segment).signalled {
                 continue;
             }
             let count = (track.length() / APART).ceil() as usize;

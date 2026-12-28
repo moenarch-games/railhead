@@ -150,8 +150,8 @@ Readings of the owner's words that they have not confirmed; open to correction.
 - **Q15** How do lines cross? *Interim:* the player chooses over or on the level; over is proposed first. Over
   needs 10 m between the rails, an angle of at least 23° and room to climb at the chosen gradient. On the
   level needs 20°, the same height, 14 m to the next points, signal or platform, costs £900, and puts
-  both lines into one block. Neither joins the lines. *Recommendation:* keep; the choice between cheap
-  and slow or dear and free is the point.
+  both lines into one block (since pull request 21 only if both or neither have signals, Q44.i21). Neither
+  joins the lines. *Recommendation:* keep; the choice between cheap and slow or dear and free is the point.
 - **Q16** What happens when the player's signals lock trains in? *Interim:* the game finds the trains that
   wait for each other in a ring, says so by name, and offers to turn one back or to lift it off the line
   for its resale price. It never resolves it by itself. *Recommendation:* keep; an automatic way out
@@ -217,6 +217,7 @@ Readings of the owner's words that they have not confirmed; open to correction.
 - **Q27** Can a busy line be doubled? *Interim:* yes, as an order. A loop makes way for the second track, and
   on a busy line a train nearly always stands on it, so the click was refused just where it was needed. Now the
   track is laid and paid for the moment the loop is empty, and the player is told. *Recommendation:* keep.
+  Since pull request 21 it is laid at once in most cases: Q41.i21.
 - **Q28** Should the player tell trains when to run (timetables, priority)? *Interim:* no. Trains wait a third
   of the time, but there is a remedy already: of two scripted players alike in all else, the one that doubles
   busy lines wins two months sooner than the one that keeps them single. *Recommendation:* wait until the owner
@@ -286,3 +287,48 @@ Readings of the owner's words that they have not confirmed; open to correction.
 - **Q39.i19** What do old games lose? *Interim:* nothing. Seeds keep their maps, and an unfinished game goes
   on for the £400,000 it was begun with. A game saved from now on cannot be read by an older version.
   *Recommendation:* keep.
+- **Q40.i21** What can be done about a line that runs? *Interim:* four things, or nothing. A click on its two
+  stations with the surveyor (`P`) sets other or more trains, more loops, a second track and a cut-off beside
+  what the line brings now, each with its price, the trains the line then suits, what it brings a month more
+  and when that has paid for itself. Until now the surveyor spoke of the cut-off alone, which was worth it least
+  of all. What makes a line full comes from rules that were there: a place that is served well sends more. On
+  43 lines of the maps 741 to 760, tried one by one for 30 months after month 24, the best was a second track on
+  22, loops on 8, a cut-off on 5 and nothing on 8; on 21 lines two or more of them paid. Another line beside the
+  first was tried and paid on one of 27, so it is not offered. *Recommendation:* keep the four.
+- **Q41.i21** What becomes of trains on a line that gets its second track? *Interim:* they are set over to the
+  track beside them, at most 14 m away, if they are under way on what is now the wrong one or on a loop that
+  makes way, and go on. Only while one stands between the new points and a platform somebody has yet to leave is
+  the track an order, as in Q27. Before, trains caught on the wrong track kept their line shut for months.
+  Letting the line run empty first was tried: on a busy line it never came to that. *Recommendation:* keep,
+  though a train that jumps sideways is not what a railway does; a short pause with a word about it would be
+  the place to spend on looks.
+- **Q42.i21** How many trains does a single line hold? *Interim:* one more than it has passing loops, and the
+  surveyor recommends no more. That is measured, not a new rule: a third train on a line with one loop carries
+  nothing more. *Recommendation:* keep; so loops are the cheap answer to a full line and a second track the
+  dear one that lasts longer.
+- **Q43.i21** Is a cut-off or a tunnel worth it on a line that runs? *Interim:* seldom, as Q32.i18 has it. It was
+  the best answer on 5 of 43 lines; before, no scripted player built one. A climb takes at most about a seventh of
+  a trip. Weaker engines on climbs were tried, so that a busy line would feel its hills more: companies then chose
+  gentler lines from the start, and no more cut-offs paid. *Recommendation:* leave it. It is the right answer
+  now and then, and need not be more.
+- **Q44.i21** What if a line without signals crosses one with signals on the level? *Interim:* it stays out of the
+  other's block, and only the crossing itself is shared. Before, one crossing made one block of both lines, so
+  that the loops of the one were of no use and trains locked each other in. *Recommendation:* keep.
+- **Q45.i21** What do games begun before this lose? *Interim:* an unfinished game goes on if every command in it
+  still does the same: always without a second track, seldom with one. Of 96 games saved by the version before,
+  56 had no second track and all went on as they were; of 40 with one, 2 did, and 38 are refused with a word
+  why. *Recommendation:* accept it. To go on with those too, the game would have to keep the old rules beside
+  the new ones for as long as such saves exist.
+- **Q46.i21** How sure must the surveyor be? *Interim:* it reckons with the trains a line suits as if they ran at
+  once. Over 30 months loops brought what was reckoned (£29,000 for £32,000 a line). A second track brought
+  £75,000 for £126,000, above all with passengers; on the one map looked at closely its trains came one by
+  one, as people did.
+  *Recommendation:* leave it until the owner has played; if it misleads, say "in the long run" beside it.
+- **Q47.i21** Has the dividend become too easy? *Interim:* it stays at £700,000, as D11.i20 says. The scripted
+  player that plays for it now meets it on 92 % of the maps 741 to 800, and under the rules before on 85 %; the
+  pit stands at 71 % (69 %) and the towns at 75 % (68 %). *Recommendation:* keep it until the owner has played.
+  A person seldom does everything that pays at the moment it pays.
+- **Q48.i21** Should trains never lock each other in on a line without signals? *Interim:* it still happens where
+  a company has many trains: the dispatcher looks 300 positions ahead over all of them and then lets a train
+  go. The game says so and offers the way out. It came up in 1 of the 171 trials of 30 months behind Q40.i21.
+  *Recommendation:* let it look only at trains that can meet, when the next change ends old games anyway.

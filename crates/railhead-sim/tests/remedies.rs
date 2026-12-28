@@ -1,0 +1,231 @@
+//! What can be done about a line that trains run on already, and what becomes of them meanwhile.
+
+mod common;
+
+use common::*;
+use glam::DVec2;
+use railhead_sim::autoplay::{Remedy, Style, add_train, double_line, signal_both};
+use railhead_sim::cargo::Wagon;
+use railhead_sim::command::Command;
+use railhead_sim::places::SiteKind;
+use railhead_sim::replay::Session;
+use railhead_sim::scenario::Scenario;
+use railhead_sim::survey::Refusal;
+use railhead_sim::surveyor::End;
+use railhead_sim::track::{Spot, StationId};
+use railhead_sim::train::{Engine, Train};
+use railhead_sim::world::{Event, MONTH, World};
+
+fn spot(session: &Session, x: f64) -> Spot {
+    let network = &session.world.network;
+    let near = network.nearest(DVec2::new(x, 0.0), 3.0);
+    near.expect("track there")
+}
+
+/// A line with a passing loop and so many trains on it.
+fn busy_line(trains: usize) -> (Session, [StationId; 2]) {
+    let mut session = chain(level());
+    let ends = straight_line(&mut session);
+    let at = spot(&session, -300.0);
+    session
+        .apply(Command::BuildLoop { at, left: true })
+        .unwrap();
+    let mut stops = ends.map(stop);
+    for _ in 0..trains {
+        while add_train(&mut session, Engine::Tank, &[Wagon::Hopper; 3], &stops).is_err() {
+            session.world.tick();
+        }
+        stops.reverse();
+    }
+    (session, ends)
+}
+
+fn front(world: &World, train: &Train) -> DVec2 {
+    let (leg, along) = train.locate(&world.network, train.front);
+    world.network.segments[&leg.segment].path.at(along).0
+}
+
+/// Wherever the trains are, on the loop that makes way or on what becomes the wrong track, the
+/// second track is laid soon, none is moved further than to the track beside, and all go on.
+#[test]
+fn trains_are_set_over_when_their_line_gets_a_second_track() {
+    let (mut busy, _) = busy_line(3);
+    let mut moved = 0;
+    for _ in 0..40 {
+        for _ in 0..150 {
+            busy.world.tick();
+        }
+        let mut session = busy.clone();
+        let second = Command::LaySecond {
+            at: spot(&session, 300.0),
+            left: true,
+            reach: None,
+        };
+        session.apply(second).unwrap();
+        for _ in 0..MONTH {
+            if session.world.orders.is_empty() {
+                break;
+            }
+            session.world.tick();
+        }
+        assert!(session.world.orders.is_empty(), "a train stays in the way");
+        if session.record().commands.len() > busy.record().commands.len() {
+            for (id, train) in &busy.world.trains {
+                let off = front(&busy.world, train)
+                    .distance(front(&session.world, &session.world.trains[id]));
+                if session.world.tick == busy.world.tick {
+                    assert!(off < 14.0, "set over by {off} m");
+                    moved += usize::from(off > 5.0);
+                }
+            }
+        }
+        check_blocks(&session.world);
+        let places = [-600.0, 300.0, 700.0].map(|x| DVec2::new(x, 0.0));
+        assert!(signal_both(&mut session, &places));
+        let loads: Vec<i64> = session
+            .world
+            .trains
+            .values()
+            .map(|t| t.total.earned)
+            .collect();
+        session.world.take_events();
+        for _ in 0..9 * MONTH {
+            session.world.tick();
+            check_blocks(&session.world);
+        }
+        let events = session.world.take_events();
+        let is_locked = |event: &Event| matches!(event, Event::Locked { .. });
+        assert!(!events.iter().any(is_locked));
+        for (train, before) in session.world.trains.values().zip(loads) {
+            assert!(train.total.earned > before, "{} stands still", train.name);
+        }
+    }
+    assert!(moved > 10, "only {moved} trains were set over");
+}
+
+#[test]
+fn what_can_be_done_about_a_line_is_told_with_what_it_brings() {
+    let (mut session, [west, east]) = busy_line(3);
+    for _ in 0..10 * MONTH {
+        session.world.tick();
+    }
+    let world = &session.world;
+    let second = world.remedy(west, east, Remedy::Second).unwrap();
+    let gain = second.gain.clone().unwrap();
+    assert!(second.price > 0 && gain.monthly() > 0);
+    assert!(gain.is_double && gain.then.trains >= gain.now.trains);
+    let mut doubled = session.clone();
+    second.lay(&mut doubled).unwrap();
+    let mut segments = doubled.world.network.segments.values();
+    assert!(segments.any(|segment| segment.running.is_some()));
+    for remedy in [Remedy::Loops, Remedy::Second] {
+        let again = doubled.world.remedy(west, east, remedy);
+        assert_eq!(again.unwrap_err(), Refusal::Doubled);
+    }
+
+    // Level land has no climb worth a way round it, and a line nobody uses gets nothing.
+    assert!(world.remedy(west, east, Remedy::CutOff).is_err());
+    let (idle, [west, east]) = busy_line(0);
+    for remedy in Remedy::ALL {
+        let found = idle.world.remedy(west, east, remedy);
+        assert_eq!(found.unwrap_err(), Refusal::NothingCarried);
+    }
+}
+
+#[test]
+fn a_game_in_which_trains_are_set_over_replays() {
+    let (mut session, _) = busy_line(3);
+    for _ in 0..5 * MONTH {
+        session.world.tick();
+    }
+    let at = spot(&session, 300.0);
+    let second = Command::LaySecond {
+        at,
+        left: true,
+        reach: None,
+    };
+    session.apply(second).unwrap();
+    for _ in 0..3 * MONTH {
+        session.world.tick();
+    }
+    let again = replayed(&session, chain(level()));
+    assert_eq!(again.hash(), session.world.hash());
+}
+
+/// A game of an older version goes on unless it holds something that is done otherwise now.
+#[test]
+fn an_older_game_goes_on_unless_its_trains_would_do_otherwise() {
+    let mut session = Session::new(1, Scenario::FIRST_PAYING_LINE);
+    let sites = &session.world.sites;
+    let ends = [SiteKind::Mine, SiteKind::Works]
+        .map(|kind| sites.iter().position(|site| site.kind == kind).unwrap());
+    let way = session
+        .world
+        .propose(End::Site(ends[0]), End::Site(ends[1]), &Style::OVER);
+    way.unwrap().lay(&mut session).unwrap();
+    let stops: Vec<_> = session.world.stations.keys().copied().map(stop).collect();
+    add_train(&mut session, Engine::Tank, &[Wagon::Hopper; 3], &stops).unwrap();
+    let double = |session: &mut Session| {
+        let tracks = session.world.network.segments.values();
+        let places: Vec<DVec2> = tracks
+            .filter(|track| track.station.is_none())
+            .map(|track| track.path.at(track.length() / 2.0).0)
+            .collect();
+        double_line(session, &places).unwrap();
+    };
+    let again = |session: &Session, version| {
+        let mut record = session.record();
+        record.version = version;
+        Session::resume(record).map(|again| again.world.hash())
+    };
+    let run = |session: &mut Session, ticks| {
+        for _ in 0..ticks {
+            session.world.tick();
+        }
+    };
+
+    // Its train stands at a platform when the second track is laid.
+    let mut early = session.clone();
+    double(&mut early);
+    run(&mut early, MONTH);
+    assert_eq!(again(&early, 8).unwrap(), early.world.hash());
+
+    // Its train is on the way back, on what becomes the track for the other way.
+    let home = stops[0].station;
+    let is_back = |session: &Session| {
+        let mut trains = session.world.trains.values();
+        trains.all(|train| {
+            let to = train.route[train.next].station;
+            train.standing_at().is_none() && to == home
+        })
+    };
+    while !is_back(&session) {
+        run(&mut session, 1);
+    }
+    double(&mut session);
+    run(&mut session, MONTH);
+    assert_eq!(again(&session, 9).unwrap(), session.world.hash());
+    let refused = again(&session, 8).unwrap_err();
+    assert!(refused.contains("older version"), "{refused}");
+}
+
+/// Were the second track to end where the loops begin, signals would make one block of the rest.
+#[test]
+fn a_second_track_takes_the_place_of_loops_that_touch() {
+    let (mut session, [west, east]) = busy_line(1);
+    let at = spot(&session, 30.0);
+    session
+        .apply(Command::BuildLoop { at, left: true })
+        .unwrap();
+    let nodes = session.world.network.nodes.values();
+    let is_shared = nodes.filter(|node| node.branches.len() == 4).count() == 1;
+    assert!(is_shared, "the two loops do not touch");
+    let second = session.world.remedy(west, east, Remedy::Second).unwrap();
+    assert_eq!(second.gain.as_ref().unwrap().loops, 0);
+    second.lay(&mut session).unwrap();
+    let network = &session.world.network;
+    for x in [-700.0, -300.0, 30.0, 700.0] {
+        let track = &network.segments[&spot(&session, x).segment];
+        assert!(track.running.is_some(), "single at {x}");
+    }
+}

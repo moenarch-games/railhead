@@ -203,7 +203,12 @@ impl World {
         self.legs_on(&self.network, from, to)
     }
 
-    fn legs_on(&self, network: &Network, from: StationId, to: StationId) -> Option<Vec<Leg>> {
+    pub(crate) fn legs_on(
+        &self,
+        network: &Network,
+        from: StationId,
+        to: StationId,
+    ) -> Option<Vec<Leg>> {
         let platforms = &self.stations.get(&from)?.platforms;
         let starts: Vec<Leg> = platforms
             .iter()

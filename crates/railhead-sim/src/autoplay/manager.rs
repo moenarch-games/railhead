@@ -6,18 +6,22 @@ use std::sync::Arc;
 
 use glam::DVec2;
 
-use super::{
-    Opened, SIGHT, Style, Way, add_train, double_line, open_way, signal_both, survey_way,
-    survey_ways,
-};
+mod remedy;
+
+pub(crate) use remedy::Running;
+pub use remedy::{Gain, Remedy};
+
+use super::{Opened, SIGHT, Style, Way, add_train, open_way, signal_both, survey_way, survey_ways};
 use crate::cargo::{Cargo, Wagon};
 use crate::charter::{Charter, speed};
 use crate::command::Command;
+use crate::errand::at_once;
 use crate::forecast::{Course, Journey, Run};
 use crate::places::{Site, SiteKind};
 use crate::replay::Session;
 use crate::service::{MOST, answer};
-use crate::survey::{Money, POUND, Refusal};
+use crate::survey::{Money, POUND};
+use crate::surveyor::Proposal;
 use crate::track::{StationId, TrainId};
 use crate::train::{Engine, MAX_WAGONS, Stop, TICKS_PER_SECOND, length_of, mass_of, price_of};
 use crate::world::{MONTH, World};
@@ -28,8 +32,15 @@ const SECOND: f64 = 0.7;
 const MORE: usize = 5;
 /// The seconds a journey loses at stations, and what a unit takes to load.
 const TURNING: f64 = 60.0;
-/// How much longer a journey takes on a single line with a loop that so many trains share.
-const SHARED: [f64; 3] = [1.0, 1.25, 1.6];
+/// How much longer a journey takes on a single line for every other train that shares a passing place
+/// or the way to one.
+const SHARED: f64 = 0.55;
+/// How many trains a single line with so many passing loops has room for: one on each piece between
+/// them. One more carries hardly more, and with two more the line carries less than before.
+pub(crate) const fn room_for(loops: usize) -> usize {
+    loops + 1
+}
+
 /// The seconds between two trains that a station lets come one after the other.
 const HEADWAY: f64 = 100.0;
 /// The share of their journeys that three passenger trains make for people, and not for each other.
@@ -51,8 +62,8 @@ const SOON: f64 = 15.0;
 const STARTING: f64 = 2.0;
 /// How many months it saves for one.
 const SAVES: f64 = 4.0;
-const LOOKS_AGAIN: u64 = 4;
-/// How many months pass before it asks again whether a line could be bettered.
+const LOOKS_AGAIN: u64 = 3;
+/// How many months pass before it looks for a cut-off again.
 const BETTERS: u64 = 8;
 /// What a whole charter is worth to the player besides the money its trains earn, shared out over the
 /// units it asks for.
@@ -70,7 +81,7 @@ const REACHES: f64 = 0.5;
 /// the profits into the next line: what an industry makes of deliveries once it has them, too.
 /// Where goods still pile up it takes longer or stronger trains, or doubles the line and signals it
 /// for more, if that pays in time.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Manager {
     pub plan: Plan,
     lines: Vec<Line>,
@@ -82,6 +93,35 @@ pub struct Manager {
     turned: BTreeMap<TrainId, u32>,
     /// The month, and the lines and the ways there were, when it found nothing to build.
     looked: Option<(u64, usize, usize)>,
+    /// What it has done to its lines, the first thing first.
+    pub works: Vec<Work>,
+    /// What could be done about them.
+    found: Vec<Mending>,
+}
+
+/// Something done to a line: when, to which of the player's lines, what, and what it cost.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Work {
+    pub month: u64,
+    pub line: usize,
+    /// Nothing but laying it in the first place, if there is none.
+    pub what: Option<Remedy>,
+    pub price: Money,
+}
+
+/// Something it could do about one of its lines.
+#[derive(Clone)]
+struct Mending {
+    line: usize,
+    remedy: Remedy,
+    way: Proposal,
+}
+
+impl Mending {
+    fn worth(&self, months: f64) -> Option<f64> {
+        let gain = self.way.gain.as_ref()?;
+        Some(gain.worth(self.way.price, months))
+    }
 }
 
 /// A way of playing: what the scripted player builds and carries, to compare one with another.
@@ -95,9 +135,10 @@ pub struct Plan {
     /// The engines it buys, and the fewest and the most wagons its trains have.
     pub engines: &'static [Engine],
     pub wagons: [usize; 2],
-    /// Whether it doubles lines, and whether it betters them.
-    pub doubles: bool,
-    pub betters: bool,
+    /// What it does about its lines once trains run on them.
+    pub mends: &'static [Remedy],
+    /// Whether it does more than run the trains its lines may have.
+    pub builds: bool,
 }
 
 impl Default for Plan {
@@ -122,10 +163,10 @@ impl Plan {
         carries: &Cargo::ALL,
         engines: &Engine::ALL,
         wagons: [2, MAX_WAGONS],
-        doubles: true,
-        betters: true,
+        mends: &Remedy::ALL,
+        builds: true,
     };
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 13] = [
         Self::ALLROUND,
         // One way past the hills on every line.
         Self {
@@ -162,7 +203,33 @@ impl Plan {
         },
         Self {
             name: "single",
-            doubles: false,
+            mends: &[Remedy::Trains, Remedy::Loops, Remedy::CutOff],
+            ..Self::ALLROUND
+        },
+        // The lines it ends with are those it began with, or it knows one answer to all.
+        Self {
+            name: "leaves",
+            mends: &[],
+            ..Self::ALLROUND
+        },
+        Self {
+            name: "refits",
+            mends: &[Remedy::Trains],
+            ..Self::ALLROUND
+        },
+        Self {
+            name: "loops",
+            mends: &[Remedy::Loops],
+            ..Self::ALLROUND
+        },
+        Self {
+            name: "doubles",
+            mends: &[Remedy::Second],
+            ..Self::ALLROUND
+        },
+        Self {
+            name: "cuts",
+            mends: &[Remedy::CutOff],
             ..Self::ALLROUND
         },
     ];
@@ -261,12 +328,17 @@ struct Trade {
     supply: f64,
     distance: f64,
     most: usize,
+    /// How many passing places it has while it is a single line, and whether it is double.
+    loops: usize,
     is_double: bool,
-    /// Whether it comes from the ground or from people, and so from a place that answers.
-    grows: bool,
+    /// Whether more trains than there is room for get into each other's way.
+    crowds: bool,
+    /// How many times as much the place may come to send, if it is one that answers.
+    grows: Option<f64>,
     prize: Prize,
 }
 
+#[derive(Clone)]
 struct Line {
     /// What it cost to lay.
     price: Money,
@@ -280,16 +352,20 @@ struct Line {
     trains: Vec<TrainId>,
     /// How many can run without locking the line: one where there was no room for a loop.
     most: usize,
+    loops: usize,
     /// Places along it.
     places: Vec<DVec2>,
-    /// Whether it has a second track, and whether it cannot get one.
+    /// Whether it has a second track.
     is_double: bool,
-    stays_single: bool,
     /// Whether the second track has yet to be laid and signalled.
     is_ordered: bool,
-    /// The month it was last looked at for a better way, and how many it got.
+    /// The month it was last asked what can be done about it, the one a cut-off was looked for, and
+    /// how much was done.
     looked: u64,
-    bettered: usize,
+    searched: u64,
+    mended: usize,
+    /// How many trains its track has room for, as trains that locked have shown.
+    bears: usize,
 }
 
 impl Manager {
@@ -317,7 +393,7 @@ impl Manager {
                 line.fleet.engine,
                 line.fleet.wagons.len(),
                 line.is_double,
-                line.bettered,
+                line.mended,
                 line.fleet.monthly / POUND,
             )
         };
@@ -328,7 +404,19 @@ impl Manager {
     /// How many better ways it has laid where trains ran already.
     #[must_use]
     pub fn bettered(&self) -> usize {
-        self.lines.iter().map(|line| line.bettered).sum()
+        self.lines.iter().map(|line| line.mended).sum()
+    }
+
+    /// The stations of each line, its cargo, and how many trains it may have.
+    pub fn served(&self) -> impl Iterator<Item = ([Stop; 2], Cargo, usize)> {
+        self.lines.iter().map(|l| (l.stops, l.cargo, l.most))
+    }
+
+    /// Lets one of its lines have so many trains, whatever it reckons.
+    pub fn grant(&mut self, line: usize, trains: usize) {
+        let line = &mut self.lines[line];
+        line.most = trains.max(1);
+        line.fleet.trains = line.most;
     }
 
     /// The trains of each line.
@@ -350,24 +438,19 @@ impl Manager {
         if self.add(session) {
             return;
         }
-        if session.world.tick / MONTH % LOOKS_AGAIN == LOOKS_AGAIN - 1 {
-            self.refit(session);
+        if !self.plan.builds {
+            return;
         }
         let begun = |line: &Line| line.trains.len() < line.fleet.trains.min(line.most).min(2);
         if self.lines.iter().any(begun) {
             return;
         }
-        // A second track that soon pays back goes before another line.
-        let doubles = self.plan.doubles;
-        if doubles && self.double(session, SOON) || self.open(session) {
+        self.look_over(&session.world);
+        // What soon pays back goes before another line.
+        if self.mend(session, SOON) || self.open(session) {
             return;
         }
-        if doubles && self.double(session, HORIZON) {
-            return;
-        }
-        if self.plan.betters {
-            self.better(session);
-        }
+        self.mend(session, HORIZON);
     }
 
     /// Sends a train that is locked in back, which lets the others by. If the same ones lock
@@ -391,6 +474,7 @@ impl Manager {
                     if line.trains.contains(&id) {
                         line.trains.retain(|other| *other != id);
                         line.most = line.trains.len().max(1);
+                        line.bears = line.most;
                     }
                 }
                 break;
@@ -424,45 +508,6 @@ impl Manager {
             }
         }
         false
-    }
-
-    /// Gives the trains of a line other engines and wagons where that pays.
-    fn refit(&mut self, session: &mut Session) {
-        for line in &mut self.lines {
-            let world = &session.world;
-            let Some(course) = world.course(line.stops[0].station, line.stops[1].station) else {
-                continue;
-            };
-            let trade = line.trade(world, line.most, line.is_double);
-            let Some(better) = fit(&course, trade, &self.plan, line.trains.len()) else {
-                continue;
-            };
-            let now = reckon(
-                &course,
-                trade,
-                line.fleet.engine,
-                &line.fleet.wagons,
-                trade.most,
-            );
-            let gain = better.worth() - now.map_or(0, |fleet| fleet.worth());
-            let price = better.each() * line.trains.len() as Money;
-            if gain as f64 * months_left(world).min(HORIZON) > price as f64 {
-                line.fleet = better;
-            }
-            for id in &line.trains {
-                let (engine, wagons) = (line.fleet.engine, line.fleet.wagons.clone());
-                let is_other = session.world.trains[id].make() != (engine, wagons.as_slice());
-                if is_other && session.world.cash > line.fleet.each() + PURSE {
-                    // It only fails for want of money, and is tried again.
-                    let train = *id;
-                    let _ = session.apply(Command::Refit {
-                        train,
-                        engine,
-                        wagons,
-                    });
-                }
-            }
-        }
     }
 
     /// Builds the next line, if there is one the money is there for.
@@ -508,6 +553,12 @@ impl Manager {
             *session = trial;
             let mut line = line(&way, offer, opened);
             line.style = self.plan.styles[way.style].name;
+            self.works.push(Work {
+                month: session.world.tick / MONTH,
+                line: self.lines.len(),
+                what: None,
+                price: way.price,
+            });
             self.lines.push(line);
             return true;
         }
@@ -563,6 +614,7 @@ impl Manager {
         // What the lines there are could still become.
         let later: Vec<Doubled> = match aim {
             Aim::Profit(_) => Vec::new(),
+            _ if !self.plan.mends.contains(&Remedy::Second) => Vec::new(),
             _ => self.lines.iter().filter_map(|l| l.doubled(world)).collect(),
         };
         // Also where the target seems out of reach: the reckoning is no better than a guess.
@@ -662,8 +714,10 @@ impl Manager {
                     supply: monthly(world, &way.serves, cargo, site) * self.part(way, cargo),
                     distance: way.distance,
                     most: way.most(),
+                    loops: way.most() - 1,
+                    crowds: true,
                     is_double: false,
-                    grows: site.makes().is_some(),
+                    grows: may_grow(site),
                     prize: prize(world, &way.serves, cargo),
                 };
                 let Some(fleet) = fit(&way.course, trade, &self.plan, 0) else {
@@ -671,7 +725,11 @@ impl Manager {
                 };
                 let price = (way.price + fleet.each() * fleet.trains as Money) as f64;
                 let worth = fleet.monthly.max(1) as f64;
-                let doubled = self.plan.doubles.then(|| doubled(way, trade, &fleet));
+                let doubled = self
+                    .plan
+                    .mends
+                    .contains(&Remedy::Second)
+                    .then(|| doubled(way, trade, &fleet));
                 offers.push((
                     [price, worth],
                     Offer {
@@ -703,101 +761,129 @@ impl Manager {
         ranked.into_iter().map(|(_, offer)| offer).collect()
     }
 
-    /// Doubles a line that has more to carry than its trains can, if that pays back in so many
-    /// months and in the time left.
-    fn double(&mut self, session: &mut Session, within: f64) -> bool {
-        let world = &session.world;
-        for line in &mut self.lines {
-            // Where the others would make a train too slow to count, one alone is all there can be.
-            let least = if line.trade(world, 1, false).prize.counts {
-                line.fleet.trains
-            } else {
-                line.fleet.trains.max(2)
-            };
-            if line.is_double || line.stays_single || line.trains.len() < line.most.min(least) {
-                continue;
-            }
-            let Some(course) = world.course(line.stops[0].station, line.stops[1].station) else {
-                continue;
-            };
-            let with = |trains, is_double| {
-                let trade = line.trade(world, trains, is_double);
-                reckon(
-                    &course,
-                    trade,
-                    line.fleet.engine,
-                    &line.fleet.wagons,
-                    trains,
-                )
-            };
-            let worth = |fleet: &Fleet| {
-                fleet.worth() as f64 * HORIZON - (fleet.each() * fleet.trains as Money) as f64
-            };
-            // Where a station keeps one platform, more trains than there are blocks would jam.
-            let blocks = (2.0 * line.trade(world, 1, true).distance / SIGHT) as usize;
-            let most = (line.most + MORE).min(blocks).max(line.most);
-            let more = (line.most..=most).filter_map(|trains| with(trains, true));
-            let then = more.max_by(|a, b| worth(a).total_cmp(&worth(b)));
-            let (Some(now), Some(then)) = (with(line.most, false), then) else {
-                continue;
-            };
-            let gain = (then.worth() - now.worth()) as f64 * months_left(world).min(within);
-            let trains = then.trains.saturating_sub(line.trains.len()) as Money * line.fleet.each();
-            if gain < trains as f64 {
-                continue;
-            }
-            let mut trial = session.clone();
-            // The price of the track and of the trains, and whether it is laid at once.
-            let (track, is_laid) = match double_line(&mut trial, &line.places) {
-                Ok(true) => (world.cash - trial.world.cash, true),
-                Ok(false) => {
-                    let order = trial.world.orders.last().expect("just ordered");
-                    (order.price, false)
-                }
-                Err(Refusal::TooExpensive { price, .. }) => {
-                    // It is worth to save for it.
-                    let is_near = price as f64 <= world.cash as f64 + SAVES * brings(world);
-                    if gain > (price + trains) as f64 && is_near {
-                        return true;
-                    }
-                    continue;
-                }
-                Err(_) => {
-                    line.stays_single = true;
-                    continue;
-                }
-            };
-            if gain > (track + trains) as f64 && world.cash > track + line.fleet.each() + PURSE {
-                line.is_double = true;
-                line.is_ordered = !is_laid;
-                line.most = then.trains;
-                *session = trial;
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Lays a better way beside a climb where trains run already, if what it saves them pays for it.
-    fn better(&mut self, session: &mut Session) {
-        let month = session.world.tick / MONTH;
-        let months = months_left(&session.world).min(HORIZON);
-        for line in &mut self.lines {
-            if line.trains.len() < 2 || month < line.looked + BETTERS || line.is_ordered {
+    /// Asks from time to time what can be done about each of its lines that has its trains.
+    fn look_over(&mut self, world: &World) {
+        let month = world.tick / MONTH;
+        for (index, line) in self.lines.iter_mut().enumerate() {
+            let is_full = line.trains.len() >= line.fleet.trains.min(line.most).max(1);
+            if !is_full || line.is_ordered || month < line.looked + LOOKS_AGAIN {
                 continue;
             }
             line.looked = month;
+            let asks_all = month >= line.searched + BETTERS;
+            if asks_all {
+                line.searched = month;
+            }
             let [from, to] = line.stops.map(|stop| stop.station);
-            let Some(way) = session.world.better(from, to) else {
-                continue;
-            };
-            let saved = way.savings.map_or(0, |savings| savings.monthly) as f64;
-            let is_worth = saved * months > way.price as f64;
-            if is_worth && session.world.cash > way.price + PURSE && way.lay(session).is_ok() {
-                line.bettered += 1;
-                return;
+            // A cut-off takes long to find, and one that was no good is none soon after.
+            let is_asked = |remedy: Remedy| remedy != Remedy::CutOff || asks_all;
+            self.found
+                .retain(|found| found.line != index || !is_asked(found.remedy));
+            for remedy in self.plan.mends.iter().copied().filter(|r| is_asked(*r)) {
+                let way = at_once(world.look_for_remedy(from, to, remedy, &self.plan));
+                // What locked on this track before would lock again.
+                let bears = |way: &Proposal| {
+                    let trains = way.gain.as_ref().map_or(0, |gain| gain.then.trains);
+                    remedy != Remedy::Trains || trains <= line.bears
+                };
+                self.found.extend(way.ok().filter(bears).map(|way| Mending {
+                    line: index,
+                    remedy,
+                    way,
+                }));
             }
         }
+    }
+
+    /// Does the best there is to do about one of its lines, if that pays back in so many months and
+    /// in the time left. True also while it saves for it.
+    fn mend(&mut self, session: &mut Session, within: f64) -> bool {
+        let world = &session.world;
+        let months = months_left(world).min(within);
+        let price = |found: &Mending| {
+            let train = found.way.gain.as_ref().map_or(0, |gain| gain.then.each());
+            found.way.price + train + PURSE
+        };
+        let near = world.cash as f64 + SAVES * brings(world);
+        let best = self
+            .found
+            .iter()
+            .enumerate()
+            .filter(|(_, found)| price(found) as f64 <= near)
+            .filter_map(|(index, found)| Some((found.worth(months)?, index)))
+            .filter(|(worth, _)| *worth > 0.0)
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, index)) = best else {
+            return false;
+        };
+        if price(&self.found[index]) > world.cash {
+            return true;
+        }
+        let found = self.found.remove(index);
+        self.take(session, &found)
+    }
+
+    /// Has it done.
+    fn take(&mut self, session: &mut Session, found: &Mending) -> bool {
+        let Some(gain) = &found.way.gain else {
+            return false;
+        };
+        let before = session.world.cash;
+        if found.way.lay(session).is_err() {
+            return false;
+        }
+        // What else was thought of for this line was for the line as it was.
+        self.found.retain(|other| other.line != found.line);
+        let line = &mut self.lines[found.line];
+        line.is_ordered = !found.way.unsigned.is_empty();
+        line.is_double = gain.is_double;
+        line.loops = gain.loops;
+        if found.remedy != Remedy::Trains {
+            line.bears = usize::MAX;
+        }
+        line.most = gain.then.trains.max(line.trains.len());
+        line.fleet = gain.then.clone();
+        line.mended += 1;
+        self.works.push(Work {
+            month: session.world.tick / MONTH,
+            line: found.line,
+            what: Some(found.remedy),
+            price: before - session.world.cash,
+        });
+        for train in &line.trains {
+            let (engine, wagons) = (line.fleet.engine, line.fleet.wagons.clone());
+            let is_other = session.world.trains[train].make() != (engine, wagons.as_slice());
+            if is_other && session.world.cash > line.fleet.each() + PURSE {
+                // It only fails for want of money.
+                let _ = session.apply(Command::Refit {
+                    train: *train,
+                    engine,
+                    wagons,
+                });
+            }
+        }
+        true
+    }
+
+    /// Does one thing about one of its lines whether or not that pays, if it can be done. Returns
+    /// what it reckons to have of it after so many months, in pounds.
+    pub fn better_by(
+        &mut self,
+        session: &mut Session,
+        line: usize,
+        remedy: Remedy,
+        months: f64,
+    ) -> Option<f64> {
+        let [from, to] = self.lines[line].stops.map(|stop| stop.station);
+        let plan = self.plan;
+        let way = at_once(session.world.look_for_remedy(from, to, remedy, &plan));
+        let found = Mending {
+            line,
+            remedy,
+            way: way.ok()?,
+        };
+        let worth = found.worth(months)?;
+        self.take(session, &found).then_some(worth / POUND as f64)
     }
 
     /// Whether there is something to carry on an offered line: an industry has one line for each
@@ -1010,15 +1096,17 @@ impl Line {
             supply: monthly(world, &serves, self.cargo, &world.sites[self.from]),
             distance: from.at.distance(to.at),
             most,
+            loops: self.loops,
+            crowds: true,
             is_double,
-            grows: world.sites[self.from].makes().is_some(),
+            grows: may_grow(&world.sites[self.from]),
             prize: prize(world, &serves, self.cargo),
         }
     }
 
     /// What a second track would still bring.
     fn doubled(&self, world: &World) -> Option<Doubled> {
-        if self.is_double || self.stays_single || self.is_ordered {
+        if self.is_double || self.is_ordered {
             return None;
         }
         let course = world.course(self.stops[0].station, self.stops[1].station)?;
@@ -1058,8 +1146,10 @@ pub(crate) fn suited(
                     supply: monthly(world, serves, cargo, site),
                     distance,
                     most,
+                    loops: most - 1,
+                    crowds: true,
                     is_double: false,
-                    grows: site.makes().is_some(),
+                    grows: may_grow(site),
                     prize: Prize::default(),
                 };
                 let fleet = fit(&course, trade, &Plan::ALLROUND, 0);
@@ -1117,8 +1207,10 @@ pub(crate) fn aid(
                 supply: monthly(world, &serves, cargo, site),
                 distance,
                 most,
+                loops: most - 1,
+                crowds: true,
                 is_double: false,
-                grows: site.makes().is_some(),
+                grows: may_grow(site),
                 prize: prize(world, &serves, cargo),
             };
             let fleet = fit(&course, trade, &Plan::ALLROUND, 0);
@@ -1152,9 +1244,12 @@ pub(crate) fn carriers(world: &World, way: &Way, cargo: Cargo, speed: f64) -> Op
             cargo,
             supply: monthly(world, &way.serves, cargo, site),
             distance: way.distance,
-            most: if is_double { MORE } else { 0 } + way.most(),
+            // As the terms of charters always were drawn, so that they ask for no less than before.
+            most: if is_double { MORE } else { 0 } + if way.most() > 1 { 3 } else { 1 },
+            loops: way.most() - 1,
+            crowds: false,
             is_double,
-            grows: site.makes().is_some(),
+            grows: may_grow(site),
             prize: Prize {
                 counts: true,
                 each: 1_000.0,
@@ -1207,16 +1302,30 @@ fn reckon(
     wagons: &[Wagon],
     trains: usize,
 ) -> Option<Fleet> {
-    let journey = course.journey(engine, wagons, trade.cargo, trade.distance);
     let is_both = trade.cargo == Cargo::Passengers;
     let length = length_of(wagons.len());
     let full = mass_of(engine, wagons, Some(trade.cargo));
     let back = mass_of(engine, wagons, is_both.then_some(trade.cargo));
     let gets_up = course.is_climbed(engine, full, length)
         && course.reversed().is_climbed(engine, back, length);
-    if !gets_up || journey.there.slowest.min(journey.back.slowest) < SLOWEST {
+    if !gets_up {
         return None;
     }
+    let fleet = reckon_running(course, trade, engine, wagons, trains);
+    let Journey { there, back, .. } = &fleet.journey;
+    (there.slowest.min(back.slowest) >= SLOWEST).then_some(fleet)
+}
+
+/// The same for trains that do run there, however slowly.
+fn reckon_running(
+    course: &Course,
+    trade: Trade,
+    engine: Engine,
+    wagons: &[Wagon],
+    trains: usize,
+) -> Fleet {
+    let journey = course.journey(engine, wagons, trade.cargo, trade.distance);
+    let is_both = trade.cargo == Cargo::Passengers;
     let ways = if is_both { 2.0 } else { 1.0 };
     let units = f64::from(Wagon::CAPACITY) * wagons.len() as f64;
     let run = journey.there.seconds + journey.back.seconds;
@@ -1225,9 +1334,19 @@ fn reckon(
         let alone = run + TURNING + ways * units * LOADING;
         1.0 + (trains as f64 * HEADWAY - alone).max(0.0) / run
     } else {
-        SHARED[trains.clamp(1, SHARED.len()) - 1]
+        let with = |trains: usize| 1.0 + SHARED * (trains as f64 - 1.0) / (trade.loops + 1) as f64;
+        let room = room_for(trade.loops);
+        if trade.crowds && trains > room {
+            // More trains carry no more: they only wait longer.
+            let standing = TURNING + ways * units * LOADING;
+            let least = run * with(room) + standing;
+            (least * trains as f64 / room as f64 - standing) / run
+        } else {
+            with(trains)
+        }
     };
-    let round = run * shared + TURNING + ways * units * LOADING;
+    let standing = TURNING + ways * units * LOADING;
+    let round = run * shared + standing;
     // Three on a single line run in a bunch: the second one finds few people left.
     let is_bunched = trade.cargo == Cargo::Passengers && !trade.is_double && trains > 2;
     let seen = if is_bunched { BUNCHED } else { 1.0 };
@@ -1240,9 +1359,9 @@ fn reckon(
     for _ in 0..HORIZON as usize {
         let fetched = (supply * kept).min(rounds * ways * units);
         carried += fetched / HORIZON;
-        if trade.grows {
+        if let Some(most) = trade.grows {
             supply *= 1.0 + answer(fetched / supply);
-            supply = supply.min(trade.supply * MOST);
+            supply = supply.min(trade.supply * most);
         }
     }
     // Who waits at a loop comes late, and people pay for that.
@@ -1274,7 +1393,7 @@ fn reckon(
     } else {
         0.0
     };
-    Some(Fleet {
+    Fleet {
         engine,
         wagons: wagons.to_vec(),
         trains,
@@ -1289,7 +1408,7 @@ fn reckon(
         prize: trade.prize.each * carried * quick,
         journey,
         speed: made,
-    })
+    }
 }
 
 fn line(way: &Way, offer: Offer, opened: Opened) -> Line {
@@ -1313,13 +1432,21 @@ fn line(way: &Way, offer: Offer, opened: Opened) -> Line {
         fleet: offer.fleet,
         trains: Vec::new(),
         most: if opened.passing { way.most() } else { 1 },
+        loops: usize::from(opened.passing),
         places: opened.places,
         is_double: false,
-        stays_single: false,
         is_ordered: false,
         looked: 0,
-        bettered: 0,
+        searched: 0,
+        mended: 0,
+        bears: usize::MAX,
     }
+}
+
+/// How many times as much a place can still come to send: what comes from the ground or from people
+/// answers to how it is served.
+fn may_grow(site: &Site) -> Option<f64> {
+    site.makes().map(|_| MOST / site.service.custom)
 }
 
 /// What there is to carry in a month from `site` on a line whose stations serve what `serves`

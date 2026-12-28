@@ -56,12 +56,14 @@ that counts says so when it is paid, and the surveyor (`P`) tells of every way w
    travel between towns. **Coal** from the colliery sells in the towns too, but an ironworks that gets it
    as well as ore makes nearly twice the ironware: bring both lines to one works and send its ironware
    on. Goods come to the station a train fetches them from. A second train on a single line needs a
-   passing loop (`L`) to meet the first.
+   passing loop (`L`) to meet the first. A single line has room for one train more than it has loops; with
+   more, they wait for each other and carry no more.
 5. **Double the line** once its trains wait for each other. `N` and a click beside a track lay a second
    one along it, round its curves and over its bridges, with a platform at each station and a
    crossover before it; `O` takes the whole line or 600 m.
-   Where a train stands on the loop that makes way, the track is ordered and laid once it has left. New track can be laid double from the start.
-   Trains keep left. `C` joins two tracks that lie side by side wherever you want it.
+   Trains that are under way on it are set over to the track for their way and go on; only where one stands between
+   the points and a platform somebody has yet to leave is the track ordered, and laid once it has gone on. New track
+   can be laid double from the start. Trains keep left. `C` joins two tracks that lie side by side wherever you want it.
 6. **Divide it with signals** (`F`), so that trains follow each other, one to a block. A signal faces one
    way and closes the track to trains from the other, unless another signal faces them. `R` chooses the
    kind: a **block signal** opens when the block behind it is clear, a **junction signal** only when the
@@ -69,16 +71,22 @@ that counts says so when it is paid, and the surveyor (`P`) tells of every way w
    sets one signal or a row of them. Click a signal again to take it away. Track without signals goes on
    working by itself.
 7. **Cross other lines** by laying track across them, over them on a bridge or on the level (`O`). A
-   crossing on the level is cheap, but only one line has it at a time.
+   crossing on the level is cheap, but only one line has it at a time. If both lines have signals there, both
+   lie in one block; one without signals goes on working by itself.
 8. **Look at the traffic** (`V`): the blocks on the map, red where a train holds one, what each line
    carries month by month, how much of their time its trains wait, and where. A waiting train says at
    which signal it stands and for which train. When trains have locked each other in, the game says so
    and offers what gets them out.
 
-9. **Better a line** that has outgrown its climb. Lay new track from one place on it to another, through
-   the hill this time: the plan tells what that saves the trains that run there, and in how many months it
-   has paid for itself. They take it by themselves. The surveyor finds the best place for it if you click
-   the two stations of a line that is there.
+9. **Better a line** that has become too full, too slow or too steep for what it now carries. Click its two
+   stations with the surveyor (`P`), and what can be done about it is shown beside what it brings now: other or
+   more **trains**, more passing **loops**, a **second** track, a **cut-off** past its worst climb. For each you see
+   the price, the trains the line then suits and what they cost, what it brings a month more, and in how many
+   months that has paid for itself; or that it is best left alone. One click does it; more trains
+   you buy at one of its stations. No answer is right
+   everywhere: it depends on how much waits, how far it goes, how steep the way is and how long the game still
+   lasts. You can also lay a cut-off by hand, from one place on a line to another: the plan tells what it saves the
+   trains that run there, and they take it by themselves.
 
 ### The range
 
