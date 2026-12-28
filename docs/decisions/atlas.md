@@ -50,6 +50,10 @@ What works today is described in the [README](../../README.md).
   answer: "the land sets a charter's terms, at most three, keep it". That answers Q36.i19 in what it asks. The
   figures by which the land sets them today (lines up to £216,000 of track, the pit's tonnage between a single
   and a double line, 85 % of the best speed) were not put to the owner one by one and stay as Q36.i19 has them.
+- **D15.i24** (owner, 2026-12-28): Games begun before charters lose nothing by them. The owner had been told:
+  "Today they lose nothing; an unfinished game goes on for the £400,000 it was begun with." The answer: "old
+  games lose nothing, keep it". That answers Q39.i19. It was asked about charters; what a later change to the
+  rules may cost old games (Q34.i18) was not asked and stays open.
 
 ## Interpretations
 
