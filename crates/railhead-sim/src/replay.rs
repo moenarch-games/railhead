@@ -2,16 +2,20 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::changeover;
 use crate::command::Command;
 use crate::scenario::Scenario;
 use crate::survey::Refusal;
 use crate::world::World;
 
 /// Raised whenever the same commands no longer give the same session.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 /// The oldest version whose commands still give the same session. Its companies had no charter but a
 /// profit to make.
 pub const OLDEST: u32 = 7;
+/// The first version in which trains are set over when their line gets a second track. A session of an
+/// older one goes on as long as none of its commands does anything else now.
+const SETS_OVER: u32 = 9;
 
 /// Everything needed to play a session again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,9 +93,13 @@ impl Session {
                 "the save was made on a different kind of machine, whose land differs".into(),
             );
         }
+        let is_older = record.version < SETS_OVER;
         for (tick, command) in record.commands {
             while session.world.tick < tick {
                 session.step()?;
+            }
+            if is_older && changeover::is_other_now(&session.world, &command) {
+                return Err("the save is from an older version of the game, in which its trains did otherwise on double track".into());
             }
             session
                 .apply(command)

@@ -3,8 +3,8 @@
 
 mod manager;
 
-pub use manager::{Aid, Fleet, Manager, Offer, Plan};
-pub(crate) use manager::{aid, carriers, fastest, suited};
+pub use manager::{Aid, Fleet, Gain, Manager, Offer, Plan, Remedy, Work};
+pub(crate) use manager::{Running, aid, carriers, fastest, room_for, suited};
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
@@ -418,8 +418,8 @@ fn end_node(world: &World, station: StationId, end: usize) -> NodeId {
 }
 
 /// Lays `track` from station to station. Other lines are crossed on the level, but their passing
-/// loops on bridges: one of a loop's tracks is nearly always taken, and who has to find both free
-/// waits for good.
+/// loops and double track on bridges: one of two tracks is nearly always taken, and who has to find
+/// both free waits for good.
 fn lay(
     session: &mut Session,
     from: StationId,
@@ -433,12 +433,13 @@ fn lay(
     let mut trial = session.clone();
     let laid = lay_crossing(&mut trial, from, to, track, Crossing::Level)?;
     let network = &trial.world.network;
-    let is_of_loop = |id: SegmentId| {
+    let is_of_two = |id: SegmentId| {
         let crossed = &network.segments[&id];
         let mut others = network.segments.iter();
-        others.any(|(other, segment)| *other != id && is_beside(crossed, segment))
+        crossed.running.is_some()
+            || others.any(|(other, segment)| *other != id && is_beside(crossed, segment))
     };
-    if laid.iter().any(|id| network.crossed(*id).any(is_of_loop)) {
+    if laid.iter().any(|id| network.crossed(*id).any(is_of_two)) {
         return lay_crossing(session, from, to, track, Crossing::Over);
     }
     *session = trial;
@@ -808,7 +809,7 @@ impl Way {
     /// How many trains can run on it while it is a single line.
     #[must_use]
     pub fn most(&self) -> usize {
-        if self.passing.is_some() { 3 } else { 1 }
+        room_for(usize::from(self.passing.is_some()))
     }
 }
 

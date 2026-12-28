@@ -147,6 +147,10 @@ pub enum Refusal {
     /// No track runs beside this one.
     NoTrackBeside,
     TrainInTheWay,
+    /// No train has anything to carry on this line.
+    NothingCarried,
+    /// The line would bring no more for it.
+    NothingGained,
     TooExpensive {
         price: Money,
         cash: Money,
@@ -299,6 +303,8 @@ impl std::fmt::Display for Refusal {
                 f,
                 "No second track here: a crossover joins two tracks side by side"
             ),
+            Self::NothingCarried => write!(f, "No train has anything to carry here"),
+            Self::NothingGained => write!(f, "The line would bring no more for it"),
             Self::TrainInTheWay => write!(f, "A train is here"),
             Self::TooExpensive { price, cash } => write!(
                 f,

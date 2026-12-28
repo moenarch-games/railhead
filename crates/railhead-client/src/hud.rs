@@ -384,7 +384,7 @@ fn beside_pointer(ui: &mut Ui, game: &Game) {
             };
             lines.push((price, GREEN));
             if !plan.clear.is_empty() {
-                let when = "A train is on the loop: laid and paid for as soon as it has left";
+                let when = "A train is at the points: laid and paid for once it has gone on";
                 lines.push((when.into(), BRASS));
             }
             if !matches!(command, Command::BuildStation(_)) {

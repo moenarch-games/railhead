@@ -6,6 +6,7 @@ use glam::DVec2;
 
 use crate::build::Works;
 use crate::cargo::{Cargo, PerCargo, Wagon};
+use crate::changeover::Move;
 use crate::charter::{Charter, Delivery, Standing, Tally};
 use crate::command::Order;
 use crate::dispatch::{self, Answer, Holders, Seat};
@@ -165,6 +166,9 @@ pub struct World {
     next: u32,
     pub(crate) events: Vec<Event>,
 }
+
+/// How often it is looked whether trains have made way for what is ordered, in seconds.
+const LOOKS: u64 = 2;
 
 impl World {
     /// The map of `seed`, untouched.
@@ -393,6 +397,29 @@ impl World {
             }
         }
         let before = std::mem::replace(&mut self.network, works.network);
+        for gone in &works.moves {
+            for leg in &self.trains[&gone.train].trail {
+                if let Some(segment) = self.network.segments.get_mut(&leg.segment) {
+                    segment.holder = None;
+                }
+            }
+        }
+        for Move {
+            train: id,
+            trail,
+            front,
+        } in works.moves
+        {
+            for leg in &trail {
+                let segment = self.network.segments.get_mut(&leg.segment);
+                segment.expect("known segment").holder = Some(id);
+            }
+            let train = self.trains.get_mut(&id).expect("known train");
+            train.trail = trail;
+            train.front = front;
+            train.hold = None;
+            train.asked = None;
+        }
         let mut platform = |id: SegmentId, station: StationId| {
             let segment = self.network.segments.get_mut(&id);
             segment.expect("known segment").station = Some(station);
@@ -564,7 +591,11 @@ impl World {
             return;
         }
         self.tick += 1;
-        if !self.orders.is_empty() {
+        if !self.orders.is_empty()
+            && self
+                .tick
+                .is_multiple_of(LOOKS * u64::from(TICKS_PER_SECOND))
+        {
             self.work_off();
         }
         let ids: Vec<TrainId> = self.trains.keys().copied().collect();

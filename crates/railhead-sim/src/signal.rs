@@ -2,11 +2,11 @@
 //!
 //! A signal stands at a node of plain track and is meant for the trains that go one way past it.
 //! Track that holds together without passing a signal is one block; a platform is always a block
-//! of its own, and lines that cross on the level belong to one block. A block with a signal at
-//! its border is given to one train at a time, whole. Where no signal stands the dispatcher hands
-//! out segments by its own rule ([`crate::dispatch`]).
+//! of its own, and lines that cross on the level belong to one block, unless only one of them has
+//! signals. A block with a signal at its border is given to one train at a time, whole. Where no
+//! signal stands the dispatcher hands out segments by its own rule ([`crate::dispatch`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
@@ -118,8 +118,19 @@ impl Blocks {
                 }
             }
         }
+        let posts = network.nodes.values().filter(|node| node.has_signal());
+        let beside = posts.flat_map(|node| node.branches.iter().map(|branch| branch.leg.segment));
+        let signalled: BTreeSet<usize> = beside.map(|id| find(&mut leader, place[&id])).collect();
+        let is_signalled: Vec<bool> = (0..ids.len())
+            .map(|index| signalled.contains(&find(&mut leader, index)))
+            .collect();
         for diamond in &network.diamonds {
-            join(&mut leader, diamond.segments[0], diamond.segments[1]);
+            // A line without signals that crosses one with them keeps its own rule, and its loops.
+            // Who runs over the crossing asks for the track that it crosses in any case.
+            let [one, other] = diamond.segments;
+            if is_signalled[place[&one]] == is_signalled[place[&other]] {
+                join(&mut leader, one, other);
+            }
         }
         let mut blocks = Self::default();
         let mut number = BTreeMap::new();

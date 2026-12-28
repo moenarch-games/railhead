@@ -4,11 +4,11 @@
 use std::time::Duration;
 
 use glam::DVec2;
-use railhead_sim::autoplay::{Aid, Style};
+use railhead_sim::autoplay::{Aid, Gain, Remedy, Style, signal_both};
 use railhead_sim::cargo::Cargo;
 use railhead_sim::errand::Errand;
 use railhead_sim::forecast;
-use railhead_sim::survey::Money;
+use railhead_sim::survey::{Money, Refusal};
 use railhead_sim::surveyor::{End, Found, Service};
 use railhead_sim::track::Segment;
 use railhead_sim::train::Engine;
@@ -20,13 +20,17 @@ use crate::tunnels::{course_of, on_the_land};
 use crate::ui::{Align, Area, BRASS, FADED, GREEN, PAPER, RED, Ui};
 use crate::view::Mark;
 
-/// What the ways are drawn in: round, over and through the hills, and the cut-off.
-const COLORS: [u32; 4] = [0x7fc4e8, 0xf0a94a, 0xd98be0, 0x9be07a];
+/// What the ways are drawn in: round, over and through the hills; and what can be done about a line
+/// that is there, in the order of [`Remedy::ALL`].
+const COLORS: [u32; 3] = [0x7fc4e8, 0xf0a94a, 0xd98be0];
+const REMEDIES: [u32; 4] = [0xe8e0c8, 0x7fc4e8, 0xf0a94a, 0x9be07a];
 const STYLES: [Style; 3] = [Style::ROUND, Style::OVER, Style::THROUGH];
 /// How near to a place a click means it, in metres.
 const NEAR: f64 = 260.0;
 /// The same for a station.
 const HERE: f64 = 90.0;
+/// After how many months a price is not soon paid back.
+const LATE: f64 = 30.0;
 const LABELS: f32 = 104.0;
 const COLUMN: f32 = 112.0;
 const LINE: f32 = 21.0;
@@ -69,7 +73,12 @@ impl Enquiry {
     }
 
     fn is_done(&self) -> bool {
-        self.ways.len() >= if self.now.is_some() { 1 } else { STYLES.len() }
+        let all = if self.now.is_some() {
+            Remedy::ALL.len()
+        } else {
+            STYLES.len()
+        };
+        self.ways.len() >= all
     }
 
     /// Does the next bit of the survey.
@@ -81,7 +90,9 @@ impl Enquiry {
         let work = self
             .work
             .get_or_insert_with(|| match (&self.now, self.ends) {
-                (Some(_), [End::Station(from), End::Station(to)]) => world.bettering(from, to),
+                (Some(_), [End::Station(from), End::Station(to)]) => {
+                    world.remedying(from, to, Remedy::ALL[next])
+                }
                 _ => world.proposing(self.ends, STYLES[next]),
             });
         let Some(found) = work.go_on() else {
@@ -89,7 +100,7 @@ impl Enquiry {
         };
         self.work = None;
         let (name, color) = if self.now.is_some() {
-            ("Better", COLORS[3])
+            (Remedy::ALL[next].name(), REMEDIES[next])
         } else {
             (["Round", "Over", "Through"][next], COLORS[next])
         };
@@ -208,13 +219,17 @@ impl Game {
         };
         match way.lay(&mut self.session) {
             Ok(()) => {
+                let text = match &way.gain {
+                    Some(gain) => format!("Done. It now suits {}.", suits(gain)),
+                    None => "The line is laid. Buy trains at one of its stations.".into(),
+                };
+                if !way.unsigned.is_empty() {
+                    self.unsigned.push(way.unsigned.clone());
+                }
                 self.sounds.push("built");
                 self.enquiry = None;
                 self.take_tool(Tool::Look);
-                self.tell(
-                    "The line is laid. Buy trains at one of its stations.",
-                    GREEN,
-                );
+                self.tell(&text, GREEN);
             }
             Err(refusal) => {
                 self.sounds.push("refused");
@@ -222,6 +237,26 @@ impl Game {
             }
         }
     }
+}
+
+impl Game {
+    /// Signals two tracks that were ordered by the surveyor, once they are laid.
+    pub(crate) fn sign_laid(&mut self) {
+        if self.session.world.orders.is_empty() {
+            for places in std::mem::take(&mut self.unsigned) {
+                signal_both(&mut self.session, &places);
+            }
+        }
+    }
+}
+
+/// The trains a line suits once something is done about it, in words.
+fn suits(gain: &Gain) -> String {
+    let fleet = &gain.then;
+    let engine = fleet.engine.name().to_lowercase();
+    let trains = if fleet.trains == 1 { "train" } else { "trains" };
+    let wagons = fleet.wagons.len();
+    format!("{} {trains}: {engine}, {wagons} wagons", fleet.trains)
 }
 
 /// A line of the table: what it says and, for each way, the figure and its colour.
@@ -241,6 +276,7 @@ struct Column<'a> {
     bored: f64,
     bridged: f64,
     service: Option<&'a Service>,
+    gain: Option<&'a Gain>,
 }
 
 impl<'a> Column<'a> {
@@ -254,9 +290,15 @@ impl<'a> Column<'a> {
             bored: 0.0,
             bridged: 0.0,
             service,
+            gain: None,
         }
     }
 }
+
+/// What only something done to a line that is there has to tell.
+const TRAINS: &str = "And for trains";
+const MORE: &str = "More than now";
+const REPAID: &str = "Paid back in";
 
 fn rows(columns: &[Option<Column>]) -> Vec<Row> {
     let row = |label, cell: &dyn Fn(&Column) -> Option<(String, u32)>| {
@@ -273,6 +315,7 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
     let journey = |column: &Column| column.service.map(|service| service.fleet.journey);
     let mut rows = vec![
         row("Price", &|c| Some((pounds(c.price?), GREEN))),
+        row(TRAINS, &|c| Some((pounds(c.gain?.trains), GREEN))),
         row("Whole line", &|c| plain(format!("{:.0} m", c.length))),
         row("Climb and back", &|c| plain(format!("{:.0} m", c.climb))),
         row("Steepest", &|c| {
@@ -314,7 +357,19 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
         row("Brings a month", &|c| {
             Some((pounds(c.service?.fleet.monthly), GREEN))
         }),
+        row(MORE, &|c| {
+            let more = c.gain?.monthly();
+            Some((pounds(more), if more > 0 { GREEN } else { RED }))
+        }),
+        row(REPAID, &|c| {
+            let months = c.gain?.months(c.price?)?;
+            let color = if months < 36.0 { GREEN } else { BRASS };
+            Some((format!("{:.0} months", months.max(0.0)), color))
+        }),
     ];
+    if !columns.iter().flatten().any(|column| column.gain.is_some()) {
+        rows.retain(|row| ![TRAINS, MORE, REPAID].contains(&row.label));
+    }
     // Only a way that has something to do with the charter is held against it.
     let aids = |column: &Column| column.service.is_some_and(|service| service.aid.is_some());
     if !columns.iter().flatten().any(aids) {
@@ -329,25 +384,42 @@ pub fn panel(ui: &mut Ui, game: &mut Game) {
         return;
     };
     let mut names: Vec<(&str, u32)> = Vec::new();
+    let running: Option<Service>;
     let mut columns: Vec<Option<Column>> = Vec::new();
     if let Some((course, service)) = &enquiry.now {
         names.push(("Now", PAPER));
-        columns.push(Some(Column::of(course, service.as_ref())));
+        // What the trains there are bring, not the best there could be.
+        let found = enquiry.ways.iter().find_map(|way| way.found.as_ref().ok());
+        let now = found.and_then(|found| {
+            let gain = found.gain.as_ref()?;
+            Some(Service {
+                fleet: gain.now.clone(),
+                ..found.service.clone()?
+            })
+        });
+        running = now.or_else(|| service.clone());
+        columns.push(Some(Column::of(course, running.as_ref())));
     }
     for way in &enquiry.ways {
         names.push((way.name, way.color));
         columns.push(way.found.as_ref().ok().map(|found| Column {
             price: Some(found.price),
-            steepest: Some(found.steepest),
+            // Trains alone lay no track.
+            steepest: (!found.tracks.is_empty()).then_some(found.steepest),
             bored: found.bored,
             bridged: found.bridged,
+            gain: found.gain.as_ref(),
             ..Column::of(&found.course, found.service.as_ref())
         }));
     }
     let rows = rows(&columns);
     let places = enquiry.ends.map(|end| name_of(&game.session.world, end));
     let notes = notes(enquiry);
-    let shown = names.len().max(if enquiry.now.is_some() { 2 } else { 3 });
+    let shown = if enquiry.now.is_some() {
+        1 + Remedy::ALL.len()
+    } else {
+        STYLES.len()
+    };
     let width = 24.0 + LABELS + COLUMN * shown as f32;
     let height = 112.0 + LINE * (rows.len() + notes.len()) as f32;
     let panel = Area::new(12.0, 66.0, width, height);
@@ -381,12 +453,15 @@ pub fn panel(ui: &mut Ui, game: &mut Game) {
         let mut cell = line.column(COLUMN);
         cell.right(10.0);
         match &way.found {
+            Ok(found) if found.commands.is_empty() => ui.disabled(cell, "At a station"),
             Ok(found) if found.price <= cash => {
-                if ui.button(cell, "Lay it", false) {
+                let is_track = !found.tracks.is_empty();
+                if ui.button(cell, if is_track { "Lay it" } else { "Change" }, false) {
                     taken = Some(index);
                 }
             }
             Ok(_) => ui.disabled(cell, "Too dear"),
+            Err(Refusal::NothingGained) => ui.disabled(cell, "No gain"),
             Err(_) => ui.disabled(cell, "No way"),
         }
     }
@@ -414,13 +489,30 @@ fn notes(enquiry: &Enquiry) -> Vec<(String, u32)> {
     };
     let cargo = ways().find_map(|way| way.service.as_ref().map(|service| service.cargo));
     if enquiry.now.is_some() {
-        match ways().next() {
-            None => notes.push((
-                "No better way: no climb is worth it, or no train has run yet.".into(),
+        let best = ways()
+            .filter_map(|way| Some((way.gain.as_ref()?.months(way.price)?, way)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        notes.push(match best {
+            None => (
+                "Leave it as it is: nothing done to it would bring more now.".into(),
                 FADED,
-            )),
-            Some(way) => notes.extend(way.savings.map(|savings| saved(&savings, way.price))),
-        }
+            ),
+            Some((months, _)) if months > LATE => (
+                "Leaving it as it is may be best: nothing pays back soon.".into(),
+                BRASS,
+            ),
+            Some((_, way)) => (
+                format!(
+                    "Soonest paid back: {}. The line then suits {}.",
+                    way.name.to_lowercase(),
+                    way.gain.as_ref().map_or(String::new(), suits)
+                ),
+                GREEN,
+            ),
+        });
+        // A cut-off is laid for its climbs, and that is not in the table.
+        let saves = ways().find_map(|way| Some((way.savings.as_ref()?, way.price)));
+        notes.extend(saves.map(|(savings, price)| saved(savings, price)));
     } else if ways().next().is_none() {
         notes.push((
             "No way found: bring the stations nearer, or lay it by hand.".into(),

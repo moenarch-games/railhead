@@ -174,11 +174,18 @@ impl Draft<'_> {
                 ([a, b], true) => {
                     let is_platform = |leg: &Leg| network.segments[&leg.segment].station.is_some();
                     let end = self.node_after(*a);
+                    // Another loop may begin right where this one ends.
+                    let beyond: Vec<Leg> = network.onward(*a).collect();
+                    let goes_on = match &beyond[..] {
+                        [_] => true,
+                        [c, d] => self.node_after(*c) == self.node_after(*d),
+                        _ => false,
+                    };
                     let simple = end == self.node_after(*b)
                         && !is_platform(a)
                         && !is_platform(b)
-                        && network.onward(*a).count() == 1
-                        && network.nodes[&end].branches.len() == 3;
+                        && goes_on
+                        && network.nodes[&end].branches.len() == 2 + beyond.len();
                     if !simple {
                         trace.stop = Stop::Junction;
                         return trace;
@@ -386,7 +393,6 @@ impl Draft<'_> {
             let mut trial = Self {
                 works: self.works.clone(),
                 surveys: self.surveys.clone(),
-                clear: self.clear.clone(),
                 ..*self
             };
             let done = finishes

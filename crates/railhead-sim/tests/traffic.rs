@@ -202,8 +202,24 @@ fn a_junction_and_a_crossing_belong_to_one_block() {
     assert_eq!(of(-500.0, 0.0), network.blocks.of(branch));
     assert_ne!(of(-500.0, 0.0), of(0.0, 0.0));
     assert_eq!(network.diamonds.len(), 1);
-    assert_eq!(of(500.0, 0.0), of(500.0, 150.0));
     assert_ne!(of(500.0, 0.0), of(300.0, 0.0));
+    // The other line has no signals yet, and keeps its own rule.
+    assert_ne!(of(500.0, 0.0), of(500.0, 50.0));
+    let at = spot(&session, 500.0, 120.0);
+    let (kind, every) = (SignalKind::Junction, None);
+    let forward = true;
+    session
+        .apply(Command::PlaceSignal {
+            at,
+            forward,
+            kind,
+            every,
+        })
+        .unwrap();
+    let network = &session.world.network;
+    let of = |x, y| network.blocks.of(spot(&session, x, y).segment);
+    assert_eq!(of(500.0, 0.0), of(500.0, 50.0));
+    assert_ne!(of(500.0, 0.0), of(500.0, 150.0));
     let near = place(&mut session, (510.0, 0.0), true, SignalKind::Block, None);
     assert!(matches!(near, Err(Refusal::SignalTooNear { .. })));
 }
@@ -603,73 +619,6 @@ fn signals_along_a_second_track_stand_on_both_sides_of_its_points() {
     assert_eq!(count, 2);
 }
 
-/// The busier a line, the more it needs a second track, and the rarer its loop is empty.
-#[test]
-fn a_second_track_waits_for_the_train_on_the_loop_that_makes_way() {
-    let mut session = chain(level());
-    let [west, east] = straight_line(&mut session);
-    let at = spot(&session, -300.0, 0.0);
-    session
-        .apply(Command::BuildLoop { at, left: true })
-        .unwrap();
-    let mut stops = [stop(west), stop(east)];
-    for _ in 0..2 {
-        add_train(&mut session, Engine::Tank, &[Wagon::Hopper; 3], &stops).unwrap();
-        stops.reverse();
-    }
-    let second = |session: &Session| Command::LaySecond {
-        at: spot(session, 300.0, 0.0),
-        left: true,
-        reach: None,
-    };
-    let is_held = |session: &Session| {
-        let plan = session.world.survey(&second(session)).unwrap();
-        !plan.clear.is_empty()
-    };
-    while !is_held(&session) {
-        session.world.tick();
-        assert!(session.world.tick < 6 * MONTH, "no train took the loop");
-    }
-    let built =
-        |session: &Session| -> i64 { session.world.books.iter().map(|year| year.built).sum() };
-    let (paid, cash) = (built(&session), session.world.cash);
-    let before = session.world.network.segments.len();
-    let price = session.world.plan(&second(&session)).unwrap().price;
-    let command = second(&session);
-    session.apply(command).unwrap();
-    assert_eq!(session.world.orders.len(), 1);
-    assert_eq!(session.world.cash, cash);
-    assert_eq!(session.world.network.segments.len(), before);
-    session.world.take_events();
-    while !session.world.orders.is_empty() {
-        session.world.tick();
-        check_blocks(&session.world);
-        assert!(session.world.tick < 12 * MONTH, "the loop is never empty");
-    }
-    let events = session.world.take_events();
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, Event::Laid { .. }))
-    );
-    assert_eq!(built(&session), paid + price);
-    let doubled = session.world.network.segments.values();
-    assert!(doubled.filter(|segment| segment.running.is_some()).count() >= 2);
-    for _ in 0..6 * MONTH {
-        session.world.tick();
-        check_blocks(&session.world);
-    }
-    assert!(
-        session
-            .world
-            .trains
-            .values()
-            .all(|train| train.total.earned > 0)
-    );
-    let again = replayed(&session, chain(level()));
-    assert_eq!(again.hash(), session.world.hash());
-}
-
 #[test]
 fn a_second_track_from_a_station_in_a_curve_is_joined_where_there_is_room() {
     let mut session = chain(level());
@@ -941,6 +890,27 @@ fn lines_cross_on_the_level() {
     let network = &session.world.network;
     assert_eq!(network.diamonds.len(), 1);
     assert!(network.segments.values().all(|s| s.bridges.is_empty()));
+}
+
+/// Else its loops would be of no use: a train in one would keep the next out of all of it.
+#[test]
+fn a_line_without_signals_keeps_its_rule_where_it_crosses_one_with_them() {
+    let mut session = crossed(Crossing::Level);
+    session
+        .apply(Command::PlaceSignal {
+            at: spot(&session, -500.0, 0.0),
+            forward: true,
+            kind: SignalKind::Junction,
+            every: None,
+        })
+        .unwrap();
+    let network = &session.world.network;
+    let around = |x, y| {
+        let at = network.nearest(DVec2::new(x, y), 1.0).unwrap();
+        network.blocks.around(at.segment).signalled
+    };
+    assert!(around(-450.0, 0.0));
+    assert!(!around(0.0, 300.0));
 }
 
 #[test]

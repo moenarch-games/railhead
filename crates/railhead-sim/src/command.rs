@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::build::{Draft, REFUND, Works};
 use crate::cargo::Wagon;
+use crate::changeover;
 use crate::crossing::Crossing;
 use crate::dispatch::{is_ahead, next_station};
 use crate::double::Crossover;
@@ -128,19 +129,18 @@ pub struct Plan {
     pub price: Money,
     /// The railway as it would be, if the command builds.
     pub works: Option<Box<Works>>,
-    /// Track that a train has to leave first. The command is then an order: it builds, and is paid
-    /// for, as soon as that track is clear.
-    pub clear: Vec<SegmentId>,
+    /// Trains that have to go on first. The command is then an order: it builds, and is paid for, as
+    /// soon as they have.
+    pub clear: Vec<TrainId>,
 }
 
-/// A second track that is ordered and waits for a train to leave the loop that makes way for it.
+/// A second track that is ordered and waits for a train that stands between its points and a platform.
 #[derive(Clone, Debug)]
 pub struct Order {
     /// Where on the first track, and the rest of the command.
     pub at: DVec2,
     left: bool,
     reach: Option<f64>,
-    clear: Vec<SegmentId>,
     /// What it would cost now.
     pub price: Money,
 }
@@ -155,7 +155,7 @@ fn check_wagons(wagons: &[Wagon]) -> Result<(), Refusal> {
 
 /// What it costs to make `train` one of `engine` and `wagons`: the price of what is new, less what
 /// the old that goes fetches.
-fn refit_price(train: &Train, engine: Engine, wagons: &[Wagon]) -> Money {
+pub(crate) fn refit_price(train: &Train, engine: Engine, wagons: &[Wagon]) -> Money {
     let (old, had) = train.make();
     let mut price = 0;
     if engine != old {
@@ -284,16 +284,24 @@ impl World {
             }
         }
         draft.works.network.settle();
+        let clear = match changeover::plan(self, &draft.works) {
+            Ok(moves) => {
+                draft.works.moves = moves;
+                Vec::new()
+            }
+            Err(blocked) if matches!(command, Command::LaySecond { .. }) => blocked,
+            Err(_) => return Err(Refusal::TrainInTheWay),
+        };
         Ok(Plan {
             surveys: draft.surveys,
             price: draft.price,
             works: Some(Box::new(draft.works)),
-            clear: draft.clear,
+            clear,
         })
     }
 
-    /// Keeps a second track in mind until `clear` is.
-    fn order(&mut self, command: &Command, clear: Vec<SegmentId>, price: Money) {
+    /// Keeps a second track in mind until no train is in its way.
+    fn order(&mut self, command: &Command, price: Money) {
         let Command::LaySecond { at, left, reach } = *command else {
             unreachable!("nothing else waits for a train");
         };
@@ -303,36 +311,37 @@ impl World {
             at,
             left,
             reach,
-            clear,
             price,
         });
     }
 
-    /// Builds what was ordered where the trains have gone.
+    /// Builds what was ordered where the trains have gone on.
     pub(crate) fn work_off(&mut self) {
-        let is_clear = |id: &SegmentId| {
-            let segment = self.network.segments.get(id);
-            segment.is_none_or(|segment| segment.holder.is_none())
+        let command = |order: &Order| {
+            let at = self.network.nearest(order.at, 1.0);
+            at.map(|at| Command::LaySecond {
+                at,
+                left: order.left,
+                reach: order.reach,
+            })
         };
-        let ready = |order: &Order| order.clear.iter().all(is_clear);
-        let Some(index) = self.orders.iter().position(ready) else {
+        let waits = |command: &Option<Command>| {
+            let plan = command.as_ref().map(|command| self.plan(command));
+            matches!(plan, Some(Ok(plan)) if !plan.clear.is_empty())
+        };
+        let commands: Vec<Option<Command>> = self.orders.iter().map(command).collect();
+        let Some(index) = commands.iter().position(|command| !waits(command)) else {
             return;
         };
-        let Order {
-            at, left, reach, ..
-        } = self.orders.remove(index);
-        let spot = self.network.nearest(at, 1.0);
-        // Another train may have come onto another loop: then it is ordered again.
-        let done = spot.ok_or(Refusal::NoTrackHere).and_then(|at| {
-            let command = Command::LaySecond { at, left, reach };
-            self.apply(&command)
+        let at = self.orders.remove(index).at;
+        let done = match &commands[index] {
+            Some(command) => self.apply(command),
+            None => Err(Refusal::NoTrackHere),
+        };
+        self.events.push(match done {
+            Ok(()) => Event::Laid { at },
+            Err(why) => Event::NotLaid { at, why },
         });
-        let is_open = self.orders.iter().any(|order| order.at.distance(at) < 1.0);
-        match done {
-            Ok(()) if is_open => {}
-            Ok(()) => self.events.push(Event::Laid { at }),
-            Err(why) => self.events.push(Event::NotLaid { at, why }),
-        }
     }
 
     /// Applies `command`.
@@ -343,7 +352,7 @@ impl World {
     pub fn apply(&mut self, command: &Command) -> Result<(), Refusal> {
         let plan = self.plan(command)?;
         if !plan.clear.is_empty() {
-            self.order(command, plan.clear, plan.price);
+            self.order(command, plan.price);
             return Ok(());
         }
         if let Some(works) = plan.works {

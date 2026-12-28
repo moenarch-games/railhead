@@ -186,6 +186,8 @@ pub struct Game {
     /// Where the surveyor is to begin, and what it was asked.
     pub from: Option<End>,
     pub enquiry: Option<Enquiry>,
+    /// Places along second tracks that are ordered and get their signals once they are laid.
+    pub unsigned: Vec<Vec<DVec2>>,
     /// The train the camera goes along with.
     pub follow: Option<TrainId>,
     pub notices: Vec<Notice>,
@@ -239,6 +241,7 @@ impl Game {
             saves: None,
             from: None,
             enquiry: None,
+            unsigned: Vec::new(),
             follow: None,
             notices: Vec::new(),
             floating: Vec::new(),
@@ -322,7 +325,7 @@ impl Game {
                 self.sounds.push("built");
                 if self.session.world.orders.len() > orders {
                     self.tell(
-                        "Ordered: laid as soon as the train has left the loop.",
+                        "Ordered: laid once the train at the points has gone on.",
                         BRASS,
                     );
                 }
@@ -367,6 +370,7 @@ impl Game {
         }
         self.floating.retain(|floating| floating.age < 2.5);
         self.survey_on(seconds);
+        self.sign_laid();
         if self.page == Page::Charter {
             self.charters.go_on(&self.session.world);
         }
@@ -506,10 +510,7 @@ impl Game {
             }
             Event::Laid { .. } => {
                 self.sounds.push("built");
-                self.tell(
-                    "The train has left the loop: the second track is laid.",
-                    GREEN,
-                );
+                self.tell("The train has gone on: the second track is laid.", GREEN);
             }
             Event::NotLaid { why, .. } => {
                 let text = format!("The second track that was ordered is not laid: {why}.");

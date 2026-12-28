@@ -3,6 +3,7 @@
 
 use glam::DVec2;
 
+use crate::changeover::Move;
 use crate::command::{
     Anchor, Course, LOOP_ASIDE, LOOP_LENGTH, PLATFORM, STATION_PRICE, StationSite,
 };
@@ -49,6 +50,8 @@ pub struct Works {
     pub(crate) turned: Vec<(SegmentId, bool)>,
     /// Track that makes way.
     pub removed: Vec<SegmentId>,
+    /// Trains that go on on the other of two tracks.
+    pub(crate) moves: Vec<Move>,
     /// The signals placed.
     pub posts: Vec<Post>,
 }
@@ -69,8 +72,6 @@ pub(crate) struct Draft<'a> {
     pub works: Works,
     pub surveys: Vec<Survey>,
     pub price: Money,
-    /// Track a train holds that has to be clear before the works begin.
-    pub clear: Vec<SegmentId>,
 }
 
 /// A part of plain track, which may run over several segments.
@@ -148,11 +149,11 @@ impl<'a> Draft<'a> {
                 platforms: Vec::new(),
                 turned: Vec::new(),
                 removed: Vec::new(),
+                moves: Vec::new(),
                 posts: Vec::new(),
             },
             surveys: Vec::new(),
             price: 0,
-            clear: Vec::new(),
         }
     }
 
@@ -236,14 +237,10 @@ impl<'a> Draft<'a> {
         Ok(())
     }
 
-    /// Takes up track that makes way for other, once the train that holds it has gone.
+    /// Takes up track that makes way for other.
     pub fn make_way(&mut self, id: SegmentId) {
         let segment = &self.network().segments[&id];
-        let is_held = segment.holder.is_some();
         self.price -= segment.price * REFUND / 100;
-        if is_held {
-            self.clear.push(id);
-        }
         self.works.network.remove(id);
         self.works.removed.push(id);
     }

@@ -1,7 +1,7 @@
 //! Lets the scripted player play the scenario on the seeds from the first to the second argument
 //! and prints a line for each, and what they add up to. The third argument is how many play at
 //! once, the fourth another target in thousands of pounds; `single` after it forbids double track.
-use railhead_sim::autoplay::Manager;
+use railhead_sim::autoplay::{Manager, Plan};
 use railhead_sim::cargo::Cargo;
 use railhead_sim::charter::{Charter, DIVIDEND};
 use railhead_sim::replay::Session;
@@ -22,7 +22,10 @@ struct Played {
 fn play(seed: u64, scenario: Scenario, single: bool) -> Played {
     let mut session = Session::new(seed, scenario);
     let mut manager = Manager::default();
-    manager.plan.doubles = !single;
+    if single {
+        let plan = Plan::ALL.into_iter().find(|plan| plan.name == "single");
+        manager.plan = plan.expect("one lays no second track");
+    }
     while session.world.outcome == Outcome::Open {
         if session.world.tick.is_multiple_of(200) {
             manager.manage(&mut session);
