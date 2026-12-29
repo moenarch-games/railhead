@@ -15,10 +15,23 @@ use render_engine_kits::lod::{LodChain, LodView, Tier};
 use render_engine_kits::texture::Encoding;
 
 use crate::camera;
-use crate::models;
 
 pub const ENGINE: &str = "railway.engine";
 pub const TENDER: &str = "railway.tender";
+/// The engine and its tender in the colours of every kind of engine: the kit's green, black and crimson.
+pub const STEAMERS: [[&str; 2]; 3] = [
+    [ENGINE, TENDER],
+    ["railway.engine.goods", "railway.tender.goods"],
+    ["railway.engine.express", "railway.tender.express"],
+];
+/// What the green of the kit's livery is multiplied by for them.
+const PAINTS: [Vec3; 3] = [
+    Vec3::ONE,
+    Vec3::new(1.1, 0.27, 0.80),
+    Vec3::new(11.0, 0.24, 0.46),
+];
+/// Where the kit's atlas has the two greens: from their left and upper edges to the others.
+const LIVERY: [f32; 4] = [0.75, 0.875, 0.781_25, 0.890_625];
 const TRACK: &str = "railway.track.straight";
 pub const BUFFER_STOP: &str = "railway.track.buffer-stop";
 pub const LEVER: &str = "railway.track.lever";
@@ -76,11 +89,6 @@ pub const HOUSES: [&str; 6] = [
     "railway.town.house-4",
     "railway.town.house-5",
     "railway.town.house-6",
-];
-/// Two conifers, then two leafy trees.
-pub const TREES: [[&str; 2]; 2] = [
-    ["railway.tree.conifer-1", "railway.tree.conifer-2"],
-    ["railway.tree.broadleaf-1", "railway.tree.broadleaf-2"],
 ];
 
 /// The post of a signal.
@@ -154,6 +162,11 @@ pub struct Levels(LodChain);
 
 impl Levels {
     #[must_use]
+    pub fn new(chain: LodChain) -> Self {
+        Self(chain)
+    }
+
+    #[must_use]
     pub fn at(&self, distance: f32, scale: f32) -> usize {
         let view = LodView {
             tier: Tier::High,
@@ -162,6 +175,18 @@ impl Levels {
         };
         self.0.select(distance, view).unwrap_or(0)
     }
+}
+
+/// `mesh` with its livery in another colour.
+fn painted(mesh: &MeshData, paint: Vec3) -> MeshData {
+    let mut mesh = mesh.clone();
+    let [left, top, right, bottom] = LIVERY;
+    for (color, uv) in mesh.colors.iter_mut().zip(&mesh.uvs) {
+        if (left..right).contains(&uv.x) && (top..bottom).contains(&uv.y) {
+            *color *= paint.extend(1.0);
+        }
+    }
+    mesh
 }
 
 pub struct Kit {
@@ -173,7 +198,6 @@ pub struct Kit {
     pub material: MaterialId,
     /// Coloured by its vertices alone, for what is made in code.
     pub plain: MaterialId,
-    pub puff: MeshId,
     /// Where an engine's smoke leaves it.
     pub chimney: Vec3,
     /// Where the arm hangs on each kind of signal's post.
@@ -218,7 +242,20 @@ impl Kit {
             }
             if key == TRACK {
                 track = Some((meshes, Levels(chain)));
-            } else {
+                continue;
+            }
+            // An engine and a tender once in every colour, all else as the kit has it.
+            let half = STEAMERS[0].iter().position(|name| *name == key);
+            let coats: Vec<(String, Vec3)> = match half {
+                Some(half) => {
+                    let names = STEAMERS.map(|names| names[half].to_owned());
+                    names.into_iter().zip(PAINTS).collect()
+                }
+                None => vec![(key.clone(), Vec3::ONE)],
+            };
+            for (name, paint) in coats {
+                let meshes: Vec<MeshData> =
+                    meshes.iter().map(|mesh| painted(mesh, paint)).collect();
                 let running = kit.piece(&key).and_then(|piece| {
                     let gauge = kit.descriptor()?["measures"]["gauge"].as_f64()?;
                     crate::running::split(
@@ -232,10 +269,10 @@ impl Kit {
                 let model = Model {
                     running,
                     meshes: meshes.iter().map(|mesh| world.add_mesh(mesh)).collect(),
-                    levels: Levels(chain),
+                    levels: Levels(chain.clone()),
                     material: material.expect("a piece has a level"),
                 };
-                models.insert(key, Rc::new(model));
+                models.insert(name, Rc::new(model));
             }
         }
         let plain = world.add_material(&StandardMaterial {
@@ -265,7 +302,6 @@ impl Kit {
             track_levels,
             material: material.ok_or("the kit is empty")?,
             plain,
-            puff: world.add_mesh(&models::puff()),
             chimney,
             arms: BTreeMap::from(arms),
         })
@@ -315,17 +351,17 @@ fn names() -> impl Iterator<Item = &'static str> {
     ];
     single
         .into_iter()
+        .chain(STEAMERS.into_iter().flatten())
         .chain(SignalKind::ALL.map(signal))
         .chain(HOUSES)
         .chain(TUNNEL)
-        .chain(TREES.into_iter().flatten())
         .chain(Wagon::ALL.map(wagon))
         .chain(Cargo::ALL.into_iter().filter_map(load))
         .chain(SiteKind::ALL.into_iter().filter_map(site))
 }
 
 /// The files of a tar archive as asset-tooling packs them (ustar: regular files, short names).
-fn unpack(tar: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+pub fn unpack(tar: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     const BLOCK: usize = 512;
     let text = |field: &[u8]| {
         let end = field.iter().position(|byte| *byte == 0);
@@ -355,31 +391,60 @@ fn unpack(tar: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     Ok(files)
 }
 
-/// The kit's archive: beside the program, or where the script puts it.
+/// The archives of the kits the game draws with.
+pub const RAILWAY: &str = "railway.kit.tar";
+pub const COUNTRY: &str = "railway-country.kit.tar";
+pub const PEOPLE: &str = "railway-people.kit.tar";
+
+/// What is in them.
+pub struct Archives {
+    pub railway: Vec<u8>,
+    pub country: Vec<u8>,
+    pub people: Vec<u8>,
+}
+
+/// An archive: beside the program, or where the script puts it.
 ///
 /// # Errors
 ///
 /// If it is in neither place.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn read() -> Result<Vec<u8>, String> {
-    const FETCHED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/railway.kit.tar");
+pub fn read(name: &str) -> Result<Vec<u8>, String> {
+    const FETCHED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target");
     let beside = std::env::current_exe()
         .ok()
-        .map(|program| program.with_file_name("railway.kit.tar"));
+        .map(|program| program.with_file_name(name));
     beside
         .into_iter()
-        .chain([FETCHED.into()])
+        .chain([std::path::Path::new(FETCHED).join(name)])
         .find_map(|path| std::fs::read(path).ok())
-        .ok_or_else(|| "the models are missing: run scripts/fetch-kit.sh".to_owned())
+        .ok_or_else(|| "the models are missing: run scripts/fetch-kits.sh".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Archives {
+    /// All of them.
+    ///
+    /// # Errors
+    ///
+    /// If one is missing.
+    pub fn read() -> Result<Self, String> {
+        Ok(Self {
+            railway: read(RAILWAY)?,
+            country: read(COUNTRY)?,
+            people: read(PEOPLE)?,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models;
 
     #[test]
     fn the_kit_has_every_model_and_fits_the_simulation() {
-        let tar = read().expect("the kit is fetched");
+        let tar = read(RAILWAY).expect("the kit is fetched");
         let mut world = Drawn::mirrored();
         let kit = Kit::new(&mut world, &tar).unwrap();
         for name in names() {
@@ -395,6 +460,18 @@ mod tests {
                 "missing running gear for {key}"
             );
         }
+        // An express is not green.
+        let livery = |mesh: &MeshData| {
+            let color = |v: usize| (mesh.uvs[v], mesh.colors[v]);
+            (0..mesh.uvs.len()).map(color).collect::<Vec<_>>()
+        };
+        let green = MeshData {
+            uvs: vec![glam::Vec2::new(0.76, 0.88), glam::Vec2::new(0.2, 0.2)],
+            colors: vec![glam::Vec4::ONE; 2],
+            ..MeshData::default()
+        };
+        let crimson = livery(&painted(&green, PAINTS[2]));
+        assert!(crimson[0].1.x > 5.0 && crimson[1].1 == glam::Vec4::ONE);
         assert!(kit.chimney.y > 4.0);
         assert!(SignalKind::ALL.iter().all(|kind| kit.arm(*kind).y > 6.0));
 

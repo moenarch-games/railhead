@@ -1836,6 +1836,7 @@ dependencies = [
  "pollster",
  "railhead-sim",
  "render-engine",
+ "render-engine-animation",
  "render-engine-kits",
  "serde_json",
  "settings-core",
@@ -1934,7 +1935,7 @@ checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 [[package]]
 name = "render-engine"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/render-engine.git?rev=5a89c3b62b5a2e34b9fb113bbfcb10f33e94fb21#5a89c3b62b5a2e34b9fb113bbfcb10f33e94fb21"
+source = "git+https://github.com/moritzbrantner/render-engine.git?rev=bfcb95be5c59fd7c3e81e280f98e3e3dd47a0ed7#bfcb95be5c59fd7c3e81e280f98e3e3dd47a0ed7"
 dependencies = [
  "arrayvec",
  "bevy_mikktspace",
@@ -1951,14 +1952,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "render-engine-animation"
+version = "0.1.0"
+source = "git+https://github.com/moritzbrantner/render-engine.git?rev=bfcb95be5c59fd7c3e81e280f98e3e3dd47a0ed7#bfcb95be5c59fd7c3e81e280f98e3e3dd47a0ed7"
+dependencies = [
+ "glam",
+]
+
+[[package]]
 name = "render-engine-kits"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/render-engine.git?rev=5a89c3b62b5a2e34b9fb113bbfcb10f33e94fb21#5a89c3b62b5a2e34b9fb113bbfcb10f33e94fb21"
+source = "git+https://github.com/moritzbrantner/render-engine.git?rev=bfcb95be5c59fd7c3e81e280f98e3e3dd47a0ed7#bfcb95be5c59fd7c3e81e280f98e3e3dd47a0ed7"
 dependencies = [
  "basisu",
  "gltf",
  "image",
  "render-engine",
+ "render-engine-animation",
  "serde_json",
 ]
 

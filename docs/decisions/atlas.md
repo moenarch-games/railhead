@@ -332,3 +332,12 @@ Readings of the owner's words that they have not confirmed; open to correction.
   a company has many trains: the dispatcher looks 300 positions ahead over all of them and then lets a train
   go. The game says so and offers the way out. It came up in 1 of the 171 trials of 30 months behind Q40.i21.
   *Recommendation:* let it look only at trains that can meet, when the next change ends old games anyway.
+- **Q49.i26** What does the country look like, and who lives in it? *Interim:* Britain in the summer of 1838:
+  small fields with hedges round the towns, oak and beech woods with firs higher up, people in top hats, bonnets and
+  smocks, a carter with a horse. Platforms show the number that waits, up to 150; works smoke and are manned by what
+  they make; an engine's smoke by how hard it works. Seasons do not change: hay, corn and stubble stand side by side
+  all year. *Recommendation:* keep; let the fields follow the months if the owner wants the calendar to be seen.
+- **Q50.i26** May the picture cost more? *Interim:* yes. A grown map with 12 trains takes 5 to 8 ms a frame at
+  1920x1080 on an RTX 3060 Ti where it took 2 to 3, and the page loads 5 MB more. Without a graphics card the
+  game shows less and stays about as fast as it was. *Recommendation:* keep; a choice of detail in the menu, should
+  somebody's machine be too slow for it.

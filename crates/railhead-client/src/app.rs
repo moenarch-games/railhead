@@ -12,14 +12,16 @@ use winit::window::{Window, WindowId};
 use crate::controls::Controls;
 use crate::game::{Game, Pointer};
 use crate::gpu::Gpu;
+use crate::kit::Archives;
+use crate::smoke::Smoke;
 use crate::sound::Sound;
 use crate::store::Options;
 use crate::ui::Ui;
 use crate::view::{self, View};
 use crate::{hud, log};
 
-/// The GPU and the kit's archive arrive as an event: the browser hands them out asynchronously.
-type Ready = Result<(Gpu, Vec<u8>), String>;
+/// The GPU and the archives of the kits arrive as an event: the browser hands them out asynchronously.
+type Ready = Result<(Gpu, Archives), String>;
 
 /// Pixels a pressed pointer may move and still click.
 const SLACK: f32 = 5.0;
@@ -126,7 +128,7 @@ impl Hand {
 struct App {
     proxy: EventLoopProxy<Ready>,
     window: Option<Arc<Window>>,
-    gpu: Option<(Gpu, View)>,
+    gpu: Option<(Gpu, View, Smoke)>,
     game: Game,
     controls: Controls,
     options: Options,
@@ -181,7 +183,7 @@ pub fn scale_of(size: Vec2, display: f32) -> f32 {
 
 impl App {
     fn frame(&mut self) {
-        let Some((gpu, view)) = &mut self.gpu else {
+        let Some((gpu, view, smoke)) = &mut self.gpu else {
             return;
         };
         let now = Instant::now();
@@ -226,6 +228,7 @@ impl App {
         }
         let (ahead, eye) = (self.game.ahead(), self.game.camera.eye());
         view.update(&mut gpu.world, sim, ahead, passed as f32, eye);
+        smoke.blow(gpu, view.breaths(), passed as f32);
         view.mark(&mut gpu.world, &self.game.marks());
         let land = &self.game.session.world.land;
         view.plan(&mut gpu.world, self.game.planned(), land);
@@ -266,10 +269,10 @@ impl ApplicationHandler<Ready> for App {
         let create = async move {
             let ready = async {
                 #[cfg(target_arch = "wasm32")]
-                let kit = crate::web::fetch_kit().await?;
+                let kits = crate::web::fetch_kits().await?;
                 #[cfg(not(target_arch = "wasm32"))]
-                let kit = crate::kit::read()?;
-                Ok((Gpu::new(window).await?, kit))
+                let kits = Archives::read()?;
+                Ok((Gpu::new(window).await?, kits))
             };
             // The loop is gone only when the game is.
             let _ = proxy.send_event(ready.await);
@@ -281,17 +284,23 @@ impl ApplicationHandler<Ready> for App {
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, ready: Ready) {
-        let drawn = ready.and_then(|(mut gpu, kit)| {
-            let view = View::new(&mut gpu.world, &self.game.session.world, &kit)?;
-            Ok((gpu, view))
+        let drawn = ready.and_then(|(mut gpu, kits)| {
+            let view = View::new(
+                &mut gpu.world,
+                &self.game.session.world,
+                &kits,
+                gpu.is_plain,
+            )?;
+            let smoke = Smoke::new(&mut gpu);
+            Ok((gpu, view, smoke))
         });
         match drawn {
-            Ok((mut gpu, view)) => {
+            Ok((mut gpu, view, smoke)) => {
                 if let Some(window) = &self.window {
                     let size = window.inner_size();
                     gpu.resize(size.width, size.height);
                 }
-                self.gpu = Some((gpu, view));
+                self.gpu = Some((gpu, view, smoke));
                 self.last = Instant::now();
                 #[cfg(target_arch = "wasm32")]
                 crate::web::show_ready();
@@ -310,7 +319,7 @@ impl ApplicationHandler<Ready> for App {
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(size) => {
-                if let Some((gpu, _)) = &mut self.gpu {
+                if let Some((gpu, ..)) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                 }
             }

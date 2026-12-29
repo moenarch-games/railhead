@@ -6,13 +6,20 @@ mod bridges;
 mod camera;
 mod charter;
 mod controls;
+mod country;
+mod farmland;
+mod fires;
+mod folk;
 mod game;
 mod gpu;
 mod ground;
 mod hud;
 mod kit;
+mod life;
 mod models;
+mod quay;
 mod running;
+mod smoke;
 mod sound;
 mod stand;
 mod store;
@@ -49,7 +56,7 @@ fn fail(message: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 const USAGE: &str = "railhead-client [--seed N]
 railhead-client --screenshot DIRECTORY [--seed N] [--size WIDTHxHEIGHT] [--only NAME,…]
-railhead-client --frames N [--seed N] [--size WIDTHxHEIGHT]
+railhead-client --frames N [--months N] [--seed N] [--size WIDTHxHEIGHT]
 
 Without a window, WGPU_FORCE_FALLBACK_ADAPTER=1 draws on the CPU.";
 
@@ -62,6 +69,7 @@ pub fn run() {
     let mut pictures = None;
     let mut only = None;
     let mut frames = None;
+    let mut months = 6;
     while let Some(arg) = args.next() {
         let value = args.next();
         let number = value.as_deref().and_then(|value| value.parse().ok());
@@ -73,6 +81,10 @@ pub fn run() {
             "--frames" => {
                 frames = number;
                 frames.is_some()
+            }
+            "--months" => {
+                months = number.unwrap_or(months);
+                number.is_some()
             }
             "--size" => {
                 let parsed = value.as_deref().and_then(|value| {
@@ -103,7 +115,7 @@ pub fn run() {
             // `check-web.mjs` finds its place.
             stage::pictures(&directory, seed.unwrap_or(10), size, only.as_deref())
         }
-        (None, Some(frames)) => stage::frames(frames, seed.unwrap_or(9), size),
+        (None, Some(frames)) => stage::frames(frames, months, seed.unwrap_or(9), size),
         (None, None) => app::run(seed),
     };
     if let Err(error) = done {
@@ -116,6 +128,8 @@ pub fn run() {
 mod web {
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::JsFuture;
+
+    use crate::kit::{self, Archives};
 
     #[wasm_bindgen(start)]
     pub fn start() {
@@ -137,11 +151,19 @@ mod web {
             .get(name)
     }
 
-    /// The kit's archive, which the page has beside the program.
-    pub async fn fetch_kit() -> Result<Vec<u8>, String> {
+    /// The archives of the kits, which the page has beside the program.
+    pub async fn fetch_kits() -> Result<Archives, String> {
+        Ok(Archives {
+            railway: fetch(kit::RAILWAY).await?,
+            country: fetch(kit::COUNTRY).await?,
+            people: fetch(kit::PEOPLE).await?,
+        })
+    }
+
+    async fn fetch(name: &str) -> Result<Vec<u8>, String> {
         let failed = |error: JsValue| format!("the models did not arrive: {error:?}");
         let window = web_sys::window().ok_or("no window")?;
-        let response = JsFuture::from(window.fetch_with_str("./railway.kit.tar"));
+        let response = JsFuture::from(window.fetch_with_str(&format!("./{name}")));
         let response: web_sys::Response = response.await.map_err(failed)?.unchecked_into();
         if !response.ok() {
             return Err(format!("the models did not arrive: {}", response.status()));

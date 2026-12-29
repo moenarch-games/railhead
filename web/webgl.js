@@ -1,19 +1,21 @@
 // Draws the game where there is no WebGPU: render-engine's Three.js package mirrors the Rust world
-// (crates/railhead-client/src/gpu/webgl.rs) and a canvas over it takes the UI items.
+// (crates/railhead-client/src/gpu/webgl.rs), its emitters move the smoke, and a canvas over it takes
+// the UI items.
 let lane;
 
 export async function start(canvas) {
-  const [three, engine, world] = await Promise.all([
+  const [three, engine, world, particles] = await Promise.all([
     import("./three/build/three.module.js"),
     import("./packages/three-lighting/dist/index.js"),
     import("./packages/three-lighting/dist/world-mirror.js"),
+    import("./packages/three-lighting/dist/particles.js"),
     document.fonts.load('600 18px "Barlow Semi Condensed"'),
   ]);
   const renderer = new three.WebGLRenderer({ canvas, powerPreference: "high-performance" });
   if (!renderer.extensions.has("EXT_color_buffer_float")) {
     throw new Error("the game needs WebGL 2 with floating-point render targets");
   }
-  const mirror = new world.WorldMirror();
+  const mirror = new world.WorldMirror({ renderer });
   const scene = new three.Scene();
   scene.add(mirror.root);
   const hud = document.createElement("canvas");
@@ -22,15 +24,45 @@ export async function start(canvas) {
   canvas.after(hud);
   canvas.dataset.renderer = "webgl2";
   lane = {
-    engine, world, renderer, mirror, scene,
+    three, engine, world, particles, renderer, mirror, scene,
     luts: await engine.loadToneMappingLuts(),
-    // Field, shape and near limit come with each frame; the whole map is in sight from far up.
-    camera: new three.PerspectiveCamera(50, 1, 1, 20_000),
+    // Field, shape and near limit come with each frame.
+    camera: new three.PerspectiveCamera(),
     hud: hud.getContext("2d"),
+    emitters: [],
   };
+  // Whether the processor draws, which takes seconds for all there is to see: the game then shows less.
+  const info = renderer.extensions.get("WEBGL_debug_renderer_info");
+  const card = info ? renderer.getContext().getParameter(info.UNMASKED_RENDERER_WEBGL) : "";
+  return /swiftshader|llvmpipe|softpipe|basic render/i.test(card);
 }
 
-export function draw(commands, data, sceneJson, items, width, height) {
+// Every effect is cut out by the same `side` by `side` picture of RGBA texels.
+export function addEmitter(description, side, picture) {
+  const { three, particles, scene, emitters } = lane;
+  if (!lane.puff) {
+    lane.puff = new three.DataTexture(picture.slice(), side, side);
+    lane.puff.colorSpace = three.SRGBColorSpace;
+    lane.puff.minFilter = three.LinearMipmapLinearFilter;
+    lane.puff.magFilter = three.LinearFilter;
+    lane.puff.generateMipmaps = true;
+    lane.puff.needsUpdate = true;
+  }
+  const texture = { texture: lane.puff, mapping: "modulate", flipbook: null };
+  const emitter = new particles.ParticleEmitter({ ...JSON.parse(description), texture });
+  scene.add(emitter);
+  return emitters.push(emitter) - 1;
+}
+
+export function burst(emitter, count, place) {
+  lane.emitters[emitter].burst(count, new lane.three.Matrix4().fromArray(place));
+}
+
+export function step(seconds) {
+  for (const emitter of lane.emitters) emitter.step(seconds);
+}
+
+export function draw(commands, data, items, width, height) {
   const { engine, world, renderer, mirror, scene, camera, hud } = lane;
   if (renderer.domElement.width !== width || renderer.domElement.height !== height) {
     renderer.setSize(width, height, false);
@@ -38,11 +70,12 @@ export function draw(commands, data, sceneJson, items, width, height) {
     hud.canvas.height = height;
   }
   mirror.apply({ commands, data });
-  const frame = JSON.parse(sceneJson);
-  lane.lighting ??= new engine.Lighting(lane.luts, world.sceneLightingOptions(frame));
-  world.sceneCamera(camera, frame, width / height);
-  world.applyScene(lane.lighting, frame);
-  lane.lighting.debandDither = true;
+  const isFirst = !lane.lighting;
+  lane.lighting ??= new engine.Lighting(lane.luts, world.sceneLightingOptions(mirror.scene));
+  world.sceneCamera(camera, mirror.scene, width / height);
+  mirror.prepare(lane.lighting, camera, height);
+  // The first frame compiles the particles' shaders; later ones leave out what has no particles.
+  for (const emitter of lane.emitters) emitter.visible = isFirst || emitter.aliveCount > 0;
   lane.lighting.render(renderer, scene, camera, null, width, height);
   paint(hud, items);
 }
