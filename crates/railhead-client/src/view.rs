@@ -158,6 +158,7 @@ pub struct View {
     drawn_puffs: Vec<InstanceId>,
     /// Game seconds until each engine's next puff.
     chuffs: BTreeMap<TrainId, f32>,
+    travel: BTreeMap<TrainId, crate::running::Travel>,
     marks: Vec<(Mark, MeshId, InstanceId)>,
     /// The materials of the marks by their colour.
     inks: BTreeMap<u32, MaterialId>,
@@ -234,6 +235,7 @@ impl View {
             puffs: Vec::new(),
             drawn_puffs: Vec::new(),
             chuffs: BTreeMap::new(),
+            travel: BTreeMap::new(),
             marks: Vec::new(),
             inks: BTreeMap::new(),
         };
@@ -266,6 +268,7 @@ impl View {
         }
         self.puffs.clear();
         self.chuffs.clear();
+        self.travel.clear();
         self.mark(world, &[]);
         show(world, &mut self.ghosts, &[]);
         self.settle(world, sim);
@@ -631,11 +634,19 @@ impl View {
         let mut shown = Vec::new();
         for (id, train) in &sim.trains {
             let first = shown.len();
-            self.couple(sim, train, ahead, &mut shown);
+            let front =
+                (train.front - train.speed * (1.0 - ahead) / f64::from(TICKS_PER_SECOND)).max(0.);
+            let travel = self
+                .travel
+                .entry(*id)
+                .or_default()
+                .sample(train, &sim.network, front);
+            self.couple(sim, train, front, travel, &mut shown);
             let engine = shown[first].world_from_local;
             let outlet = outlet(sim, *id, train);
             self.chuff(*id, train, engine, outlet, seconds);
         }
+        self.travel.retain(|id, _| sim.trains.contains_key(id));
         self.chuffs.retain(|id, _| sim.trains.contains_key(id));
         show(world, &mut self.stock, &shown);
 
@@ -665,15 +676,21 @@ impl View {
     }
 
     /// The instances of `train`, its engine first.
-    fn couple(&self, sim: &World, train: &Train, ahead: f64, shown: &mut Vec<Instance>) {
-        // Between two ticks a train is where it was going at its speed.
-        let back = train.speed * (1.0 - ahead) / f64::from(TICKS_PER_SECOND);
+    fn couple(
+        &self,
+        sim: &World,
+        train: &Train,
+        front: f64,
+        travel: f64,
+        shown: &mut Vec<Instance>,
+    ) {
+        let rail = |behind: f64| {
+            let (leg, along) = train.locate(&sim.network, front - behind);
+            let (at, dir) = sim.network.segments[&leg.segment].rails(along);
+            (at, if leg.forward { dir } else { -dir })
+        };
         let vehicle = |from_front: f64, length: f64| {
-            let place = |behind: f64| {
-                let along = (train.front - back - behind).max(0.0);
-                let (leg, along) = train.locate(&sim.network, along);
-                sim.network.segments[&leg.segment].rails(along).0
-            };
+            let place = |behind: f64| rail(behind).0;
             let bogie = length * 0.3;
             let middle = from_front + length / 2.0;
             let (front, rear) = (place(middle - bogie), place(middle + bogie));
@@ -685,8 +702,7 @@ impl View {
         };
         // Under the ground a train is shown on the land over it as well, as one sees through it.
         let buried = |from_front: f64| {
-            let (leg, along) =
-                train.locate(&sim.network, (train.front - back - from_front).max(0.0));
+            let (leg, along) = train.locate(&sim.network, (front - from_front).max(0.0));
             sim.network.segments[&leg.segment].is_tunnel(along)
         };
         let mut show = |name: &str, (middle, mut place): (f64, Mat4), tint: Vec3| {
@@ -703,7 +719,34 @@ impl View {
             } else {
                 let mut instance = seen(&model, place, self.eye);
                 instance.appearance.tint = tint;
-                shown.push(instance);
+                if let Some(gear) = model
+                    .running
+                    .as_ref()
+                    .filter(|_| model.nearest(instance.mesh))
+                {
+                    instance.mesh = gear.body;
+                    shown.push(instance);
+                    gear.place(
+                        place,
+                        travel,
+                        |x| {
+                            let (at, dir) = rail(middle - x);
+                            crate::running::frame(
+                                at.as_vec3() + Vec3::Y * models::RAIL_TOP,
+                                dir.as_vec3(),
+                            )
+                        },
+                        |mesh, world_from_local| {
+                            shown.push(Instance {
+                                mesh,
+                                world_from_local,
+                                ..instance
+                            });
+                        },
+                    );
+                } else {
+                    shown.push(instance);
+                }
             }
         };
         let paint = match train.engine {

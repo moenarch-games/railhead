@@ -131,11 +131,16 @@ pub fn site(kind: SiteKind) -> Option<&'static str> {
 pub struct Model {
     /// From the finest to the coarsest.
     meshes: Vec<MeshId>,
+    pub running: Option<crate::running::Gear>,
     levels: Levels,
     pub material: MaterialId,
 }
 
 impl Model {
+    pub fn nearest(&self, mesh: MeshId) -> bool {
+        self.meshes[0] == mesh
+    }
+
     /// The mesh to draw a copy `scale` times as large `distance` metres away with.
     #[must_use]
     pub fn mesh(&self, distance: f32, scale: f32) -> MeshId {
@@ -214,7 +219,18 @@ impl Kit {
             if key == TRACK {
                 track = Some((meshes, Levels(chain)));
             } else {
+                let running = kit.piece(&key).and_then(|piece| {
+                    let gauge = kit.descriptor()?["measures"]["gauge"].as_f64()?;
+                    crate::running::split(
+                        world,
+                        &meshes[0],
+                        piece.json,
+                        gauge as f32,
+                        key == ENGINE,
+                    )
+                });
                 let model = Model {
+                    running,
                     meshes: meshes.iter().map(|mesh| world.add_mesh(mesh)).collect(),
                     levels: Levels(chain),
                     material: material.expect("a piece has a level"),
@@ -372,6 +388,12 @@ mod tests {
                 .map(|distance| model.levels.at(distance, 1.0))
                 .into();
             assert!(levels.is_sorted() && levels[0] == 0, "{name}: {levels:?}");
+        }
+        for key in [ENGINE, TENDER].into_iter().chain(Wagon::ALL.map(wagon)) {
+            assert!(
+                kit.get(key).running.is_some(),
+                "missing running gear for {key}"
+            );
         }
         assert!(kit.chimney.y > 4.0);
         assert!(SignalKind::ALL.iter().all(|kind| kit.arm(*kind).y > 6.0));
