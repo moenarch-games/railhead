@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn loaded_axles_follow_a_tight_curve_independently_of_their_chassis() {
         let mut world = World::mirrored();
-        let kit = Kit::new(&mut world, &kit::read().unwrap()).unwrap();
+        let kit = Kit::new(&mut world, &kit::read(kit::RAILWAY).unwrap()).unwrap();
         let mut worst = 0_f32;
         let mut rigid = 0_f32;
         let mut count = 0;

@@ -125,6 +125,7 @@ impl Camera {
         SceneCamera {
             eye: self.eye.as_vec3(),
             target: self.target.as_vec3(),
+            up: glam::Vec3::Y,
             fov_y: FIELD,
             near: NEAR,
             ev100: 13.35,

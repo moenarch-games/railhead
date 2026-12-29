@@ -26,6 +26,7 @@ use crate::controls::Controls;
 use crate::game::{Chosen, Game, Page, Pointer, Tool};
 use crate::gpu::Gpu;
 use crate::hud;
+use crate::smoke::Smoke;
 use crate::store::Options;
 use crate::ui::Ui;
 use crate::view::{self, View};
@@ -33,6 +34,7 @@ use crate::view::{self, View};
 struct Stage {
     gpu: Gpu,
     view: View,
+    smoke: Smoke,
     game: Game,
     options: Options,
     size: Vec2,
@@ -176,10 +178,10 @@ fn wait_for_orders(session: &mut Session) {
     }
 }
 
-/// Lets the scripted player run the company for half a year.
-fn run(session: &mut Session) {
+/// Lets the scripted player run the company for so many months.
+fn run(session: &mut Session, months: u64) {
     let mut manager = Manager::default();
-    for tick in 0..6 * MONTH {
+    for tick in 0..months * MONTH {
         if tick % 200 == 0 {
             manager.manage(session);
         }
@@ -225,18 +227,25 @@ fn is_cutting(_: &World, _: &Command, survey: &Survey) -> bool {
 }
 
 impl Stage {
-    /// The scripted player has run the company on `seed` for half a year.
-    fn new(seed: u64, scenario: Scenario, size: (u32, u32)) -> Result<Self, String> {
+    /// The scripted player has run the company on `seed` for so many months.
+    fn new(seed: u64, scenario: Scenario, size: (u32, u32), months: u64) -> Result<Self, String> {
         let mut gpu = Gpu::offscreen(size)?;
         let mut game = Game::new(seed);
         game.session = Session::new(seed, scenario);
-        run(&mut game.session);
+        run(&mut game.session, months);
         game.session.world.take_events();
         game.page = Page::Play;
-        let view = View::new(&mut gpu.world, &game.session.world, &crate::kit::read()?)?;
+        let view = View::new(
+            &mut gpu.world,
+            &game.session.world,
+            &crate::kit::Archives::read()?,
+            false,
+        )?;
+        let smoke = Smoke::new(&mut gpu);
         Ok(Self {
             gpu,
             view,
+            smoke,
             game,
             options: Options::load(),
             size: Vec2::new(size.0 as f32, size.1 as f32),
@@ -253,6 +262,8 @@ impl Stage {
         let world = &mut self.gpu.world;
         let (ahead, eye) = (self.game.ahead(), self.game.camera.eye());
         self.view.update(world, sim, ahead, passed as f32, eye);
+        let breaths = self.view.breaths();
+        self.smoke.blow(&mut self.gpu, breaths, passed as f32);
     }
 
     fn draw(&mut self) -> Result<(), String> {
@@ -633,6 +644,53 @@ impl Stage {
                     self.game.session.world.tick();
                 }
             }
+            "platform" => {
+                // Where the most people wait.
+                let waiting = |station: &&railhead_sim::world::Station| station.waiting[0] as i64;
+                if let Some(station) = world.stations.values().max_by_key(waiting) {
+                    let (at, heading) = (station.at, station.heading);
+                    self.look(at, 92.0, heading.x.atan2(-heading.y) - 0.7, 0.5);
+                }
+            }
+            "boarding" => {
+                // Wait for coaches to stop where people wait.
+                for _ in 0..3 * MONTH {
+                    let world = &self.game.session.world;
+                    let stops = |train: &&railhead_sim::train::Train| {
+                        train.wagons.contains(&railhead_sim::cargo::Wagon::Coach)
+                            && matches!(train.doing, Doing::Standing { station, since }
+                                if since == world.tick && world.stations[&station].waiting[0] > 24.0)
+                    };
+                    if let Some(train) = world.trains.values().find(stops) {
+                        let (leg, along) = train.locate(&world.network, train.front - 50.0);
+                        let segment = &world.network.segments[&leg.segment];
+                        let (at, heading) = segment.path.at(along);
+                        let left = world.stations.values().flat_map(|s| &s.platforms);
+                        let left = left.clone().any(|p| p.segment == leg.segment && p.left);
+                        let side = if left {
+                            0.75
+                        } else {
+                            0.75 + std::f64::consts::PI
+                        };
+                        self.look(at, 95.0, heading.x.atan2(-heading.y) + side, 0.55);
+                        return;
+                    }
+                    self.game.session.world.tick();
+                }
+                println!("nobody boards a train");
+            }
+            "pasture" => {
+                let near = |at: DVec2| {
+                    let segments = world.network.segments.values();
+                    let off = segments.map(|segment| segment.path.nearest(at).1);
+                    off.fold(f64::MAX, f64::min)
+                };
+                let herds = self.view.herds();
+                let herd = herds.min_by(|a, b| near(*a).total_cmp(&near(*b)));
+                if let Some(at) = herd {
+                    self.look(at, 105.0, 0.6, 0.55);
+                }
+            }
             "train" => {
                 if let Some(train) = world.trains.values().find(|train| train.speed > 5.0) {
                     let (leg, along) = train.locate(&world.network, train.front - 40.0);
@@ -855,7 +913,7 @@ impl Stage {
     }
 }
 
-const PICTURES: [&str; 28] = [
+const PICTURES: [&str; 31] = [
     "overview",
     "town",
     "forest",
@@ -865,6 +923,9 @@ const PICTURES: [&str; 28] = [
     "ironworks",
     "slope",
     "station",
+    "platform",
+    "boarding",
+    "pasture",
     "train",
     "bridge",
     "build",
@@ -888,9 +949,9 @@ const PICTURES: [&str; 28] = [
     "cutting",
 ];
 /// The first of the pictures that show the busy main line.
-const MAIN_LINE: usize = 17;
+const MAIN_LINE: usize = 20;
 /// The first of those of the hills.
-const HILLS: usize = 23;
+const HILLS: usize = 26;
 
 /// Writes the pictures into `directory`, or only those `only` names, with commas between, and the game they show as the
 /// client saves it.
@@ -905,7 +966,7 @@ pub fn pictures(
     only: Option<&str>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    let mut stage = Stage::new(seed, Scenario::FIRST_PAYING_LINE, size)?;
+    let mut stage = Stage::new(seed, Scenario::FIRST_PAYING_LINE, size, 6)?;
     // The game `check-web.mjs` goes on with has the money for all it builds.
     let mut rich = Session::new(
         seed,
@@ -914,7 +975,7 @@ pub fn pictures(
             ..Scenario::FIRST_PAYING_LINE
         },
     );
-    run(&mut rich);
+    run(&mut rich, 6);
     let (places, half) = clicks(&rich);
     for (name, session) in [("game.json", &rich), ("half.json", &half)] {
         let text = serde_json::to_string(&session.record()).map_err(|error| error.to_string())?;
@@ -937,8 +998,20 @@ pub fn pictures(
             stage.main_line();
         }
         stage.stage(name);
-        // Time for the smoke to rise.
-        for _ in 0..30 {
+        // Time for the smoke to rise; where a train is to be seen, not so much that it gets away.
+        let waits = matches!(
+            name,
+            "boarding"
+                | "train"
+                | "bridge"
+                | "over"
+                | "level"
+                | "tunnel"
+                | "tunnel-double"
+                | "cutting"
+                | "slope"
+        );
+        for _ in 0..if waits { 40 } else { 200 } {
             stage.pass(0.05);
         }
         stage.draw()?;
@@ -955,26 +1028,53 @@ pub fn pictures(
     Ok(())
 }
 
-/// Times `count` frames over the middle of the map.
+/// Times `count` frames of a railway `months` old from far, from the middle, over its busiest station and close to that.
 ///
 /// # Errors
 ///
 /// If there is no adapter.
-pub fn frames(count: u64, seed: u64, size: (u32, u32)) -> Result<(), String> {
+pub fn frames(count: u64, months: u64, seed: u64, size: (u32, u32)) -> Result<(), String> {
     let begun = Instant::now();
-    let mut stage = Stage::new(seed, Scenario::FIRST_PAYING_LINE, size)?;
-    println!("built in {:.2} s", begun.elapsed().as_secs_f64());
-    stage.look(DVec2::ZERO, 1_200.0, 0.45, 0.86);
-    stage.draw()?;
-    let mut spent = [0.0; 2];
-    for _ in 0..count.max(1) {
-        let begun = Instant::now();
-        stage.pass(1.0 / 60.0);
-        spent[0] += begun.elapsed().as_secs_f64();
-        stage.draw()?;
-        spent[1] += begun.elapsed().as_secs_f64();
+    let mut stage = Stage::new(seed, Scenario::FIRST_PAYING_LINE, size, months)?;
+    let world = &stage.game.session.world;
+    println!(
+        "built in {:.2} s, {} trains, {} stations",
+        begun.elapsed().as_secs_f64(),
+        world.trains.len(),
+        world.stations.len()
+    );
+    let calls =
+        |station: &&railhead_sim::world::Station| station.waiting.iter().sum::<f64>() as i64;
+    let busiest = world.stations.values().max_by_key(calls);
+    let busiest = busiest.map_or(DVec2::ZERO, |station| station.at);
+    let views = [
+        ("far", DVec2::ZERO, 3_000.0),
+        ("middle", busiest, 1_200.0),
+        ("station", busiest, 300.0),
+        ("close", busiest, 95.0),
+    ];
+    for (name, at, distance) in views {
+        stage.look(at, distance, 0.45, 0.7);
+        for _ in 0..60 {
+            stage.pass(1.0 / 60.0);
+            stage.draw()?;
+        }
+        let mut spent = [0.0; 2];
+        let mut worst: f64 = 0.0;
+        for _ in 0..count.max(1) {
+            let begun = Instant::now();
+            stage.pass(1.0 / 60.0);
+            spent[0] += begun.elapsed().as_secs_f64();
+            stage.draw()?;
+            let all = begun.elapsed().as_secs_f64();
+            spent[1] += all;
+            worst = worst.max(all);
+        }
+        let [update, all] = spent.map(|seconds| seconds * 1000.0 / count.max(1) as f64);
+        println!(
+            "{name}: {all:.1} ms a frame, {update:.2} ms of it the update, at worst {:.1} ms",
+            worst * 1000.0
+        );
     }
-    let [update, all] = spent.map(|seconds| seconds * 1000.0 / count.max(1) as f64);
-    println!("{count} frames, {all:.1} ms each, {update:.2} ms of it the update");
     Ok(())
 }

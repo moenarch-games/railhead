@@ -1,10 +1,15 @@
 //! Window, offscreen and WebGL 2 rendering through render-engine.
 use std::sync::Arc;
 
-use render_engine::renderer::{Msaa, Renderer, Viewport};
+use glam::{Mat4, Vec2};
+use render_engine::cloud_shadows::CloudShadows;
+use render_engine::material::TextureData;
+use render_engine::particles::{Emitter, ParticleTexture, TextureMapping};
+use render_engine::renderer::{Msaa, Renderer, ViewSettings, Viewport};
 use render_engine::scene::Scene;
 use render_engine::wgpu;
-use render_engine::world::World;
+use render_engine::wind::Wind;
+use render_engine::world::{EmitterId, TextureId, World};
 use winit::window::Window;
 
 use crate::ui::{Atlas, Item};
@@ -42,10 +47,41 @@ enum Output {
     WebGl,
 }
 
+/// Where the wind blows to over the whole map, a unit long: the trees, the clouds and the smoke go with it.
+pub const WIND: Vec2 = Vec2::new(0.92, 0.39);
+
 pub struct Gpu {
     output: Output,
     pub world: World,
+    /// Whether there is no graphics card, so that the land has to be drawn with less.
+    pub is_plain: bool,
+    emitters: Vec<EmitterId>,
+    /// What every effect is cut out by.
+    puff: Option<TextureId>,
     size: (u32, u32),
+}
+
+/// Wind in the trees and the shadows of a few clouds that go over the land.
+fn settings() -> ViewSettings {
+    ViewSettings {
+        wind: Some(Wind {
+            direction: WIND,
+            strength: 0.4,
+            gust_spacing: 60.0,
+            ..Wind::default()
+        }),
+        grass: None,
+        cloud_shadows: Some(CloudShadows {
+            height: 1_500.0,
+            scale: 900.0,
+            coverage: 0.4,
+            softness: 0.45,
+            shade: 0.34,
+            velocity: WIND * 11.0,
+        }),
+        deband_dither: true,
+        ..ViewSettings::default()
+    }
 }
 
 async fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
@@ -179,7 +215,7 @@ impl Gpu {
         let mut world = World::new(&renderer);
         let mut viewport = Viewport::new(&renderer, size.0, size.1);
         viewport.set_msaa(&renderer, Msaa::Sample4);
-        viewport.set_deband_dither(true);
+        viewport.set_view_settings(&settings());
         Self {
             output: Output::Device(Box::new(Device {
                 ui: Atlas::new(&mut world),
@@ -191,6 +227,9 @@ impl Gpu {
                 viewport,
             })),
             world,
+            is_plain: false,
+            emitters: Vec::new(),
+            puff: None,
             size,
         }
     }
@@ -199,11 +238,20 @@ impl Gpu {
     async fn webgl(window: &Window) -> Result<Self, String> {
         use winit::platform::web::WindowExtWebSys;
         let canvas = window.canvas().ok_or("the page has no canvas")?;
-        webgl::start(canvas.into()).await.map_err(webgl::error)?;
+        let start = webgl::start(canvas.into());
+        let is_plain = start.await.map_err(webgl::error)?.is_truthy();
         let size = window.inner_size();
         Ok(Self {
             output: Output::WebGl,
-            world: World::mirrored(),
+            is_plain,
+            world: {
+                let mut world = World::mirrored();
+                // A whole map of trees is fewer draws in larger squares.
+                world.set_mirror_cell(512.0);
+                world
+            },
+            emitters: Vec::new(),
+            puff: None,
             size: (size.width.max(1), size.height.max(1)),
         })
     }
@@ -236,6 +284,56 @@ impl Gpu {
         }
     }
 
+    /// Adds an effect of particles that only [`Self::burst`] starts, cut out by `picture`, the same for
+    /// all of them. Its number is for that.
+    pub fn add_emitter(&mut self, emitter: &Emitter, picture: &TextureData) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        if matches!(self.output, Output::WebGl) {
+            return webgl::add(emitter, picture) as usize;
+        }
+        let texture = *self
+            .puff
+            .get_or_insert_with(|| self.world.add_texture(picture));
+        self.emitters.push(self.world.add_emitter(&Emitter {
+            texture: Some(ParticleTexture {
+                texture,
+                mapping: TextureMapping::Modulate,
+                flipbook: None,
+            }),
+            ..emitter.clone()
+        }));
+        self.emitters.len() - 1
+    }
+
+    /// `count` particles of an effect at `place` in the next [`Self::step`].
+    pub fn burst(&mut self, emitter: usize, count: u32, place: Mat4) {
+        #[cfg(target_arch = "wasm32")]
+        if matches!(self.output, Output::WebGl) {
+            webgl::burst(emitter as u32, count, &place.to_cols_array());
+            return;
+        }
+        self.world.burst(self.emitters[emitter], count, place);
+    }
+
+    /// Lets the particles move for `seconds`.
+    pub fn step(&mut self, seconds: f32) {
+        // A long step would let a puff of smoke jump past what it was meant to look like on its way.
+        const LONGEST: f32 = 0.1;
+        let steps = (seconds / LONGEST).ceil().min(8.0);
+        for _ in 0..steps as u32 {
+            match &mut self.output {
+                Output::Device(gpu) => {
+                    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                    self.world
+                        .step_particles(&mut encoder, seconds / steps, None);
+                    gpu.queue.submit([encoder.finish()]);
+                }
+                #[cfg(target_arch = "wasm32")]
+                Output::WebGl => webgl::step(seconds / steps),
+            }
+        }
+    }
+
     /// Draws `scene` and `ui` over it.
     ///
     /// # Errors
@@ -245,7 +343,14 @@ impl Gpu {
         match &mut self.output {
             Output::Device(gpu) => gpu.render(&mut self.world, scene, ui),
             #[cfg(target_arch = "wasm32")]
-            Output::WebGl => webgl::render(&mut self.world, scene, ui, self.size),
+            Output::WebGl => {
+                let settings = if self.is_plain {
+                    ViewSettings::default()
+                } else {
+                    settings()
+                };
+                webgl::render(&mut self.world, &settings, scene, ui, self.size)
+            }
         }
     }
 

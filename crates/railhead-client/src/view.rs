@@ -11,35 +11,36 @@ use railhead_sim::survey::Survey;
 use railhead_sim::terrain::{MAP_SIZE, Terrain};
 use railhead_sim::track::{Network, Segment, SegmentId, StationId, TrainId};
 use railhead_sim::traffic::Aspect;
-use railhead_sim::train::{Doing, ENGINE_LENGTH, Engine, TICKS_PER_SECOND, Train, WAGON_LENGTH};
+use railhead_sim::train::{ENGINE_LENGTH, Engine, TICKS_PER_SECOND, Train, WAGON_LENGTH};
 use railhead_sim::world::{Platform, World};
-use render_engine::material::{AlphaMode, Sampler, StandardMaterial, TextureData};
+use render_engine::material::{AlphaMode, StandardMaterial, WaterMaterial};
 use render_engine::mesh::MeshData;
 use render_engine::scene::{Ambient, Fog, FogFalloff, Scene, ShadowMapSizes, Sun, SunShadows};
-use render_engine::wgpu;
 use render_engine::world::{
-    Appearance, Instance, InstanceId, MaterialId, MeshId, ShadowCasting, World as Drawn,
+    Instance, InstanceId, MaterialId, MeshId, ShadowCasting, World as Drawn,
 };
 
 use crate::bridges::{self, Deck};
 use crate::camera::Camera;
-use crate::ground::{self, Bed, CHUNKS};
-use crate::kit::{self, Kit};
+use crate::country::{Country, Plants};
+use crate::farmland::{Crop, Farmland, Lane};
+use crate::fires::{Fires, Run};
+use crate::folk::Folk;
+use crate::gpu::WIND;
+use crate::ground::{self, Bed, CHUNKS, Chunk, Scenery};
+use crate::kit::{self, Archives, Kit};
+use crate::life::Life;
 use crate::models::{self, PLATFORM_ASIDE, PLATFORM_UNIT};
+use crate::quay::{Quay, TOWER};
+use crate::smoke::Breath;
 use crate::stand::{Stand, Strip, copy, seen};
 use crate::tunnels;
 use crate::ui::rgb;
 
 /// Metres of track in one mesh, so that what is out of sight is not drawn.
 const PIECE: f64 = 160.0;
-/// What the green of the kit's engine is multiplied by for the other two kinds.
-const GOODS_PAINT: Vec3 = Vec3::new(0.35, 0.22, 0.3);
-const EXPRESS_PAINT: Vec3 = Vec3::new(4.0, 0.35, 0.45);
 /// The part of an engine's length that is its tender.
 const TENDER_LENGTH: f64 = 9.0;
-/// What a station keeps free of its platform at each end, for the ramp and the water tower.
-const RAMP: f64 = 5.0;
-const TOWER: f64 = 9.0;
 /// How far a water tower and a lever stand from the track they serve.
 const TOWER_ASIDE: f64 = 7.5;
 const LEVER_ASIDE: f64 = 4.5;
@@ -49,16 +50,6 @@ const SIGNAL_ASIDE: f64 = 4.6;
 const FOOTBRIDGE_ALONG: f64 = 33.0;
 /// The camera moves this far before the levels are chosen again.
 const STEP: f32 = 2.0;
-/// Between trees that stand in a wood.
-const TREES_APART: f64 = 17.0;
-/// Trees keep this far from the track.
-const CLEARED: f64 = 13.0;
-const SHAFT_CLEARED: f64 = 8.0;
-/// Puffs of smoke in the air at once.
-const PUFFS: usize = 160;
-/// How long a puff lasts, in game seconds.
-const PUFF_LIFE: f32 = 3.2;
-
 /// What decides how a segment is drawn.
 #[derive(PartialEq)]
 struct Look {
@@ -111,11 +102,6 @@ struct Laid {
     parts: Vec<Stand>,
 }
 
-struct Tree {
-    at: DVec2,
-    stand: Stand,
-}
-
 /// Something shown over the map for the tool in hand.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
@@ -126,26 +112,24 @@ pub struct Mark {
     pub dashed: bool,
 }
 
-#[derive(Clone, Copy)]
-struct Puff {
-    at: Vec3,
-    age: f32,
-    size: f32,
-}
-
 pub struct View {
     kit: Kit,
     /// Where the camera was when the levels were chosen.
     eye: Vec3,
-    ground: MaterialId,
+    country: Country,
+    farmland: Farmland,
+    /// The ways to the stations.
+    lanes: Vec<Lane>,
     chunks: Vec<(MeshId, InstanceId)>,
+    /// The crops of each chunk.
+    crops: Vec<Vec<(MeshId, InstanceId)>>,
     /// What lies around the land.
     fixed: Vec<InstanceId>,
     /// The towns and the industries.
     buildings: Vec<Stand>,
     /// Meshes of this map alone.
     owned: Vec<MeshId>,
-    trees: Vec<Tree>,
+    plants: Plants,
     laid: BTreeMap<SegmentId, Laid>,
     /// Buffer stops where a line ends and levers where it branches.
     fittings: Vec<Stand>,
@@ -154,10 +138,8 @@ pub struct View {
     shape: Option<u64>,
     /// The rolling stock's instances, reused every frame.
     stock: Vec<InstanceId>,
-    puffs: Vec<Puff>,
-    drawn_puffs: Vec<InstanceId>,
-    /// Game seconds until each engine's next puff.
-    chuffs: BTreeMap<TrainId, f32>,
+    fires: Fires,
+    life: Life,
     travel: BTreeMap<TrainId, crate::running::Travel>,
     marks: Vec<(Mark, MeshId, InstanceId)>,
     /// The materials of the marks by their colour.
@@ -176,34 +158,20 @@ fn placed(at: DVec3, facing: DVec2) -> Mat4 {
 }
 
 impl View {
-    /// Draws `sim`'s map into the empty `world` with the models of the `kit`'s archive.
+    /// Draws `sim`'s map into the empty `world` with the models of the `kits`, with less on it if it `is_plain`.
     ///
     /// # Errors
     ///
-    /// If that is not the railway kit.
-    pub fn new(world: &mut Drawn, sim: &World, kit: &[u8]) -> Result<Self, String> {
-        let kit = Kit::new(world, kit)?;
-        let (side, levels) = ground::grain();
-        let grain = world.add_texture(&TextureData {
-            width: side,
-            height: side,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            levels,
-            sampler: Sampler {
-                address_mode_u: wgpu::AddressMode::Repeat,
-                address_mode_v: wgpu::AddressMode::Repeat,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                anisotropy_clamp: Some(8),
-            },
-        });
-        let ground = world.add_material(&StandardMaterial {
-            base_color_texture: Some(grain),
-            perceptual_roughness: 0.95,
-            reflectance: 0.2,
-            ..StandardMaterial::color(Vec3::ONE)
-        });
+    /// If one of them is not the kit it should be.
+    pub fn new(
+        world: &mut Drawn,
+        sim: &World,
+        kits: &Archives,
+        is_plain: bool,
+    ) -> Result<Self, String> {
+        let kit = Kit::new(world, &kits.railway)?;
+        let country = Country::new(world, &kits.country, is_plain)?;
+        let life = Life::new(Folk::new(world, &kits.people)?);
         let ghost = world.add_material(&StandardMaterial {
             base_color: rgb(0xb9f0a0).extend(0.55),
             alpha_mode: AlphaMode::Blend,
@@ -215,26 +183,29 @@ impl View {
             unlit: true,
             ..StandardMaterial::default()
         });
+        let fires = Fires::new(kit.chimney);
         let mut view = Self {
             ghost,
             shade,
             ghosts: Vec::new(),
             kit,
             eye: Vec3::Y * 1_000.0,
-            ground,
+            country,
+            farmland: Farmland::default(),
+            lanes: Vec::new(),
             chunks: Vec::new(),
+            crops: Vec::new(),
             fixed: Vec::new(),
             buildings: Vec::new(),
             owned: Vec::new(),
-            trees: Vec::new(),
+            plants: Plants::default(),
             laid: BTreeMap::new(),
             fittings: Vec::new(),
             signals: Vec::new(),
             shape: None,
             stock: Vec::new(),
-            puffs: Vec::new(),
-            drawn_puffs: Vec::new(),
-            chuffs: BTreeMap::new(),
+            fires,
+            life,
             travel: BTreeMap::new(),
             marks: Vec::new(),
             inks: BTreeMap::new(),
@@ -245,17 +216,18 @@ impl View {
 
     /// Shows another game's map instead.
     pub fn replace(&mut self, world: &mut Drawn, sim: &World) {
-        for (mesh, instance) in self.chunks.drain(..) {
+        let crops = self.crops.drain(..).flatten();
+        for (mesh, instance) in self.chunks.drain(..).chain(crops) {
             world.remove_instance(instance);
             world.remove_mesh(mesh);
         }
-        let instances = self.fixed.drain(..).chain(self.stock.drain(..));
-        for instance in instances.chain(self.drawn_puffs.drain(..)) {
+        for instance in self.fixed.drain(..).chain(self.stock.drain(..)) {
             world.remove_instance(instance);
         }
-        let trees = self.trees.drain(..).map(|tree| tree.stand);
-        let stands = trees.chain(self.buildings.drain(..));
-        for mut stand in stands.chain(self.fittings.drain(..)) {
+        self.plants.remove(world);
+        self.life.clear(world);
+        self.lanes.clear();
+        for mut stand in self.buildings.drain(..).chain(self.fittings.drain(..)) {
             stand.show(world, false);
         }
         self.take_signals(world);
@@ -266,8 +238,7 @@ impl View {
         for (_, laid) in std::mem::take(&mut self.laid) {
             lift(world, laid);
         }
-        self.puffs.clear();
-        self.chuffs.clear();
+        self.fires = Fires::new(self.kit.chimney);
         self.travel.clear();
         self.mark(world, &[]);
         show(world, &mut self.ghosts, &[]);
@@ -277,42 +248,44 @@ impl View {
     /// Puts the land, the water, the places and the trees of `sim` into `world`.
     fn settle(&mut self, world: &mut Drawn, sim: &World) {
         let land = &sim.land;
+        self.farmland = Farmland::new(land, &sim.sites);
         for row in 0..CHUNKS {
             for column in 0..CHUNKS {
-                let mesh = world.add_mesh(&ground::chunk(land, &sim.sites, &[], (column, row)));
-                let instance = world.add_instance(Instance {
-                    shadow: ShadowCasting::NONE,
-                    ..copy(mesh, self.ground, Mat4::IDENTITY)
-                });
+                let chunk = self.chunk(sim, &[], (column, row));
+                let mesh = world.add_mesh(&chunk.ground);
+                let instance = world.add_instance(flat(mesh, self.country.ground));
                 self.chunks.push((mesh, instance));
+                let crops = self.sow(world, chunk.crops);
+                self.crops.push(crops);
             }
         }
         let edge = world.add_mesh(&ground::edge(land));
         self.owned.push(edge);
         self.fixed.push(world.add_instance(Instance {
             shadow: ShadowCasting::NONE,
-            ..copy(edge, self.ground, Mat4::IDENTITY)
+            ..copy(edge, self.kit.plain, Mat4::IDENTITY)
         }));
         let water = world.add_mesh(&MeshData::shape(render_engine::mesh::Shape::Plane(
             glam::Vec2::splat(MAP_SIZE as f32),
         )));
         self.owned.push(water);
-        let sheen = world.add_material(&StandardMaterial {
-            perceptual_roughness: 0.18,
-            reflectance: 0.6,
-            alpha_mode: AlphaMode::Blend,
-            base_color: rgb(0x3f6c78).extend(0.8),
-            ..StandardMaterial::default()
-        });
+        let clear = if self.country.is_plain {
+            world.add_material(&StandardMaterial {
+                perceptual_roughness: 0.16,
+                ..StandardMaterial::color(rgb(0x2e_4c_50))
+            })
+        } else {
+            world.add_water_material(&fresh_water())
+        };
         let level = Vec3::Y * land.water_level() as f32;
         self.fixed.push(world.add_instance(Instance {
             shadow: ShadowCasting::NONE,
-            ..copy(water, sheen, Mat4::from_translation(level))
+            ..copy(water, clear, Mat4::from_translation(level))
         }));
 
         let on_ground = |at: DVec2| DVec3::new(at.x, land.height(at), at.y);
         let mut buildings = Vec::new();
-        for site in &sim.sites {
+        for (number, site) in sim.sites.iter().enumerate() {
             if site.kind == SiteKind::Town {
                 let middle = site.houses.iter().enumerate().min_by(|a, b| {
                     let far = |house: &(usize, &railhead_sim::places::Building)| {
@@ -322,53 +295,55 @@ impl View {
                 });
                 let church = middle.map(|(index, _)| index);
                 for (index, house) in site.houses.iter().enumerate() {
+                    // A house's front is its z.
+                    let place = placed(on_ground(house.at), -perp(house.facing));
                     let name = if church == Some(index) {
                         kit::CHURCH
                     } else {
                         let sorts = kit::HOUSES.len() as f32 - 0.01;
-                        kit::HOUSES[(ground::scatter(house.at.round()) * sorts) as usize]
+                        let sort = (ground::scatter(house.at.round()) * sorts) as usize;
+                        if ground::scatter(house.at.round() + 5.0) > 0.45 {
+                            self.fires.settle(number, sort, place);
+                        }
+                        kit::HOUSES[sort]
                     };
-                    // A house's front is its z.
-                    let place = placed(on_ground(house.at), -perp(house.facing));
                     buildings.push(self.stand(name, place));
                 }
             } else if let Some(name) = kit::site(site.kind) {
-                buildings.push(self.stand(name, placed(on_ground(site.at), site.facing)));
+                let place = placed(on_ground(site.at), site.facing);
+                self.fires.build(number, site.kind, place);
+                buildings.push(self.stand(name, place));
             }
         }
         for building in &mut buildings {
             building.show(world, true);
         }
         self.buildings = buildings;
-        let sorts = kit::TREES.map(|pair| pair.map(|name| self.kit.get(name)));
-        self.trees = plant(sim)
-            .map(|(at, luck)| {
-                let leafy = ground::scatter((at / 210.0).round()) + luck * 0.5 > 0.8;
-                let second = ground::scatter(at.round() + 13.0) > 0.5;
-                let size = 0.75 + 0.55 * ground::scatter(at.round() + 7.0);
-                let place = Mat4::from_scale_rotation_translation(
-                    Vec3::splat(size),
-                    Quat::from_rotation_y(luck * 6.0),
-                    on_ground(at).as_vec3(),
-                );
-                let model = &sorts[usize::from(leafy)][usize::from(second)];
-                let place = Instance {
-                    shadow: ShadowCasting {
-                        sun_cascades: 2,
-                        ..ShadowCasting::ALL
-                    },
-                    appearance: Appearance {
-                        tint: Vec3::splat(0.8 + 0.4 * luck),
-                        ..Appearance::DEFAULT
-                    },
-                    ..seen(model, place, self.eye)
-                };
-                let stand = Stand::new(model.clone(), place);
-                Tree { at, stand }
-            })
-            .collect();
-        self.clear_trees(world, sim);
+        self.life.settle(sim, &self.farmland);
+        self.plants = Plants::new(&self.country, sim, &self.farmland, self.eye);
+        self.plants.clear(world, sim);
         self.lay(world, sim);
+    }
+
+    fn chunk(&self, sim: &World, near: &[Bed], place: (usize, usize)) -> Chunk {
+        let scenery = Scenery {
+            land: &sim.land,
+            sites: &sim.sites,
+            farmland: &self.farmland,
+            lanes: &self.lanes,
+            shades: &self.country.shades,
+        };
+        ground::chunk(&scenery, near, place)
+    }
+
+    /// Puts the crops of a chunk into `world`.
+    fn sow(&self, world: &mut Drawn, crops: Vec<(Crop, MeshData)>) -> Vec<(MeshId, InstanceId)> {
+        let sown = crops.into_iter().map(|(crop, mesh)| {
+            let mesh = world.add_mesh(&mesh);
+            let instance = world.add_instance(flat(mesh, self.country.crops[&crop]));
+            (mesh, instance)
+        });
+        sown.collect()
     }
 
     /// The model `name` at `place`, not yet shown.
@@ -409,6 +384,11 @@ impl View {
             changed.extend(&laid.chunks);
             self.laid.insert(id, laid);
         }
+        let lanes = station_lanes(sim, &self.farmland);
+        let moved = lanes.iter().filter(|lane| !self.lanes.contains(lane));
+        let gone = self.lanes.iter().filter(|lane| !lanes.contains(lane));
+        changed.extend(moved.chain(gone).flat_map(ground::crossed));
+        self.lanes = lanes;
         changed.sort_unstable();
         changed.dedup();
         for (column, row) in changed {
@@ -421,11 +401,18 @@ impl View {
                     (&segments[id], side)
                 })
                 .collect();
-            let (mesh, _) = self.chunks[row * CHUNKS + column];
-            let ground = ground::chunk(&sim.land, &sim.sites, &near, (column, row));
-            world.set_mesh(mesh, &ground);
+            let index = row * CHUNKS + column;
+            let (mesh, _) = self.chunks[index];
+            let chunk = self.chunk(sim, &near, (column, row));
+            world.set_mesh(mesh, &chunk.ground);
+            for (mesh, instance) in self.crops[index].drain(..) {
+                world.remove_instance(instance);
+                world.remove_mesh(mesh);
+            }
+            self.crops[index] = self.sow(world, chunk.crops);
         }
-        self.clear_trees(world, sim);
+        self.plants.clear(world, sim);
+        self.life.lay(world, sim, &self.lanes, &self.farmland);
         self.fit_out(world, sim);
     }
 
@@ -479,7 +466,8 @@ impl View {
             parts.push(self.stand(name, place));
         }
         if let Some((station, left, index, _)) = look.platform {
-            for (name, place) in platform(segment, left, index == 0) {
+            let quay = Quay::new(segment, left, index == 0);
+            for (name, place) in platform(&quay, segment) {
                 parts.push(self.stand(name, place));
             }
             if let Some(place) = footbridge(&sim.network, &sim.stations[&station].platforms, id) {
@@ -494,32 +482,6 @@ impl View {
             chunks: ground::touched(segment),
             pieces,
             parts,
-        }
-    }
-
-    /// Fells the trees in the way of the railway; where it is taken up they stand again.
-    fn clear_trees(&mut self, world: &mut Drawn, sim: &World) {
-        for tree in &mut self.trees {
-            let station = sim.stations.values().any(|station| {
-                station.at.distance(tree.at) < 90.0 && {
-                    let from = tree.at - station.at;
-                    from.dot(perp(station.heading)).abs() < 26.0
-                }
-            });
-            // A tunnel leaves the wood over it; only its shafts and portals come up.
-            let is_in_way = |segment: &Segment| {
-                let (along, off) = segment.path.nearest(tree.at);
-                let mut bores = segment.tunnels.iter();
-                match bores.find(|t| along > t.from + 8.0 && along < t.to - 8.0) {
-                    None => off < CLEARED,
-                    Some(tunnel) => tunnel
-                        .shafts
-                        .iter()
-                        .any(|shaft| segment.path.at(*shaft).0.distance(tree.at) < SHAFT_CLEARED),
-                }
-            };
-            let free = !station && !sim.network.segments.values().any(is_in_way);
-            tree.stand.show(world, free);
         }
     }
 
@@ -608,12 +570,12 @@ impl View {
             return;
         }
         self.eye = eye;
-        let trees = self.trees.iter_mut().map(|tree| &mut tree.stand);
+        self.plants.focus(eye);
         let parts = self.laid.values_mut().flat_map(|laid| &mut laid.parts);
         let others = self.buildings.iter_mut().chain(&mut self.fittings);
         let signals = self.signals.iter_mut();
         let signals = signals.flat_map(|s| [&mut s.stands, &mut s.danger, &mut s.clear]);
-        for stand in trees.chain(parts).chain(others).chain(signals) {
+        for stand in parts.chain(others).chain(signals) {
             stand.focus(world, eye);
         }
         for piece in self.laid.values().flat_map(|laid| &laid.pieces) {
@@ -625,6 +587,7 @@ impl View {
     /// `seconds` of game time, for a camera at `eye`.
     pub fn update(&mut self, world: &mut Drawn, sim: &World, ahead: f64, seconds: f32, eye: DVec3) {
         self.focus(world, eye.as_vec3());
+        self.plants.refine(world);
         self.lay(world, sim);
         for signal in &mut self.signals {
             let is_clear = sim.aspect(signal.post) == Aspect::Clear;
@@ -643,36 +606,29 @@ impl View {
                 .sample(train, &sim.network, front);
             self.couple(sim, train, front, travel, &mut shown);
             let engine = shown[first].world_from_local;
-            let outlet = outlet(sim, *id, train);
-            self.chuff(*id, train, engine, outlet, seconds);
+            let run = Run {
+                travel,
+                pose: engine,
+                outlet: outlet(sim, *id, train),
+            };
+            self.fires.stoke(sim, *id, &run, seconds);
         }
         self.travel.retain(|id, _| sim.trains.contains_key(id));
-        self.chuffs.retain(|id, _| sim.trains.contains_key(id));
+        self.fires.burn(sim, eye.as_vec3(), seconds);
+        self.life
+            .live(world, sim, &self.farmland, eye.as_vec3(), seconds);
         show(world, &mut self.stock, &shown);
+    }
 
-        for puff in &mut self.puffs {
-            puff.age += seconds;
-            puff.at += Vec3::new(1.4, 4.2 - puff.age, 0.6) * seconds;
-        }
-        self.puffs.retain(|puff| puff.age < PUFF_LIFE);
-        let clouds: Vec<Instance> = self
-            .puffs
-            .iter()
-            .map(|puff| {
-                let life = puff.age / PUFF_LIFE;
-                let size = puff.size * (0.5 + 2.2 * life.sqrt()) * (1.0 - life * life);
-                let place = Mat4::from_scale_rotation_translation(
-                    Vec3::splat(size.max(0.01)),
-                    Quat::IDENTITY,
-                    puff.at,
-                );
-                Instance {
-                    shadow: ShadowCasting::NONE,
-                    ..copy(self.kit.puff, self.kit.plain, place)
-                }
-            })
-            .collect();
-        show(world, &mut self.drawn_puffs, &clouds);
+    /// Where animals graze.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn herds(&self) -> impl Iterator<Item = DVec2> {
+        self.life.herds()
+    }
+
+    /// The smoke let out since the last time.
+    pub fn breaths(&mut self) -> impl Iterator<Item = Breath> {
+        self.fires.take()
     }
 
     /// The instances of `train`, its engine first.
@@ -705,7 +661,7 @@ impl View {
             let (leg, along) = train.locate(&sim.network, (front - from_front).max(0.0));
             sim.network.segments[&leg.segment].is_tunnel(along)
         };
-        let mut show = |name: &str, (middle, mut place): (f64, Mat4), tint: Vec3| {
+        let mut show = |name: &str, (middle, mut place): (f64, Mat4)| {
             let model = self.kit.get(name);
             if buried(middle) {
                 let at = place.w_axis;
@@ -718,7 +674,6 @@ impl View {
                 });
             } else {
                 let mut instance = seen(&model, place, self.eye);
-                instance.appearance.tint = tint;
                 if let Some(gear) = model
                     .running
                     .as_ref()
@@ -749,67 +704,24 @@ impl View {
                 }
             }
         };
-        let paint = match train.engine {
-            Engine::Tank => Vec3::ONE,
-            Engine::Goods => GOODS_PAINT,
-            Engine::Express => EXPRESS_PAINT,
-        };
+        let [engine, tender] = kit::STEAMERS[match train.engine {
+            Engine::Tank => 0,
+            Engine::Goods => 1,
+            Engine::Express => 2,
+        }];
+        show(engine, vehicle(0.0, ENGINE_LENGTH - TENDER_LENGTH));
         show(
-            kit::ENGINE,
-            vehicle(0.0, ENGINE_LENGTH - TENDER_LENGTH),
-            paint,
-        );
-        show(
-            kit::TENDER,
+            tender,
             vehicle(ENGINE_LENGTH - TENDER_LENGTH, TENDER_LENGTH),
-            paint,
         );
         for (index, wagon) in train.wagons.iter().enumerate() {
             let place = vehicle(ENGINE_LENGTH + WAGON_LENGTH * index as f64, WAGON_LENGTH);
-            show(kit::wagon(*wagon), place, Vec3::ONE);
+            show(kit::wagon(*wagon), place);
             let load = train.loads[index].as_ref();
             if let Some(name) = load.and_then(|load| kit::load(load.cargo)) {
-                show(name, place, Vec3::ONE);
+                show(name, place);
             }
         }
-    }
-
-    /// Lets the engine of `train` smoke, faster the faster it goes.
-    /// In a tunnel its smoke comes out at the `outlet` given.
-    fn chuff(
-        &mut self,
-        id: TrainId,
-        train: &Train,
-        engine: Mat4,
-        outlet: Option<Vec3>,
-        seconds: f32,
-    ) {
-        let wait = self.chuffs.entry(id).or_insert(0.0);
-        *wait -= seconds;
-        let standing = matches!(train.doing, Doing::Standing { .. }) || train.speed < 0.2;
-        if *wait > 0.0 || self.puffs.len() >= PUFFS || seconds <= 0.0 {
-            return;
-        }
-        *wait = if standing {
-            1.3
-        } else {
-            (3.2 / train.speed as f32).clamp(0.16, 0.7)
-        };
-        if let Some(at) = outlet {
-            // Some of it finds its way.
-            *wait *= 2.0;
-            self.puffs.push(Puff {
-                at,
-                age: 0.0,
-                size: 1.0,
-            });
-            return;
-        }
-        self.puffs.push(Puff {
-            at: engine.transform_point3(self.kit.chimney),
-            age: 0.0,
-            size: if standing { 0.8 } else { 1.5 },
-        });
     }
 
     /// Shows the bridges and the signals of a plan where they would stand.
@@ -908,51 +820,30 @@ pub fn signal_place(network: &Network, post: Post) -> Mat4 {
     placed(DVec3::new(at.x, node.height, at.y), way)
 }
 
-/// The parts of the platform beside `segment`, on its left or its right; the station's `first`
-/// has the house.
-fn platform(segment: &Segment, left: bool, first: bool) -> Vec<(&'static str, Mat4)> {
-    let length = segment.length();
+/// The parts of a platform.
+fn platform(quay: &Quay, segment: &Segment) -> Vec<(&'static str, Mat4)> {
     let mut parts = Vec::new();
-    // Along the track seen so that the platform lies on its left.
     let mut beside = |name, along: f64, aside: f64, turned: bool, stretch: f64| {
-        let (along, sign) = if left {
-            (along, 1.0)
-        } else {
-            (length - along, -1.0)
-        };
-        let (at, _) = segment.rails(along);
-        let heading = segment.path.at(along).1 * sign;
-        let out = -perp(heading) * aside;
-        let at = at + DVec3::new(out.x, 0.0, out.y);
+        let heading = quay.heading(along);
         let facing = if turned { -heading } else { heading };
         let size = Mat4::from_scale(Vec3::new(stretch as f32, 1.0, 1.0));
-        parts.push((name, placed(at, facing) * size));
+        parts.push((name, placed(quay.beside(along, aside), facing) * size));
     };
-    let (from, to) = (RAMP, length - RAMP - TOWER);
-    let count = ((to - from) / PLATFORM_UNIT).round().max(1.0);
-    let unit = (to - from) / count;
-    let middle = (count / 2.0).floor();
-    // A shelter stands where two units meet, clear of their lamps.
-    let (house, along) = if first {
-        (kit::STATION, middle + 0.5)
+    let house = if quay.is_first {
+        kit::STATION
     } else {
-        (kit::SHELTER, middle)
+        kit::SHELTER
     };
-    beside(house, from + unit * along, PLATFORM_ASIDE, false, 1.0);
-    for index in 0..count as usize {
-        let along = from + unit * (index as f64 + 0.5);
-        let stretch = unit / PLATFORM_UNIT;
+    beside(house, quay.house, PLATFORM_ASIDE, false, 1.0);
+    for index in 0..quay.count {
+        let along = quay.from + quay.unit * (index as f64 + 0.5);
+        let stretch = quay.unit / PLATFORM_UNIT;
         beside(kit::PLATFORM, along, PLATFORM_ASIDE, false, stretch);
     }
-    beside(kit::PLATFORM_END, from, PLATFORM_ASIDE, true, 1.0);
-    beside(kit::PLATFORM_END, to, PLATFORM_ASIDE, false, 1.0);
-    beside(
-        kit::WATER_TOWER,
-        length - TOWER / 2.0,
-        TOWER_ASIDE,
-        false,
-        1.0,
-    );
+    beside(kit::PLATFORM_END, quay.from, PLATFORM_ASIDE, true, 1.0);
+    beside(kit::PLATFORM_END, quay.to, PLATFORM_ASIDE, false, 1.0);
+    let tower = segment.length() - TOWER / 2.0;
+    beside(kit::WATER_TOWER, tower, TOWER_ASIDE, false, 1.0);
     parts
 }
 
@@ -1019,25 +910,62 @@ fn lift(world: &mut Drawn, laid: Laid) {
     }
 }
 
-/// Where trees stand: in the woods, on dry ground that is not too steep, clear of the places.
-fn plant(sim: &World) -> impl Iterator<Item = (DVec2, f32)> + '_ {
-    let side = (MAP_SIZE / TREES_APART) as i32;
-    let land: &Terrain = &sim.land;
-    (0..side * side).filter_map(move |index| {
-        let cell = DVec2::new(f64::from(index % side), f64::from(index / side));
-        let luck = |salt: f64| f64::from(ground::scatter(cell + salt));
-        let at =
-            (cell + DVec2::new(luck(1000.0), luck(2000.0))) * TREES_APART - MAP_SIZE / 2.0 + 4.0;
-        let wood = ((land.woods(at) - 0.42) / 0.3).clamp(0.02, 0.85);
-        let free = luck(3000.0) < wood
-            && Terrain::contains(at, 6.0)
-            && land.height(at) > land.water_level() + 1.5
-            && land.slope(at, 8.0) < 0.55
-            && !sim.sites.iter().any(|site| {
-                site.blocks(at) || site.houses.iter().any(|house| house.at.distance(at) < 14.0)
-            });
-        free.then(|| (at, luck(4000.0) as f32))
-    })
+/// Fresh water that a breeze ripples, brown in the shallows and dark where it is deep.
+fn fresh_water() -> WaterMaterial {
+    WaterMaterial {
+        absorption: Vec3::new(0.46, 0.20, 0.17),
+        scattering: Vec3::new(0.030, 0.075, 0.080),
+        ripple_scale: 7.0,
+        ripple_strength: 0.055,
+        ripple_drift: 0.7,
+        perceptual_roughness: 0.32,
+        refraction: 0.0,
+        waves: 0.05,
+        wave_length: 8.0,
+        wave_direction: WIND,
+        foam: 0.35,
+        foam_depth: 0.35,
+        foam_width: 2.2,
+        fallback_depth: 8.0,
+        ..WaterMaterial::default()
+    }
+}
+
+/// A piece of the ground, which throws no shadow.
+fn flat(mesh: MeshId, material: MaterialId) -> Instance {
+    Instance {
+        shadow: ShadowCasting::NONE,
+        ..copy(mesh, material, Mat4::IDENTITY)
+    }
+}
+
+/// The way from the door of every station to the next lane of the places it serves, or to their yard.
+fn station_lanes(sim: &World, farmland: &Farmland) -> Vec<Lane> {
+    /// How far behind its track a station's house has its back door, and how wide the way to it is.
+    const BEHIND: f64 = 19.0;
+    const HALF: f64 = 2.3;
+    /// Nobody walks farther.
+    const FAR: f64 = 420.0;
+    let ways = sim.stations.values().filter_map(|station| {
+        let platform = station.platforms.first()?;
+        let segment = &sim.network.segments[&platform.segment];
+        let (at, heading) = segment.path.at(segment.length() / 2.0);
+        let door = at - perp(heading) * if platform.left { BEHIND } else { -BEHIND };
+        let served = station.serves.iter().map(|(site, _)| &sim.sites[*site]);
+        let ends = served.flat_map(|site| {
+            let lanes = farmland.lanes.iter();
+            let near = lanes.filter(|lane| lane.distance(site.at) < 300.0);
+            near.map(|lane| lane.nearest(door))
+                .chain(site.houses.is_empty().then_some(site.at))
+        });
+        let end = ends.min_by(|a, b| a.distance(door).total_cmp(&b.distance(door)))?;
+        (end.distance(door) < FAR).then_some(Lane {
+            from: door,
+            to: end,
+            half: HALF,
+        })
+    });
+    ways.collect()
 }
 
 /// The light and the air over the map, seen from `camera`.
@@ -1054,9 +982,10 @@ pub fn scene(camera: &Camera, shadows: bool) -> Scene {
             illuminance: 75_000.0,
             shadows: shadows.then(|| SunShadows {
                 num_cascades: 3,
-                first_cascade_far_bound: far * 0.9,
-                max_distance: far * 2.4,
-                min_caster_texels: 1.5,
+                // All one looks at from near lies in the finest cascade.
+                first_cascade_far_bound: far * 1.3,
+                max_distance: far * 3.0,
+                min_caster_texels: 1.0,
                 ..SunShadows::default()
             }),
         }),
@@ -1083,20 +1012,5 @@ pub fn scene(camera: &Camera, shadows: bool) -> Scene {
         }),
         overlay: Vec::new(),
         time: 0.0,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use railhead_sim::scenario::Scenario;
-
-    #[test]
-    fn a_map_without_a_railway_has_its_trees() {
-        let sim = World::new(4, Scenario::FIRST_PAYING_LINE);
-        let mut world = Drawn::mirrored();
-        let view = View::new(&mut world, &sim, &kit::read().unwrap()).unwrap();
-        assert!(view.trees.len() > 1_000);
-        assert!(view.trees.iter().all(|tree| tree.stand.is_shown()));
     }
 }

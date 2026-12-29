@@ -7,6 +7,8 @@ terrain, connect towns and industries, buy trains, set their routes and make the
 
 ![A junction signal lets a train out of a station with two tracks](docs/junction.jpg)
 
+![An express at a country station, people getting in](docs/station.jpg)
+
 ![A train enters a tunnel with two bores](docs/tunnel-double.jpg)
 
 ![One line crosses over another](docs/over-crossing.jpg)
@@ -88,6 +90,19 @@ that counts says so when it is paid, and the surveyor (`P`) tells of every way w
    lasts. You can also lay a cut-off by hand, from one place on a line to another: the plan tells what it saves the
    trains that run there, and they take it by themselves.
 
+### What the country tells
+
+What moves on the map follows the game's own figures, so it can be read:
+
+- As many people wait on a platform as the station's label says, up to 150; they get in when a train loads and walk
+  off when one has brought them. A porter wheels a barrow and the guard waves his flag.
+- An engine's smoke is thick and dark, with a beat you can count, when it strains uphill or gets away, and thin when it
+  runs easily. A standing one blows off steam.
+- The chimneys of a works smoke, and people work there, the more the more it makes; one that gets nothing is still.
+- Cattle and sheep look up at a train that passes.
+
+![People wait on a platform](docs/platform.jpg)
+
 ### The range
 
 A range of hills runs across every map, with one gap in it and one lower saddle. Beyond it lie the places most
@@ -151,12 +166,13 @@ A lower hill is cut open:
 `rust-toolchain.toml` names the toolchain. On Linux the sound needs ALSA's headers
 (`libasound2-dev`).
 
-- `scripts/fetch-kit.sh`: the models, which the client needs before it runs.
+- `scripts/fetch-kits.sh`: the models, which the client needs before it runs.
 - `cargo run --release -p railhead-client`: the desktop game.
 - `scripts/build-web.sh`: the browser game into `web/dist`; then `python3 -m http.server -d web/dist`.
   It uses WebGPU where the browser has it and WebGL 2 elsewhere.
 - `cargo run --release -p railhead-client -- --screenshot target/shots`: pictures of a running railway
-  without a window. `--frames N` times frames instead.
+  without a window. `--frames N` times frames from four places instead, `--months M` after that many months
+  of play; `--seed` and `--size` hold for both.
 - `cargo run -p railhead-sim --example relief -- SEED…`: maps into `target/`.
 - `cargo run -p railhead-sim --example play -- SEED…`: a scripted player plays the scenario.
 - `cargo run --release -p railhead-sim --example balance -- FIRST LAST`: it plays every seed between,
@@ -165,5 +181,6 @@ A lower hill is cut open:
 
 `crates/railhead-sim` holds the rules, `crates/railhead-client` the picture, the panels and the input.
 It is built on render-engine, worldgen, input-bindings, settings and game-audio. The models are
-asset-tooling's railway kit, made in Blender.
+asset-tooling's kits `railway-kit`, `railway-country` (trees, hedges, ground) and `railway-people` (people and
+animals), made in Blender. A browser that draws without a graphics card gets the plain ground and fewer trees.
 The typeface is Barlow Semi Condensed under the SIL Open Font License.

@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 railhead-sim.workspace = true
 render-engine.workspace = true
 render-engine-kits.workspace = true
+render-engine-animation.workspace = true
 input-bindings-core.workspace = true
 settings-core.workspace = true
 glam.workspace = true

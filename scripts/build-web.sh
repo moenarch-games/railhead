@@ -17,7 +17,7 @@ if [[ "$have" != "$wanted" ]]; then
   fi
 fi
 
-scripts/fetch-kit.sh
+scripts/fetch-kits.sh
 cargo build -p railhead-client --lib --target wasm32-unknown-unknown --release --locked
 rm -rf web/dist
 "$bindgen" --target web --no-typescript --remove-name-section --out-dir web/dist \
@@ -25,6 +25,6 @@ rm -rf web/dist
 cp web/index.html web/dist/
 mkdir -p web/dist/fonts
 cp crates/railhead-client/assets/fonts/* web/dist/fonts/
-cp target/railway.kit.tar web/dist/
+cp target/*.kit.tar web/dist/
 scripts/fetch-webgl.sh
 echo "web/dist is ready: python3 -m http.server -d web/dist"

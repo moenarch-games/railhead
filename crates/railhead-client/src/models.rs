@@ -1,6 +1,4 @@
-//! The meshes made in code: track bent along its line, smoke, and what marks the map.
-use std::f32::consts::{PI, TAU};
-
+//! The meshes made in code: track bent along its line and what marks the map.
 use glam::{DVec2, DVec3, Vec2, Vec3};
 use render_engine::mesh::MeshData;
 
@@ -44,46 +42,6 @@ impl Mold {
                 .extend([first, first + index, first + index + 1]);
         }
     }
-
-    /// A round lump, smoothly shaded.
-    fn ball(&mut self, center: [f32; 3], size: [f32; 3], sides: usize, color: u32) {
-        let first = self.mesh.positions.len();
-        let (c, size) = (Vec3::from(center), Vec3::from(size));
-        let ring = |lift: f32| -> Vec<Vec3> {
-            (0..sides)
-                .map(|index| {
-                    let angle = -(index as f32) / sides as f32 * TAU;
-                    let flat = lift.cos();
-                    c + size * Vec3::new(angle.cos() * flat, lift.sin(), angle.sin() * flat)
-                })
-                .collect()
-        };
-        for band in 0..4 {
-            let lift = |band: usize| -PI / 2.0 + PI * band as f32 / 4.0;
-            let (low, high) = (ring(lift(band)), ring(lift(band + 1)));
-            for index in 0..sides {
-                let next = (index + 1) % sides;
-                let side = [low[index], low[next], high[next], high[index]];
-                match band {
-                    0 => self.face(&[side[0], side[2], side[3]], color),
-                    3 => self.face(&[side[0], side[1], side[2]], color),
-                    _ => self.face(&side, color),
-                }
-            }
-        }
-        for index in first..self.mesh.positions.len() {
-            let out = (self.mesh.positions[index] - c) / (size * size);
-            self.mesh.normals[index] = out.normalize();
-        }
-    }
-}
-
-/// A puff of smoke, one metre in radius.
-#[must_use]
-pub fn puff() -> MeshData {
-    let mut m = Mold::default();
-    m.ball([0.0; 3], [1.0; 3], 10, 0xe8e6e0);
-    m.mesh()
 }
 
 /// The track between `from` and `to` along a line, relative to `origin`: as many copies of the
@@ -148,23 +106,6 @@ pub fn band(points: &[(DVec3, DVec2)], half: f32, dashed: bool) -> MeshData {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_ball_faces_outwards() {
-        let mut ball = Mold::default();
-        ball.ball([3.0, 1.0, 2.0], [1.0; 3], 24, 0xffffff);
-        let mesh = ball.mesh();
-        // The signed volume of a closed mesh whose faces wind outwards is positive.
-        let volume: f32 = mesh
-            .indices
-            .chunks(3)
-            .map(|corner| {
-                let [a, b, c] = [0, 1, 2].map(|i| mesh.positions[corner[i] as usize]);
-                a.dot(b.cross(c)) / 6.0
-            })
-            .sum();
-        assert!(volume > 2.5);
-    }
 
     #[test]
     fn track_follows_its_line_without_gaps() {

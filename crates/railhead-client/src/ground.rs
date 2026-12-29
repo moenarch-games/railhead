@@ -1,5 +1,6 @@
-//! The ground's meshes: the land in square chunks, reshaped along the railway's earthworks.
-use glam::{DVec2, Vec2, Vec3, Vec4};
+//! The ground's meshes: the land in square chunks, reshaped along the railway's earthworks, with what lies on it
+//! painted into its corners, and the crops cut out of it.
+use glam::{DVec2, Vec3, Vec4};
 use railhead_sim::geometry::perp;
 use railhead_sim::places::{Site, SiteKind};
 use railhead_sim::survey::{BANK, HALF_FORMATION};
@@ -7,6 +8,7 @@ use railhead_sim::terrain::{CELL, MAP_SIZE, SIDE, Terrain};
 use railhead_sim::track::Segment;
 use render_engine::mesh::MeshData;
 
+use crate::farmland::{Crop, Farmland, Field, HEADLAND, Lane};
 use crate::tunnels::{self, Mouth};
 use crate::ui::rgb;
 
@@ -31,13 +33,35 @@ const NEAR: f64 = 15.0;
 const FACED: f64 = 45.0;
 /// How far earthworks can reach from the track.
 pub const WORKS: f64 = HALF_FORMATION + 12.0 * BANK + 2.0 * STEP;
-/// Metres the detail texture covers.
-const TILE: f32 = 40.0;
+/// Metres a crop's picture covers.
+const SOWN: f32 = 10.0;
 /// How deep the map's cut edge shows.
 const EDGE: f32 = 70.0;
 
 /// A segment, and on which side a platform stands beside it: true for the left of the way it runs.
 pub type Bed<'a> = (&'a Segment, Option<bool>);
+
+/// What the ground of a map is painted by.
+#[derive(Clone, Copy)]
+pub struct Scenery<'a> {
+    pub land: &'a Terrain,
+    pub sites: &'a [Site],
+    pub farmland: &'a Farmland,
+    /// The ways to the stations.
+    pub lanes: &'a [Lane],
+    /// How bright the kit's pictures are, which are painted over.
+    pub shades: &'a Shades,
+}
+
+/// The mean colours of the pictures of the ground, in the order of [`LAYERS`].
+pub type Shades = [Vec3; LAYERS.len()];
+
+/// What the ground is made of, by the kit's names: grass, and what lies over it as the corners say, each over the ones
+/// before it. Shores, lanes and banks are all of the second, in colours of their own.
+pub const LAYERS: [&str; 5] = ["grass", "forest", "sand", "gravel", "rock"];
+
+/// How much of each layer but the grass lies at a place.
+type Cover = [f32; LAYERS.len() - 1];
 
 /// The chunks within `reach` of the segment's bounding box.
 pub fn touched(segment: &Segment) -> Vec<(usize, usize)> {
@@ -62,8 +86,29 @@ pub fn touched(segment: &Segment) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// The ground at a sample: its height and how much of it is bare earth.
-type Sample = (f32, f32);
+/// The chunks a lane may show in.
+pub fn crossed(lane: &Lane) -> Vec<(usize, usize)> {
+    let chunk = |at: DVec2| {
+        ((at + MAP_SIZE / 2.0) / (CELL * CELLS as f64))
+            .clamp(DVec2::ZERO, DVec2::splat(CHUNKS as f64 - 1.0))
+            .as_uvec2()
+    };
+    let (low, high) = (lane.from.min(lane.to), lane.from.max(lane.to));
+    let (low, high) = (chunk(low - 2.0 * CELL), chunk(high + 2.0 * CELL));
+    (low.y..=high.y)
+        .flat_map(|row| (low.x..=high.x).map(move |column| (column as usize, row as usize)))
+        .collect()
+}
+
+/// The ground at a sample.
+#[derive(Clone, Copy)]
+struct Sample {
+    height: f32,
+    /// How much of it is bare earth.
+    bare: f32,
+    /// How near it lies to a track or a platform: one on the formation, nothing a few metres off.
+    near: f32,
+}
 
 /// What the nearest track makes of the ground at a sample.
 #[derive(Clone, Copy)]
@@ -183,8 +228,16 @@ fn relief(
             for mouth in mouths {
                 height = behind(mouth, at, height);
             }
-            let bare = ((height - ground).abs() / 1.2).min(1.0);
-            (height as f32, bare as f32)
+            Sample {
+                height: height as f32,
+                bare: ((height - ground).abs() / 1.2).min(1.0) as f32,
+                near: 1.0
+                    - smooth(
+                        HALF_FORMATION as f32,
+                        HALF_FORMATION as f32 + 3.0,
+                        distance.min(1e6) as f32,
+                    ),
+            }
         })
         .collect()
 }
@@ -228,7 +281,8 @@ impl Works {
         };
         for row in 0..WIDE {
             for column in 0..WIDE {
-                if works.samples[row * WIDE + column].1 <= 1e-3 {
+                let sample = works.samples[row * WIDE + column];
+                if sample.bare <= 1e-3 && sample.near <= 1e-3 {
                     continue;
                 }
                 // Every cell the sample is a corner of.
@@ -255,7 +309,7 @@ impl Works {
         let height = |right: f64, down: f64| {
             let last = WIDE as f64 - 1.0;
             let column = (first.x + right).min(last) as usize;
-            self.samples[(first.y + down).min(last) as usize * WIDE + column].0
+            self.samples[(first.y + down).min(last) as usize * WIDE + column].height
         };
         if part.x > 1e-3 {
             height(0.0, 0.0) * (1.0 - part.x as f32) + height(1.0, 0.0) * part.x as f32
@@ -265,7 +319,7 @@ impl Works {
     }
 
     fn normal(&self, column: usize, row: usize) -> Vec3 {
-        let height = |column: usize, row: usize| self.samples[row * WIDE + column].0;
+        let height = |column: usize, row: usize| self.samples[row * WIDE + column].height;
         Vec3::new(
             height(column - 1, row) - height(column + 1, row),
             2.0 * STEP as f32,
@@ -284,14 +338,78 @@ fn is_in_bore(mouth: &Mouth, at: DVec2, low: f32) -> bool {
         && f64::from(low) < mouth.at.y + tunnels::TOP - 1.0
 }
 
-/// The mesh of chunk (`column`, `row`) in world space, reshaped by the `segments` near it.
+/// A corner of the ground.
+#[derive(Clone, Copy)]
+struct Corner {
+    at: Vec3,
+    normal: Vec3,
+    color: Vec4,
+    cover: Cover,
+    /// Whether something is built here, so that nothing grows.
+    is_built: bool,
+}
+
+impl Corner {
+    fn flat(&self) -> DVec2 {
+        DVec2::new(self.at.x.into(), self.at.z.into())
+    }
+
+    /// The corner `share` of the way to `other`.
+    fn towards(&self, other: &Self, share: f32) -> Self {
+        Self {
+            at: self.at.lerp(other.at, share),
+            normal: self.normal.lerp(other.normal, share).normalize_or(Vec3::Y),
+            color: self.color.lerp(other.color, share),
+            cover: std::array::from_fn(|index| {
+                self.cover[index] + (other.cover[index] - self.cover[index]) * share
+            }),
+            is_built: self.is_built || other.is_built,
+        }
+    }
+}
+
+/// A chunk of the ground: the open land, and the fields on it by what grows there.
+#[derive(Default)]
+pub struct Chunk {
+    pub ground: MeshData,
+    pub crops: Vec<(Crop, MeshData)>,
+}
+
+/// How a cell of the land nothing is built on is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grain {
+    Plain,
+    /// In small steps, for what is painted there.
+    Small,
+    /// In small steps along a curve through the land's samples: a shore.
+    Curved,
+}
+
+/// The land's height at `at` on a curve through its samples, not on the triangles between them.
+fn curved(land: &Terrain, at: DVec2) -> f64 {
+    let grid = (at + MAP_SIZE / 2.0) / CELL;
+    let cell = grid.floor();
+    let part = grid - cell;
+    let sample = |column: i64, row: i64| {
+        let last = SIDE as i64 - 1;
+        land.sample(
+            (cell.x as i64 + column).clamp(0, last) as usize,
+            (cell.y as i64 + row).clamp(0, last) as usize,
+        )
+    };
+    let through = |[a, b, c, d]: [f64; 4], t: f64| {
+        let bend = 2.0 * a - 5.0 * b + 4.0 * c - d + (3.0 * (b - c) + d - a) * t;
+        b + 0.5 * t * (c - a + t * bend)
+    };
+    let rows =
+        [-1, 0, 1, 2].map(|row| through([-1, 0, 1, 2].map(|column| sample(column, row)), part.x));
+    through(rows, part.y)
+}
+
+/// Chunk (`column`, `row`) in world space, reshaped by the `segments` near it.
 #[must_use]
-pub fn chunk(
-    land: &Terrain,
-    sites: &[Site],
-    segments: &[Bed],
-    (column, row): (usize, usize),
-) -> MeshData {
+pub fn chunk(scenery: &Scenery, segments: &[Bed], (column, row): (usize, usize)) -> Chunk {
+    let land = scenery.land;
     let (first_column, first_row) = (column * CELLS, row * CELLS);
     let mouths: Vec<Mouth> = segments
         .iter()
@@ -308,41 +426,81 @@ pub fn chunk(
             (before - along).hypot(aside) < NEAR
         })
     };
-    let mut mesh = MeshData::default();
-    let paint = Paint { land, sites };
-    let mut push = |at: DVec2, height: f32, normal: Vec3, bare: f32| {
-        mesh.positions
-            .push(Vec3::new(at.x as f32, height, at.y as f32));
-        mesh.normals.push(normal);
-        mesh.uvs.push(at.as_vec2() / TILE);
-        mesh.colors.push(paint.at(at, height, normal, bare));
-        mesh.positions.len() as u32 - 1
+    let paint = Paint::new(scenery, corner);
+    let mut corners: Vec<Corner> = Vec::new();
+    let mut push = |at: DVec2, normal: Vec3, sample: Sample| {
+        let (color, cover) = paint.at(at, normal, sample);
+        corners.push(Corner {
+            at: Vec3::new(at.x as f32, sample.height, at.y as f32),
+            normal,
+            color,
+            cover,
+            is_built: sample.bare > 0.08 || sample.near > 0.02,
+        });
+        corners.len() as u32 - 1
+    };
+    let open = |height: f32| Sample {
+        height,
+        bare: 0.0,
+        near: 0.0,
     };
     let mut indices = Vec::new();
     let mut quad = |a: u32, b: u32, c: u32, d: u32| {
         // a b over c d, split as the simulation's surface is.
         indices.extend([a, c, b, b, c, d]);
     };
+    let sample =
+        |column: usize, row: usize| land.sample(column.min(SIDE - 1), row.min(SIDE - 1)) as f32;
+    // The way the ground faces at one of the land's samples.
+    let facing = |column: usize, row: usize| {
+        Vec3::new(
+            sample(column.saturating_sub(1), row) - sample(column + 1, row),
+            2.0 * CELL as f32,
+            sample(column, row.saturating_sub(1)) - sample(column, row + 1),
+        )
+        .normalize()
+    };
     // The land's own samples, shared by the cells nothing reshapes.
     for y in 0..=CELLS {
         for x in 0..=CELLS {
             let (column, row) = (first_column + x, first_row + y);
-            let sample = |column: usize, row: usize| {
-                land.sample(column.min(SIDE - 1), row.min(SIDE - 1)) as f32
-            };
-            let normal = Vec3::new(
-                sample(column.saturating_sub(1), row) - sample(column + 1, row),
-                2.0 * CELL as f32,
-                sample(column, row.saturating_sub(1)) - sample(column, row + 1),
-            );
             push(
                 Terrain::sample_position(column, row),
-                sample(column, row),
-                normal.normalize(),
-                0.0,
+                facing(column, row),
+                open(sample(column, row)),
             );
         }
     }
+    let is_worked = |x: usize, y: usize| {
+        let worked = |works: &Works| works.cells[y * CELLS + x];
+        works.as_ref().is_some_and(worked) || is_at_mouth(x as i64, y as i64)
+    };
+    // Cells of other chunks as this one would draw them, so that both sides of an edge agree.
+    let grain = |x: i64, y: i64| {
+        let (column, row) = (first_column as i64 + x, first_row as i64 + y);
+        let inside = 0..SIDE as i64 - 1;
+        if !inside.contains(&column) || !inside.contains(&row) {
+            return Grain::Plain;
+        }
+        let around = (-1..=2).flat_map(|down| (-1..=2).map(move |right| (right, down)));
+        let (low, high) = around.fold((f32::MAX, f32::MIN), |(low, high), (right, down)| {
+            let height = sample(
+                (column + right).max(0) as usize,
+                (row + down).max(0) as usize,
+            );
+            (low.min(height), high.max(height))
+        });
+        let level = land.water_level() as f32;
+        if low < level + 0.1 && high > level - 0.1 {
+            return Grain::Curved;
+        }
+        let middle = corner + DVec2::new(x as f64 + 0.5, y as f64 + 0.5) * CELL;
+        if paint.is_trodden(middle) {
+            Grain::Small
+        } else {
+            Grain::Plain
+        }
+    };
     for y in 0..CELLS {
         for x in 0..CELLS {
             match &works {
@@ -351,7 +509,7 @@ pub fn chunk(
                     let side = FINER + 3;
                     let start = first - FINER_STEP;
                     let samples = relief(land, segments, &mouths, start, side, FINER_STEP);
-                    let height = |column: usize, row: usize| samples[row * side + column].0;
+                    let height = |column: usize, row: usize| samples[row * side + column].height;
                     let around = [(-1, 0), (1, 0), (0, -1), (0, 1)]
                         .map(|(right, down)| is_at_mouth(x as i64 + right, y as i64 + down));
                     let mut first_corner = u32::MAX;
@@ -359,19 +517,21 @@ pub fn chunk(
                         for right in 0..=FINER {
                             let (column, row) = (right + 1, down + 1);
                             let at = first + DVec2::new(right as f64, down as f64) * FINER_STEP;
-                            let (own, bare) = samples[row * side + column];
+                            let mut own = samples[row * side + column];
                             // Where a cell with fewer samples begins, it meets that.
                             let meets = (right == 0 && !around[0])
                                 || (right == FINER && !around[1])
                                 || (down == 0 && !around[2])
                                 || (down == FINER && !around[3]);
-                            let own = if meets { works.on_edge(at) } else { own };
+                            if meets {
+                                own.height = works.on_edge(at);
+                            }
                             let normal = Vec3::new(
                                 height(column - 1, row) - height(column + 1, row),
                                 2.0 * FINER_STEP as f32,
                                 height(column, row - 1) - height(column, row + 1),
                             );
-                            let corner = push(at, own, normal.normalize(), bare);
+                            let corner = push(at, normal.normalize(), own);
                             first_corner = first_corner.min(corner);
                         }
                     }
@@ -398,12 +558,10 @@ pub fn chunk(
                         .flat_map(|down| (0..=FINE).map(move |right| (right, down)))
                         .map(|(right, down)| {
                             let (column, row) = (x * FINE + right + 1, y * FINE + down + 1);
-                            let index = row * WIDE + column;
                             push(
                                 works.at(column, row),
-                                works.samples[index].0,
                                 works.normal(column, row),
-                                works.samples[index].1,
+                                works.samples[row * WIDE + column],
                             )
                         })
                         .min()
@@ -417,15 +575,229 @@ pub fn chunk(
                     }
                 }
                 _ => {
+                    let own = grain(x as i64, y as i64);
                     let a = (y * (CELLS + 1) + x) as u32;
                     let c = a + CELLS as u32 + 1;
-                    quad(a, a + 1, c, c + 1);
+                    if own == Grain::Plain {
+                        quad(a, a + 1, c, c + 1);
+                        continue;
+                    }
+                    // A curved cell meets the straight edge of one that is not.
+                    let bends = |right: i64, down: i64| {
+                        let (x, y) = (x as i64 + right, y as i64 + down);
+                        let inside = 0..CELLS as i64;
+                        let is_ours = inside.contains(&x) && inside.contains(&y);
+                        let worked = is_ours && is_worked(x as usize, y as usize);
+                        // What is built in the next chunk is not known here.
+                        own == Grain::Curved && is_ours && !worked && grain(x, y) == own
+                    };
+                    let around = [(-1, 0), (1, 0), (0, -1), (0, 1)].map(|(x, y)| bends(x, y));
+                    let first = corner + DVec2::new(x as f64, y as f64) * CELL;
+                    let normals = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(right, down)| {
+                        facing(first_column + x + right, first_row + y + down)
+                    });
+                    let mut first_corner = u32::MAX;
+                    for down in 0..=FINE {
+                        for right in 0..=FINE {
+                            let at = first + DVec2::new(right as f64, down as f64) * STEP;
+                            let straight = (right == 0 && !around[0])
+                                || (right == FINE && !around[1])
+                                || (down == 0 && !around[2])
+                                || (down == FINE && !around[3]);
+                            let height = if own == Grain::Curved && !straight {
+                                curved(land, at)
+                            } else {
+                                land.height(at)
+                            };
+                            let (u, v) = (right as f32 / FINE as f32, down as f32 / FINE as f32);
+                            let normal = normals[0]
+                                .lerp(normals[1], u)
+                                .lerp(normals[2].lerp(normals[3], u), v);
+                            let corner = push(at, normal.normalize(), open(height as f32));
+                            first_corner = first_corner.min(corner);
+                        }
+                    }
+                    for down in 0..FINE as u32 {
+                        for right in 0..FINE as u32 {
+                            let a = first_corner + down * (FINE as u32 + 1) + right;
+                            let c = a + FINE as u32 + 1;
+                            quad(a, a + 1, c, c + 1);
+                        }
+                    }
                 }
             }
         }
     }
-    mesh.indices = indices;
-    mesh
+    carve(&corners, &indices, &paint.fields)
+}
+
+/// A mesh of the ground under construction; its corners are the ones of a list, or new.
+#[derive(Default)]
+struct Patch {
+    mesh: MeshData,
+    /// Where the corners of the list are in it.
+    known: std::collections::HashMap<u32, u32>,
+}
+
+impl Patch {
+    fn push(&mut self, corner: &Corner, field: Option<&Field>) -> u32 {
+        let mesh = &mut self.mesh;
+        mesh.positions.push(corner.at);
+        mesh.normals.push(corner.normal);
+        match field {
+            Some(field) => {
+                let local = field.local(corner.flat()).as_vec2() / SOWN;
+                mesh.uvs.push(local);
+                // What a field bears is as bright as the light and the season make it.
+                let shine = 0.86 + 0.28 * scatter(field.middle.round() + 3.0);
+                mesh.colors.push(Vec3::splat(shine).extend(1.0));
+            }
+            None => {
+                let bytes = corner
+                    .cover
+                    .map(|share| (share.clamp(0.0, 1.0) * 255.0) as u8);
+                mesh.colors.push(corner.color);
+                mesh.surface_mask.push(bytes);
+            }
+        }
+        mesh.positions.len() as u32 - 1
+    }
+
+    fn corner(&mut self, corners: &[Corner], index: u32, field: Option<&Field>) {
+        let place = match self.known.get(&index) {
+            Some(place) => *place,
+            None => {
+                let place = self.push(&corners[index as usize], field);
+                self.known.insert(index, place);
+                place
+            }
+        };
+        self.mesh.indices.push(place);
+    }
+
+    fn polygon(&mut self, polygon: &[Corner], field: Option<&Field>) {
+        let places: Vec<u32> = polygon.iter().map(|c| self.push(c, field)).collect();
+        for pair in places[1..].windows(2) {
+            self.mesh.indices.extend([places[0], pair[0], pair[1]]);
+        }
+    }
+}
+
+/// The parts of `polygon` where `side` is positive and where it is not.
+fn cut(polygon: &[Corner], side: impl Fn(DVec2) -> f64) -> [Vec<Corner>; 2] {
+    let mut parts = [Vec::new(), Vec::new()];
+    for (index, here) in polygon.iter().enumerate() {
+        let next = &polygon[(index + 1) % polygon.len()];
+        let (a, b) = (side(here.flat()), side(next.flat()));
+        parts[usize::from(a <= 0.0)].push(*here);
+        if (a > 0.0) != (b > 0.0) {
+            let between = here.towards(next, (a / (a - b)) as f32);
+            parts[0].push(between);
+            parts[1].push(between);
+        }
+    }
+    parts.map(|part| if part.len() < 3 { Vec::new() } else { part })
+}
+
+/// Cuts the crops of `fields` out of the ground's triangles.
+fn carve(corners: &[Corner], indices: &[u32], fields: &[&Field]) -> Chunk {
+    let mut ground = Patch::default();
+    let mut crops: Vec<(&Field, Patch)> = Vec::new();
+    let sown: Vec<&Field> = fields
+        .iter()
+        .filter(|field| field.crop != Crop::Pasture)
+        .copied()
+        .collect();
+    'triangles: for triangle in indices.as_chunks::<3>().0 {
+        let ends = triangle.map(|index| corners[index as usize]);
+        let middle = ends.iter().map(Corner::flat).sum::<DVec2>() / 3.0;
+        // What of the triangle no field has yet.
+        let mut left: Vec<Vec<Corner>> = Vec::new();
+        let mut is_cut = false;
+        for field in sown
+            .iter()
+            .filter(|field| field.holds(middle, HEADLAND - CELL))
+        {
+            if ends.iter().any(|end| end.is_built) {
+                break;
+            }
+            let place = crops
+                .iter()
+                .position(|(other, _)| std::ptr::eq(*other, *field));
+            let place = place.unwrap_or_else(|| {
+                crops.push((field, Patch::default()));
+                crops.len() - 1
+            });
+            let crop = &mut crops[place].1;
+            if ends.iter().all(|end| field.holds(end.flat(), HEADLAND)) {
+                for index in triangle {
+                    crop.corner(corners, *index, Some(field));
+                }
+                continue 'triangles;
+            }
+            let half = field.half - HEADLAND;
+            let whole = if is_cut {
+                std::mem::take(&mut left)
+            } else {
+                vec![ends.to_vec()]
+            };
+            let mut rest = Vec::new();
+            let mut is_met = false;
+            for mut inside in whole {
+                for (axis, sign) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)] {
+                    let [within, beyond] =
+                        cut(&inside, |at| half[axis] - sign * field.local(at)[axis]);
+                    if !beyond.is_empty() {
+                        rest.push(beyond);
+                    }
+                    inside = within;
+                    if inside.is_empty() {
+                        break;
+                    }
+                }
+                if !inside.is_empty() {
+                    crop.polygon(&inside, Some(field));
+                    is_met = true;
+                }
+            }
+            // A field that is only near leaves what it found.
+            if is_met || is_cut {
+                (left, is_cut) = (rest, true);
+            }
+        }
+        // A triangle nothing was cut from keeps the corners it shares with others.
+        if is_cut {
+            for polygon in &left {
+                ground.polygon(polygon, None);
+            }
+        } else {
+            for index in triangle {
+                ground.corner(corners, *index, None);
+            }
+        }
+    }
+    let mut merged: Vec<(Crop, MeshData)> = Vec::new();
+    for (field, patch) in crops {
+        let mesh = match merged.iter_mut().find(|(crop, _)| *crop == field.crop) {
+            Some((_, mesh)) => mesh,
+            None => {
+                merged.push((field.crop, MeshData::default()));
+                &mut merged.last_mut().expect("it was just added").1
+            }
+        };
+        let first = mesh.positions.len() as u32;
+        mesh.positions.extend(patch.mesh.positions);
+        mesh.normals.extend(patch.mesh.normals);
+        mesh.uvs.extend(patch.mesh.uvs);
+        mesh.colors.extend(patch.mesh.colors);
+        let indices = patch.mesh.indices.into_iter();
+        mesh.indices.extend(indices.map(|index| first + index));
+    }
+    merged.retain(|(_, mesh)| !mesh.indices.is_empty());
+    Chunk {
+        ground: ground.mesh,
+        crops: merged,
+    }
 }
 
 /// The cut edge of the map all round, down to below the lakes.
@@ -449,7 +821,6 @@ pub fn edge(land: &Terrain) -> MeshData {
             for (y, color) in [(height, 0x6f5a3e), (floor, 0x3b3026)] {
                 mesh.positions.push(Vec3::new(at.x, y, at.y));
                 mesh.normals.push(normal);
-                mesh.uvs.push(Vec2::new(index as f32 / 6.0, y / TILE));
                 mesh.colors.push(rgb(color).extend(1.0));
             }
             if index > 0 {
@@ -462,69 +833,121 @@ pub fn edge(land: &Terrain) -> MeshData {
     mesh
 }
 
-/// What colour the ground is.
+/// What the ground looks like: its colour, and what lies on it.
 struct Paint<'a> {
-    land: &'a Terrain,
-    sites: &'a [Site],
+    scenery: Scenery<'a>,
+    /// Those a chunk can show.
+    fields: Vec<&'a Field>,
+    lanes: Vec<&'a Lane>,
 }
 
-impl Paint<'_> {
-    fn at(&self, at: DVec2, height: f32, normal: Vec3, bare: f32) -> Vec4 {
-        let patch = noise(at / 190.0) * 0.6 + noise(at / 47.0) * 0.4;
-        let woods = self.land.woods(at) as f32;
-        let meadow = rgb(0x7f9447).lerp(rgb(0x9aa55a), patch);
-        let forest = rgb(0x4d6433).lerp(rgb(0x5d7340), patch);
-        let mut color = meadow.lerp(forest, smooth(0.4, 0.75, woods));
-        if let Some((field, share)) = self.field(at) {
-            color = color.lerp(field, share);
+/// The colours the ground has from afar, in the order of [`LAYERS`]; what lies on it is painted with them whatever the
+/// brightness of its picture.
+const COLORS: [u32; LAYERS.len()] = [0x7f9447, 0x54613a, 0x937f59, 0x8d8779, 0x8b8171];
+const SHORE: u32 = 0xa99b72;
+
+impl<'a> Paint<'a> {
+    /// For the chunk with its corner there.
+    fn new(scenery: &Scenery<'a>, corner: DVec2) -> Self {
+        let middle = corner + CELL * CELLS as f64 / 2.0;
+        let reach = CELL * CELLS as f64 * 0.75;
+        let fields = scenery.farmland.fields.iter();
+        let lanes = scenery.farmland.lanes.iter().chain(scenery.lanes);
+        Self {
+            scenery: *scenery,
+            fields: fields
+                .filter(|field| field.middle.distance(middle) < reach + field.half.length())
+                .collect(),
+            lanes: lanes.filter(|lane| lane.distance(middle) < reach).collect(),
         }
-        for site in self.sites.iter().filter(|site| site.kind != SiteKind::Town) {
-            let far = site.at.distance(at) as f32 + patch * 14.0;
-            let yard = match site.kind {
-                SiteKind::Colliery => 0x57534d,
-                _ => 0x8d7b5c,
-            };
-            color = color.lerp(rgb(yard), 0.85 * (1.0 - smooth(34.0, 56.0, far)));
-        }
-        let steep = 1.0 - smooth(0.86, 0.95, normal.y + (patch - 0.5) * 0.04);
-        color = color.lerp(rgb(0x8b8171), steep);
-        let shore = height - self.land.water_level() as f32;
-        color = color.lerp(rgb(0xb9a876), 1.0 - smooth(0.6, 3.0, shore + patch));
-        color = color.lerp(rgb(0x2f4a4a), 1.0 - smooth(-7.0, -0.5, shore));
-        color.lerp(rgb(0x92805a), bare * 0.85).extend(1.0)
     }
 
-    /// The field at `at` in the farmland round a town, and how much of it shows.
-    fn field(&self, at: DVec2) -> Option<(Vec3, f32)> {
-        let town = self
-            .sites
+    /// Whether a lane crosses the cell round `middle`.
+    fn is_trodden(&self, middle: DVec2) -> bool {
+        let reach = CELL * 0.75;
+        self.lanes
             .iter()
-            .filter(|site| site.kind == SiteKind::Town)
-            .min_by(|a, b| a.at.distance(at).total_cmp(&b.at.distance(at)))?;
-        let far = town.at.distance(at);
-        if !(60.0..620.0).contains(&far) || self.land.slope(at, 24.0) > 0.12 {
-            return None;
+            .any(|lane| lane.distance(middle) < reach + lane.half)
+    }
+
+    fn at(&self, at: DVec2, normal: Vec3, sample: Sample) -> (Vec4, Cover) {
+        let Scenery {
+            land,
+            sites,
+            shades,
+            ..
+        } = self.scenery;
+        let broad = noise(at / 640.0 + 17.0);
+        let patch = noise(at / 190.0) * 0.6 + noise(at / 47.0) * 0.4;
+        let small = noise(at / 13.0 + 5.0);
+        let woods = land.woods(at) as f32;
+        let shore = sample.height - land.water_level() as f32;
+
+        // Grass: lush in the hollows and by the water, dry on the heights.
+        let blotch = noise(at / 88.0 + 71.0);
+        let dry = 0.40 * broad + 0.34 * patch + 0.26 * blotch + smooth(18.0, 70.0, shore) * 0.25;
+        // The means of many noises lie close together.
+        let dry = (dry - 0.5) * 2.1 + 0.5;
+        let mut grass = rgb(0x567233)
+            .lerp(rgb(0x748a45), smooth(0.10, 0.50, dry))
+            .lerp(rgb(0x99975a), smooth(0.48, 1.05, dry));
+        grass = grass.lerp(rgb(0x5d8038), 0.7 * (1.0 - smooth(1.0, 7.0, shore)));
+        // Tussocks, and what cattle and frost have left.
+        grass *= 0.42 + 0.60 * small + 0.56 * noise(at / 27.0 + 9.0);
+        if let Some(field) = self.fields.iter().find(|field| field.holds(at, 0.0)) {
+            // Pasture is one green from hedge to hedge.
+            let tone = scatter(field.middle.round());
+            let kept = rgb(0x5a7a35).lerp(rgb(0x82964c), tone);
+            grass = grass.lerp(kept * (0.92 + 0.16 * small), 0.75);
         }
-        let turned = DVec2::new(
-            (at - town.at).dot(town.facing),
-            (at - town.at).perp_dot(town.facing),
-        );
-        let lane = turned / DVec2::new(118.0, 74.0);
-        let cell = lane.floor();
-        let kind = scatter(cell + town.at.round());
-        // Fewer fields the further from the town.
-        if kind > 1.0 - 0.75 * smooth(180.0, 620.0, far as f32) {
-            return None;
+
+        let mut cover = [0.0; LAYERS.len() - 1];
+        let [forest, path, gravel, rock] = &mut cover;
+        *forest = smooth(0.42, 0.66, woods + 0.22 * (small - 0.5));
+        // Rough grass in the open, too.
+        *forest = forest.max(0.75 * smooth(0.50, 0.72, blotch) * smooth(0.40, 0.62, small));
+        let sand = 1.0 - smooth(0.12, 0.75, shore + 0.9 * (small - 0.5));
+        let steep = 1.0 - smooth(0.80, 0.91, normal.y + 0.08 * (small - 0.5));
+        *rock = steep * (1.0 - sample.near);
+        for site in sites.iter().filter(|site| site.kind != SiteKind::Town) {
+            let far = site.at.distance(at) as f32 + patch * 14.0 + small * 6.0;
+            let yard = 1.0 - smooth(32.0, 52.0, far);
+            match site.kind {
+                SiteKind::Colliery => {
+                    *gravel = gravel.max(yard);
+                    *path = path.max(yard);
+                }
+                _ => *path = path.max(0.92 * yard),
+            }
         }
-        let edge = (lane - cell - 0.5).abs() * DVec2::new(118.0, 74.0);
-        let hedge = (DVec2::new(59.0, 37.0) - edge).min_element() < 5.0;
-        let colors = [0xb7a253, 0xc4b368, 0x8a9a45, 0x7a6644, 0xa3a857];
-        let field = if hedge {
-            0x55703a
-        } else {
-            colors[(scatter(cell * 3.7 + 11.0) * 4.99) as usize]
-        };
-        Some((rgb(field), 0.8))
+        for lane in &self.lanes {
+            let off = lane.distance(at) as f32 + 0.8 * (small - 0.5);
+            let half = lane.half as f32;
+            *path = path.max(0.95 * (1.0 - smooth(half - 0.5, half + 1.3, off)));
+        }
+        // Bare earth on the banks, and what trains and feet leave beside a track.
+        *path = path.max(sample.bare * 0.9);
+        *gravel = gravel.max(0.4 * sample.near * (0.4 + 1.2 * small).min(1.0));
+        *path = path.max(0.8 * sample.near);
+
+        *path = path.max(sand);
+
+        // What the pictures are multiplied by to come out in these colours.
+        let mut colors = COLORS.map(rgb);
+        colors[0] = grass;
+        let beach = rgb(SHORE).lerp(rgb(0x5f6f5c), 1.0 - smooth(-4.0, 0.0, shore));
+        colors[2] = colors[2].lerp(beach, sand);
+        for site in sites.iter().filter(|site| site.kind == SiteKind::Colliery) {
+            let far = site.at.distance(at) as f32;
+            colors[3] = colors[3].lerp(rgb(0x57534d), 1.0 - smooth(40.0, 70.0, far));
+            colors[2] = colors[2].lerp(rgb(0x5f594f), 1.0 - smooth(40.0, 70.0, far));
+        }
+        let (mut wanted, mut shade) = (colors[0], shades[0]);
+        for (index, share) in cover.iter().enumerate() {
+            wanted = wanted.lerp(colors[index + 1], *share);
+            shade = shade.lerp(shades[index + 1], *share);
+        }
+        ((wanted / shade.max(Vec3::splat(0.01))).extend(1.0), cover)
     }
 }
 
@@ -545,7 +968,8 @@ pub fn scatter(at: DVec2) -> f32 {
 }
 
 /// Smooth noise in 0..1.
-fn noise(at: DVec2) -> f32 {
+#[must_use]
+pub fn noise(at: DVec2) -> f32 {
     let cell = at.floor();
     let part = (at - cell).as_vec2();
     let part = part * part * (3.0 - 2.0 * part);
@@ -555,58 +979,6 @@ fn noise(at: DVec2) -> f32 {
     top * (1.0 - part.y) + bottom * part.y
 }
 
-/// The detail texture's texels along a side.
-const TEXELS: usize = 256;
-
-/// A bright grain that tiles, one grey sRGB value a texel, and its smaller levels.
-#[must_use]
-pub fn grain() -> (u32, Vec<Vec<u8>>) {
-    let mut level: Vec<f32> = (0..TEXELS * TEXELS)
-        .map(|index| {
-            let (x, y) = (index % TEXELS, index / TEXELS);
-            let octave = |cells: usize| {
-                let scale = TEXELS / cells;
-                let (cx, cy) = (x / scale, y / scale);
-                let part = |v: usize| {
-                    let t = (v % scale) as f32 / scale as f32;
-                    t * t * (3.0 - 2.0 * t)
-                };
-                let corner = |x: usize, y: usize| {
-                    scatter(DVec2::new((x % cells) as f64, (y % cells) as f64) + cells as f64)
-                };
-                let (u, v) = (part(x), part(y));
-                (corner(cx, cy) * (1.0 - u) + corner(cx + 1, cy) * u) * (1.0 - v)
-                    + (corner(cx, cy + 1) * (1.0 - u) + corner(cx + 1, cy + 1) * u) * v
-            };
-            0.74 + 0.26 * (octave(8) * 0.25 + octave(32) * 0.35 + octave(128) * 0.4)
-        })
-        .collect();
-    let mut levels = Vec::new();
-    let mut side = TEXELS;
-    loop {
-        let bytes = |v: &f32| {
-            let v = (v * 255.0) as u8;
-            [v, v, v, 255]
-        };
-        levels.push(level.iter().flat_map(bytes).collect());
-        if side == 1 {
-            return (TEXELS as u32, levels);
-        }
-        let half = side / 2;
-        level = (0..half * half)
-            .map(|index| {
-                let (x, y) = (index % half * 2, index / half * 2);
-                (level[y * side + x]
-                    + level[y * side + x + 1]
-                    + level[(y + 1) * side + x]
-                    + level[(y + 1) * side + x + 1])
-                    / 4.0
-            })
-            .collect();
-        side = half;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,6 +986,54 @@ mod tests {
     use railhead_sim::crossing::Crossing;
     use railhead_sim::scenario::Scenario;
     use railhead_sim::world::World;
+
+    /// The chunk (4, 4) of land without anything on it.
+    fn bare(land: &Terrain, segments: &[Bed]) -> MeshData {
+        let scenery = Scenery {
+            land,
+            sites: &[],
+            farmland: &Farmland::default(),
+            lanes: &[],
+            shades: &[Vec3::ONE; LAYERS.len()],
+        };
+        chunk(&scenery, segments, (4, 4)).ground
+    }
+
+    #[test]
+    fn crops_are_cut_out_of_the_ground_without_a_gap() {
+        let land = Terrain::from_fn(-50.0, |at| (at.x / 40.0).sin() * 3.0);
+        let farmland = Farmland {
+            fields: vec![Field {
+                middle: DVec2::new(250.0, 260.0),
+                along: DVec2::from_angle(0.4),
+                half: DVec2::new(60.0, 35.0),
+                crop: Crop::Plough,
+            }],
+            lanes: Vec::new(),
+        };
+        let scenery = Scenery {
+            land: &land,
+            sites: &[],
+            farmland: &farmland,
+            lanes: &[],
+            shades: &[Vec3::ONE; LAYERS.len()],
+        };
+        let Chunk { ground, crops } = chunk(&scenery, &[], (4, 4));
+        // Seen from above, every triangle facing up.
+        let area = |mesh: &MeshData| -> f64 {
+            let corners = mesh.indices.chunks(3).map(|corner| {
+                let [a, b, c] = [0, 1, 2].map(|i| mesh.positions[corner[i] as usize].as_dvec3());
+                (b - a).cross(c - a).y / 2.0
+            });
+            corners.inspect(|area| assert!(*area > -1e-3)).sum()
+        };
+        let [(Crop::Plough, crop)] = &crops[..] else {
+            panic!("{} crops", crops.len());
+        };
+        let field = (120.0 - 2.0 * HEADLAND) * (70.0 - 2.0 * HEADLAND);
+        assert!((area(crop) - field).abs() < 1.0, "{}", area(crop));
+        assert!((area(crop) + area(&ground) - 512.0 * 512.0).abs() < 1.0);
+    }
 
     #[test]
     fn the_ground_makes_room_for_a_cutting_and_faces_up() {
@@ -631,7 +1051,7 @@ mod tests {
         world.apply(&lay).expect("the line is laid");
         let segments: Vec<Bed> = world.network.segments.values().map(|s| (s, None)).collect();
         assert_eq!(touched(segments[0].0), [(4, 4)]);
-        let mesh = chunk(&world.land, &[], &segments, (4, 4));
+        let mesh = bare(&world.land, &segments);
         for corner in mesh.indices.chunks(3) {
             let [a, b, c] = [0, 1, 2].map(|i| mesh.positions[corner[i] as usize]);
             assert!((b - a).cross(c - a).y > 0.0);
@@ -669,7 +1089,7 @@ mod tests {
         let segment = segments[0].0;
         let mouths = tunnels::mouths_of(segment);
         assert_eq!(mouths.len(), 2);
-        let mesh = chunk(&world.land, &[], &segments, (4, 4));
+        let mesh = bare(&world.land, &segments);
         // The ground right below or above a place, highest first.
         let over = |at: DVec2| -> Vec<f64> {
             let mut heights = Vec::new();
