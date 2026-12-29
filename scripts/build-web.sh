@@ -22,7 +22,7 @@ cargo build -p railhead-client --lib --target wasm32-unknown-unknown --release -
 rm -rf web/dist
 "$bindgen" --target web --no-typescript --remove-name-section --out-dir web/dist \
   target/wasm32-unknown-unknown/release/railhead_client.wasm
-cp web/index.html web/dist/
+cp web/index.html web/icon.svg web/dist/
 mkdir -p web/dist/fonts
 cp crates/railhead-client/assets/fonts/* web/dist/fonts/
 cp target/railway.kit.tar web/dist/
