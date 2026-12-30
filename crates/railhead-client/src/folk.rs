@@ -1,4 +1,4 @@
-//! People, animals and their things by the names of asset-tooling's railway-people kit, and how one of them moves: near the
+//! People, animals and their things by the names of the railway-people kit, and how one of them moves: near the
 //! camera a skeleton between two movements, farther away a still figure like many others.
 use std::collections::BTreeMap;
 use std::rc::Rc;

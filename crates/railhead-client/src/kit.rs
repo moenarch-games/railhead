@@ -1,5 +1,5 @@
-//! The models, by the names asset-tooling's railway kit gives them, each with the coarser levels it
-//! is drawn with from afar. `scripts/fetch-kit.sh` fetches the kit.
+//! The models, by the names the railway kit (`kits/railway.md`) gives them, each with the coarser levels it
+//! is drawn with from afar. `scripts/pack-kits.sh` packs them for the game.
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -360,7 +360,7 @@ fn names() -> impl Iterator<Item = &'static str> {
         .chain(SiteKind::ALL.into_iter().filter_map(site))
 }
 
-/// The files of a tar archive as asset-tooling packs them (ustar: regular files, short names).
+/// The files of a tar archive as `scripts/pack-kits.sh` packs them (ustar, short names).
 pub fn unpack(tar: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     const BLOCK: usize = 512;
     let text = |field: &[u8]| {
@@ -418,7 +418,7 @@ pub fn read(name: &str) -> Result<Vec<u8>, String> {
         .into_iter()
         .chain([std::path::Path::new(FETCHED).join(name)])
         .find_map(|path| std::fs::read(path).ok())
-        .ok_or_else(|| "the models are missing: run scripts/fetch-kits.sh".to_owned())
+        .ok_or_else(|| "the models are missing: run scripts/pack-kits.sh".to_owned())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -444,7 +444,7 @@ mod tests {
 
     #[test]
     fn the_kit_has_every_model_and_fits_the_simulation() {
-        let tar = read(RAILWAY).expect("the kit is fetched");
+        let tar = read(RAILWAY).expect("the kit is packed");
         let mut world = Drawn::mirrored();
         let kit = Kit::new(&mut world, &tar).unwrap();
         for name in names() {

@@ -1,0 +1,20 @@
+{
+  "release": "railway-people",
+  "descriptor": {
+    "schemaVersion": 1,
+    "kind": "railway-people-descriptor",
+    "mediaType": "application/json",
+    "sha256": "8ba7cbf49530bc7b8cba9c5c9083c02c12e652c40af316d1f39b22fc01572eda",
+    "byteLength": 14671,
+    "metadata": {}
+  },
+  "recipe": {
+    "kits/recipes/railway_people.py": "240ef94d0e30c972d1197341a8cf126d2802fec2cb1005dba63f7b7c34390319"
+  },
+  "blenderVersion": "5.3.0",
+  "releases": {
+    "humanoid-animations": "026877f51f0f226adf7a73a40755314af05053181fa5a991a070062907f1b3d6",
+    "animal-animations": "01edb1c8e6c138508cb2a5875eda9869e62d34d513a5de28f82f93a8ea00f89c"
+  },
+  "provenance": "people and things: original; movements: the humanoid animation kit (CMU motion capture, free to use; Universal Animation Library, CC0); animals: the animal animation kit, after Quaternius (CC0)"
+}
