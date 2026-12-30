@@ -29,8 +29,24 @@ pub const SIGNAL_STOP: f64 = 8.0;
 /// many times.
 const WRONG_WAY: u64 = 200;
 const WRONG_LENGTH: f64 = 8.0;
-/// How many moves the dispatcher thinks ahead at most.
-const FORESIGHT: usize = 300;
+/// How far the dispatcher looks ahead: at how many positions at most, and whether it hopes for the
+/// best about the trains that have not gone on in any of them.
+#[derive(Clone, Copy)]
+struct Sight {
+    most: usize,
+    hopes: bool,
+}
+
+/// Before it lets a train go on. Were it not to hope, all might wait for nothing.
+const GOING: Sight = Sight {
+    most: 300,
+    hopes: true,
+};
+/// Before a train more is sold, which is seldom, and never pressing.
+const SELLING: Sight = Sight {
+    most: 3_000,
+    hopes: false,
+};
 
 /// The cheapest way from one of `starts` to a segment that is the `target`, the start included.
 /// Track that `held` names is avoided where a detour is not much longer, and so is the wrong track
@@ -375,7 +391,7 @@ pub fn ask(
     let seats: Vec<Seat> = circle.iter().map(|place| seats[*place].clone()).collect();
     let mut after = seats.clone();
     after[index].arrive(network, *legs.last().expect("a way has legs"));
-    let all = |seats: &[Seat]| movers(network, seats, 0);
+    let all = |seats: &[Seat]| movers(network, seats, 0, GOING);
     let (wanted, could) = all(&after);
     if could == wanted {
         return answer;
@@ -385,7 +401,7 @@ pub fn ask(
     let could = if could & before == before {
         return answer;
     } else {
-        movers(network, &after, before).1
+        movers(network, &after, before, GOING).1
     };
     let lost = before & !could;
     if lost == 0 {
@@ -415,14 +431,14 @@ pub fn closes(network: &Network, seats: &[Seat]) -> bool {
     let circle = circle(network, seats, new);
     let seats: Vec<Seat> = circle.iter().map(|place| seats[*place].clone()).collect();
     let others = &seats[..seats.len() - 1];
-    let (_, before) = movers(network, others, 0);
-    let (wanted, could) = movers(network, &seats, 0);
+    let (_, before) = movers(network, others, 0, SELLING);
+    let (wanted, could) = movers(network, &seats, 0, SELLING);
     (before | wanted & 1 << (others.len() % 64)) & !could != 0
 }
 
 /// The trains that may come to wait for the one at `index` of `seats` or for one of these, itself
-/// among them: their rounds have a block or a station in common. A railway of several lines falls
-/// into as many circles, and what happens on one is no matter of the others.
+/// among them: their rounds have track, a block or a station in common. A railway of several lines
+/// falls into as many circles, and what happens on one is no matter of the others.
 fn circle(network: &Network, seats: &[Seat], index: usize) -> Vec<usize> {
     let rounds: Vec<BTreeSet<Ground>> = seats.iter().map(|seat| round(network, seat)).collect();
     let mut found = BTreeSet::from([index]);
@@ -438,18 +454,26 @@ fn circle(network: &Network, seats: &[Seat], index: usize) -> Vec<usize> {
     found.into_iter().collect()
 }
 
-/// What only one train or a few can use at a time: a block, or the tracks of a station.
+/// What only one train or a few can use at a time: the tracks of a station, a block between signals, a
+/// piece of track where there are none.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Ground {
-    Block(usize),
     Station(StationId),
+    Block(usize),
+    Track(SegmentId),
 }
 
 /// All that a train comes over on its round.
 fn round(network: &Network, seat: &Seat) -> BTreeSet<Ground> {
     let ground = |id: SegmentId| match network.segments[&id].station {
         Some(station) => Ground::Station(station),
-        None => Ground::Block(network.blocks.of(id)),
+        None if network.blocks.around(id).signalled => Ground::Block(network.blocks.of(id)),
+        None => Ground::Track(id),
+    };
+    // Whoever crosses on the level is gone again, unless it may come to stand there.
+    let may_stand = |segment: SegmentId| {
+        let place = |forward| is_passing_place(network, Leg { segment, forward }, 0.0);
+        network.blocks.around(segment).signalled || place(true) || place(false)
     };
     let mut all = BTreeSet::from([ground(seat.at.segment)]);
     let mut starts = seat.starts(network);
@@ -457,9 +481,14 @@ fn round(network: &Network, seat: &Seat) -> BTreeSet<Ground> {
     let stops = (0..seat.stops.len()).map(|step| seat.stops[(next + step) % seat.stops.len()]);
     for station in seat.refuge.into_iter().chain(stops) {
         let target = |id| is_platform_of(network, id, station);
-        for leg in way(network, &starts, target, |_| false, true).unwrap_or_default() {
+        let legs = way(network, &starts, target, |_| false, true).unwrap_or_default();
+        // The other track of a loop, too: which one it takes depends on who is where.
+        let beside = legs.iter().flat_map(|leg| network.onward(*leg));
+        for leg in legs.iter().copied().chain(beside) {
             all.insert(ground(leg.segment));
-            all.extend(network.crossed(leg.segment).map(ground));
+            let crossed = network.crossed(leg.segment);
+            let waits = crossed.filter(|id| may_stand(*id) || may_stand(leg.segment));
+            all.extend(waits.map(ground));
         }
         let platforms = network.segments.iter();
         let platforms = platforms.filter(|(_, track)| track.station == Some(station));
@@ -476,8 +505,9 @@ fn round(network: &Network, seat: &Seat) -> BTreeSet<Ground> {
 }
 
 /// Which running trains have a way at all, and the most of them that some order of moves lets go
-/// on at least once, a bit for each. The search ends early once all in `enough`, if any, do.
-fn movers(network: &Network, seats: &[Seat], enough: u64) -> (u64, u64) {
+/// on at least once, a bit for each. The search ends early once all in `enough`, if any, do, or
+/// when it has seen as much as `sight` allows.
+fn movers(network: &Network, seats: &[Seat], enough: u64, sight: Sight) -> (u64, u64) {
     let key = |seats: &[Seat], moved: u64| {
         (
             seats
@@ -496,8 +526,11 @@ fn movers(network: &Network, seats: &[Seat], enough: u64) -> (u64, u64) {
     let mut open = vec![(seats.to_vec(), 0u64)];
     let mut most = 0u64;
     while let Some((seats, moved)) = open.pop() {
-        if moved == wanted || seen.len() > FORESIGHT {
+        if moved == wanted {
             return (wanted, wanted);
+        }
+        if seen.len() > sight.most {
+            return (wanted, if sight.hopes { wanted } else { most });
         }
         if enough != 0 && moved & enough == enough {
             return (wanted, moved);

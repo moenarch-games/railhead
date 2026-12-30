@@ -6,7 +6,7 @@ use common::*;
 use glam::DVec2;
 use railhead_sim::autoplay::{MONTHS, Remedy, Style, add_train, double_line, signal_both};
 use railhead_sim::cargo::Wagon;
-use railhead_sim::command::Command;
+use railhead_sim::command::{Command, StationSite};
 use railhead_sim::places::SiteKind;
 use railhead_sim::replay::{Record, Session};
 use railhead_sim::scenario::Scenario;
@@ -306,6 +306,45 @@ fn a_train_that_would_lock_the_others_in_is_not_sold() {
         );
     }
     assert!(sold > 20 && refused > 20, "{sold} sold, {refused} refused");
+}
+
+/// Two trains never get past each other on a line without a loop, however much goes on beside it.
+#[test]
+fn a_line_without_a_loop_is_sold_one_train_also_where_a_busy_one_crosses_it() {
+    let (mut session, ends) = busy_line(3);
+    let second = session.world.remedy(ends[0], ends[1], Remedy::Second);
+    second.unwrap().lay(&mut session).unwrap();
+    for _ in 0..MONTH {
+        session.world.tick();
+    }
+    assert!(session.world.orders.is_empty());
+    // Somewhere between the signals there is room to cross.
+    let across = (-60..60).step_by(4).find_map(|step| {
+        let mut trial = session.clone();
+        let mut ends = Vec::new();
+        for y in [-500.0, 500.0] {
+            let site = StationSite::Ground {
+                at: DVec2::new(10.0 * f64::from(step), y),
+                heading: std::f64::consts::FRAC_PI_2,
+            };
+            trial.apply(Command::BuildStation(site)).ok()?;
+            ends.push(*trial.world.stations.last_key_value()?.0);
+        }
+        let (from, to) = (end(&trial.world, ends[0], 1), end(&trial.world, ends[1], 0));
+        trial.apply(lay(from, to, 0.03)).ok()?;
+        session = trial;
+        Some(ends)
+    });
+    let across = across.expect("a place to cross");
+    assert!(!session.world.network.diamonds.is_empty());
+    let mut stops = [across[0], across[1]].map(stop);
+    let mut buy = |session: &mut Session| {
+        let bought = add_train(session, Engine::Tank, &[Wagon::Coach; 3], &stops);
+        stops.reverse();
+        bought
+    };
+    buy(&mut session).unwrap();
+    assert_eq!(buy(&mut session), Err(Refusal::Closes));
 }
 
 /// What the surveyor says of a remedy is what then comes of it, give or take what the runs differ by.

@@ -409,6 +409,8 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
     if !columns.iter().flatten().any(|column| column.gain.is_some()) {
         rows.retain(|row| ![TRAINS, MORE, RANGE, TRUST, REPAID, AHEAD].contains(&row.label));
     }
+    // What none of them has takes no room.
+    rows.retain(|row| row.cells.iter().any(|(text, _)| text != "-"));
     // Only a way that has something to do with the charter is held against it.
     let aids = |column: &Column| column.service.is_some_and(|service| service.aid.is_some());
     if !columns.iter().flatten().any(aids) {
@@ -441,14 +443,22 @@ pub fn panel(ui: &mut Ui, game: &mut Game) {
     }
     for way in &enquiry.ways {
         names.push((way.name, way.color));
-        columns.push(way.found.as_ref().ok().map(|found| Column {
-            price: Some(found.price),
-            // Trains alone lay no track.
-            steepest: (!found.tracks.is_empty()).then_some(found.steepest),
-            bored: found.bored,
-            bridged: found.bridged,
-            gain: found.gain.as_ref(),
-            ..Column::of(&found.course, found.service.as_ref())
+        columns.push(way.found.as_ref().ok().map(|found| {
+            Column {
+                price: Some(found.price),
+                // Trains alone lay no track.
+                steepest: (!found.tracks.is_empty()).then_some(found.steepest),
+                bored: found.bored,
+                bridged: found.bridged,
+                gain: found.gain.as_ref(),
+                // Of a remedy it is told what it brings more, which was tried.
+                brings: found
+                    .service
+                    .as_ref()
+                    .filter(|_| found.gain.is_none())
+                    .map(|service| service.fleet.monthly),
+                ..Column::of(&found.course, found.service.as_ref())
+            }
         }));
     }
     let rows = rows(&columns);
@@ -569,7 +579,10 @@ fn advice(ways: &[&Proposal]) -> Vec<(String, u32)> {
         return vec![(text.into(), FADED)];
     };
     let ahead = gain.ahead(way.price);
-    let name = way.name.to_lowercase();
+    let name = match way.name {
+        name if name == Remedy::Second.name() => "second track".into(),
+        name => name.to_lowercase(),
+    };
     let mut notes = vec![if ahead > 0 {
         let ahead = pounds(ahead);
         (
@@ -590,9 +603,11 @@ fn advice(ways: &[&Proposal]) -> Vec<(String, u32)> {
         );
         notes.push((text, RED));
     }
-    let text = "Tried on paper with your railway as it is. If you build on meanwhile, a month may well bring";
-    notes.push((text.into(), FADED));
-    notes.push((format!("{} more or less than this.", pounds(ASTRAY)), FADED));
+    let text = format!(
+        "Tried on paper, your railway as it is. If you build on, a month may bring {} more or less.",
+        pounds(ASTRAY)
+    );
+    notes.push((text, FADED));
     notes
 }
 
