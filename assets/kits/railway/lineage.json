@@ -1,0 +1,24 @@
+{
+  "recipe": {
+    "script": "kits/recipes/railway_kit.py",
+    "sha256": "96c3358ec2ce3bd30f535d3fb212237677c5f1cbab036eb2a76496bfcd389213",
+    "atlas": {
+      "script": "kits/recipes/railway_atlas.py",
+      "sha256": "dfd8b0cd6e5a87c59f231f0a833cb096f94145e18f3bbdde1e207ead9b97fd83"
+    },
+    "common": {
+      "script": "asset-tooling/adapters/blender/kit_common.py",
+      "sha256": "073bff957d67bc536a9225d12b30d0ec3b54d30bab00c41d9a8ed5bb6035292a"
+    },
+    "blenderVersion": "5.3.0"
+  },
+  "release": "railway-kit",
+  "descriptor": {
+    "schemaVersion": 1,
+    "kind": "railway-kit-descriptor",
+    "mediaType": "application/json",
+    "sha256": "5543965acafcb750b13a7e424c67a7a8774b26bc7ef55f5fdf251a8b25f8ebe4",
+    "byteLength": 39085,
+    "metadata": {}
+  }
+}

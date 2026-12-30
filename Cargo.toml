@@ -14,7 +14,7 @@ railhead-sim = { path = "crates/railhead-sim" }
 # web/webgl.js draws this revision's scene with the matching three-lighting build
 # (scripts/fetch-webgl.sh checks that they fit).
 render-engine = { git = "https://github.com/moritzbrantner/render-engine.git", rev = "bfcb95be5c59fd7c3e81e280f98e3e3dd47a0ed7" }
-# Reads asset-tooling's kits; of the same revision as the engine.
+# Reads the kits of models; of the same revision as the engine.
 render-engine-kits = { git = "https://github.com/moritzbrantner/render-engine.git", rev = "bfcb95be5c59fd7c3e81e280f98e3e3dd47a0ed7" }
 # Poses the people and the animals.
 render-engine-animation = { git = "https://github.com/moritzbrantner/render-engine.git", rev = "bfcb95be5c59fd7c3e81e280f98e3e3dd47a0ed7" }

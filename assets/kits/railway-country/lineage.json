@@ -1,0 +1,26 @@
+{
+  "release": "railway-country",
+  "descriptor": {
+    "schemaVersion": 1,
+    "kind": "railway-country-descriptor",
+    "mediaType": "application/json",
+    "sha256": "e03a8f4ddde264bc8fa678d50591a91b5b91bd65bee3898ed1be8e12a6525f61",
+    "byteLength": 15417,
+    "metadata": {}
+  },
+  "recipe": {
+    "kits/recipes/railway_country.py": "e818e6be4df0ae77f3dca8caf0332bcfa7f91c37130c63f12452041372b91ef0",
+    "kits/recipes/railway_kit.py": "96c3358ec2ce3bd30f535d3fb212237677c5f1cbab036eb2a76496bfcd389213",
+    "kits/recipes/railway_atlas.py": "dfd8b0cd6e5a87c59f231f0a833cb096f94145e18f3bbdde1e207ead9b97fd83",
+    "kits/recipes/kit_common.py": "073bff957d67bc536a9225d12b30d0ec3b54d30bab00c41d9a8ed5bb6035292a"
+  },
+  "blenderVersion": "5.3.0",
+  "releases": {
+    "greyhaven-trees": "6369b09704dcb657710a9b6a10a7dccde8f3d89be21a2d90b3cd5c65a77d8681",
+    "greyhaven-pines": "658ecda9cdf1d6d6f582be487ff2be27992b815e02db9db1f8ab1045bceb84a8",
+    "woodland-bushes": "e82d2c620f22f269fa87f9e52192887ff1f143b735f9a636c5e5554167d1dc4e",
+    "greyhaven-marsh-plants": "34dc298a161e43c9b80442e482023bf0a076da537cd6dae1a0a4ca58a8d063c0",
+    "greyhaven-terrain": "4658d673c8994f2595c362e6085172402735e3e4f4222ef866fb0e27015e2898"
+  },
+  "provenance": "trees, bushes and reeds: the Greyhaven releases (original, bark and twigs after Quaternius and Poly Haven, CC0); ground: Poly Haven scans (CC0); crops and farm: original"
+}
