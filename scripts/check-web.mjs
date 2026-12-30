@@ -71,7 +71,17 @@ try {
   const picture = async (name) => {
     await frames(2);
     console.log(`${name} after ${Date.now() - begun} ms`);
-    return page.screenshot({ path: join(output, `${name}.png`), timeout: 90_000 });
+    // While the page draws on the CPU, a picture that is asked for now and then never comes. One
+    // asked for a frame later does; a page that hangs answers none of them.
+    for (let left = 3; ; left--) {
+      try {
+        return await page.screenshot({ path: join(output, `${name}.png`), timeout: 30_000 });
+      } catch (error) {
+        if (error.name !== "TimeoutError" || left === 0) throw error;
+        console.log(`${name}: no picture in 30 s, asked again`);
+        await frames(1);
+      }
+    }
   };
   await picture("title");
   const click = async (x, y) => {
