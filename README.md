@@ -182,5 +182,6 @@ A lower hill is cut open:
 `crates/railhead-sim` holds the rules, `crates/railhead-client` the picture, the panels and the input.
 It is built on render-engine, worldgen, input-bindings, settings and game-audio. The models are
 asset-tooling's kits `railway-kit`, `railway-country` (trees, hedges, ground) and `railway-people` (people and
-animals), made in Blender. A browser that draws without a graphics card gets the plain ground and fewer trees.
+animals), made in Blender; `railway-kit` is downloaded from [kit-places](https://github.com/moenarch-games/kit-places).
+A browser that draws without a graphics card gets the plain ground and fewer trees.
 The typeface is Barlow Semi Condensed under the SIL Open Font License.
