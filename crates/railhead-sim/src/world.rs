@@ -18,7 +18,7 @@ use crate::terrain::Terrain;
 use crate::track::{Leg, Network, NodeId, SegmentId, StationId, TrainId};
 use crate::traffic::{self, Month};
 use crate::train::{
-    Account, Doing, Engine, Hold, Load, Stop, TICKS_PER_SECOND, Train, Trip, price_of,
+    Account, Doing, Engine, Hold, Load, Stop, TICKS_PER_SECOND, Train, Trip, length_of, price_of,
 };
 
 /// How far a station serves the land around it.
@@ -401,6 +401,32 @@ impl World {
     pub fn free_platform(&self, station: &Station) -> Option<SegmentId> {
         let mut segments = station.platforms.iter().map(|platform| platform.segment);
         segments.find(|id| self.network.segments[id].holder.is_none())
+    }
+
+    /// Whether a new train at a station's `platform` would lock the trains there are, if it runs like
+    /// one that calls there.
+    pub(crate) fn is_closed_by(&self, at: StationId, platform: SegmentId, wagons: usize) -> bool {
+        let mut running = self.trains.iter().filter(|(_, train)| train.running);
+        let calls = |train: &Train| train.route.iter().any(|stop| stop.station == at);
+        let Some((id, like)) = running.find(|(_, train)| calls(train)) else {
+            return false;
+        };
+        if self.foresight() == Foresight::All {
+            return false;
+        }
+        let new = Seat {
+            train: TrainId(u32::MAX),
+            at: Leg {
+                segment: platform,
+                forward: true,
+            },
+            length: length_of(wagons),
+            refuge: None,
+            ..self.seat(like, *id)
+        };
+        let seats = self.trains.iter().map(|(id, train)| self.seat(train, *id));
+        let seats: Vec<Seat> = seats.chain([new]).collect();
+        dispatch::closes(&self.network, &seats)
     }
 
     /// The station a train that stands on the line would go back to.

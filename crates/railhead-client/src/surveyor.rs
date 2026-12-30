@@ -4,12 +4,12 @@
 use std::time::Duration;
 
 use glam::DVec2;
-use railhead_sim::autoplay::{Aid, Gain, MONTHS, Ran, Remedy, Style};
+use railhead_sim::autoplay::{Aid, Gain, MONTHS, More, Ran, Remedy, Style, Trust};
 use railhead_sim::cargo::Cargo;
 use railhead_sim::errand::Errand;
 use railhead_sim::forecast;
 use railhead_sim::survey::{Money, POUND, Refusal};
-use railhead_sim::surveyor::{End, Found, Service};
+use railhead_sim::surveyor::{End, Found, Proposal, Service};
 use railhead_sim::track::Segment;
 use railhead_sim::train::Engine;
 use railhead_sim::world::{REACH, World};
@@ -29,8 +29,6 @@ const STYLES: [Style; 3] = [Style::ROUND, Style::OVER, Style::THROUGH];
 const NEAR: f64 = 260.0;
 /// The same for a station.
 const HERE: f64 = 90.0;
-/// After how many months a price is not soon paid back.
-const LATE: f64 = 30.0;
 const LABELS: f32 = 104.0;
 const COLUMN: f32 = 112.0;
 const LINE: f32 = 21.0;
@@ -318,6 +316,7 @@ fn short(money: Money) -> String {
 const TRAINS: &str = "And for trains";
 const MORE: &str = "More a month";
 const RANGE: &str = "At least, at most";
+const TRUST: &str = "How sure";
 const REPAID: &str = "Paid back in";
 const AHEAD: &str = "After 30 months";
 
@@ -387,6 +386,13 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
                 FADED,
             ))
         }),
+        row(TRUST, &|c| {
+            Some(match c.gain?.more.as_ref()?.trust() {
+                Trust::Close => ("Sure".into(), GREEN),
+                Trust::Rough => ("Roughly".into(), BRASS),
+                Trust::Loose => ("Unsure".into(), RED),
+            })
+        }),
         row(REPAID, &|c| {
             let months = c.gain?.months(c.price?)?;
             let color = if months < 36.0 { GREEN } else { BRASS };
@@ -398,7 +404,7 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
         }),
     ];
     if !columns.iter().flatten().any(|column| column.gain.is_some()) {
-        rows.retain(|row| ![TRAINS, MORE, RANGE, REPAID, AHEAD].contains(&row.label));
+        rows.retain(|row| ![TRAINS, MORE, RANGE, TRUST, REPAID, AHEAD].contains(&row.label));
     }
     // Only a way that has something to do with the charter is held against it.
     let aids = |column: &Column| column.service.is_some_and(|service| service.aid.is_some());
@@ -519,27 +525,7 @@ fn notes(enquiry: &Enquiry) -> Vec<(String, u32)> {
     };
     let cargo = ways().find_map(|way| way.service.as_ref().map(|service| service.cargo));
     if enquiry.now.is_some() {
-        let best = ways()
-            .filter_map(|way| Some((way.gain.as_ref()?.months(way.price)?, way)))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        notes.push(match best {
-            None => (
-                "Leave it as it is: nothing done to it would bring more now.".into(),
-                FADED,
-            ),
-            Some((months, _)) if months > LATE => (
-                "Leaving it as it is may be best: nothing pays back soon.".into(),
-                BRASS,
-            ),
-            Some((_, way)) => (
-                format!(
-                    "Soonest paid back: {}. The line then suits {}.",
-                    way.name.to_lowercase(),
-                    way.gain.as_ref().map_or(String::new(), suits)
-                ),
-                GREEN,
-            ),
-        });
+        notes.extend(advice(&ways().collect::<Vec<_>>()));
         // A cut-off is laid for its climbs, and that is not in the table.
         let saves = ways().find_map(|way| Some((way.savings.as_ref()?, way.price)));
         notes.extend(saves.map(|(savings, price)| saved(savings, price)));
@@ -566,6 +552,51 @@ fn notes(enquiry: &Enquiry) -> Vec<(String, u32)> {
         let name = cargo.name().to_lowercase();
         notes.push((format!("Reckoned for {name}, {load}."), FADED));
     }
+    notes
+}
+
+/// Which remedy is worth it, and how far that is to be believed.
+fn advice(ways: &[&Proposal]) -> Vec<(String, u32)> {
+    let gains = ways
+        .iter()
+        .filter_map(|way| Some((way.gain.as_ref()?, *way)));
+    let most = gains.max_by_key(|(gain, way)| gain.ahead(way.price));
+    let Some((gain, way)) = most else {
+        let text = "Leave it as it is: nothing done to it would bring more now.";
+        return vec![(text.into(), FADED)];
+    };
+    let ahead = gain.ahead(way.price);
+    let name = way.name.to_lowercase();
+    let mut notes = vec![if ahead > 0 {
+        let ahead = pounds(ahead);
+        (
+            format!(
+                "Best after {MONTHS} months: {name}, {ahead} ahead with {}.",
+                suits(gain)
+            ),
+            GREEN,
+        )
+    } else {
+        let text =
+            format!("Leaving it as it is may be best: nothing pays back in {MONTHS} months.");
+        (text, BRASS)
+    }];
+    let trust = gain.more.as_ref().map(More::trust);
+    let how = match trust {
+        Some(Trust::Loose) => format!(
+            "Do not count on {name}: it hangs on which trains meet, and the trials came out far apart."
+        ),
+        _ => {
+            "Each was tried on paper, on your railway as it is. What you build later is not in it."
+                .into()
+        }
+    };
+    let color = if trust == Some(Trust::Loose) {
+        RED
+    } else {
+        FADED
+    };
+    notes.push((how, color));
     notes
 }
 

@@ -169,6 +169,8 @@ pub enum Refusal {
         to: String,
     },
     StationBusy,
+    /// With another train there the trains could no longer all get past each other.
+    Closes,
     OnTheLine,
     /// The train is moving.
     Moving,
@@ -322,6 +324,10 @@ impl std::fmt::Display for Refusal {
             Self::ShortRoute => write!(f, "A route needs two different stations"),
             Self::NoWay { from, to } => write!(f, "No track leads from {from} to {to}"),
             Self::StationBusy => write!(f, "Another train stands in the station"),
+            Self::Closes => write!(
+                f,
+                "No room: the trains could not get past each other. Wait until one has left, or lay a loop or a second track"
+            ),
             Self::OnTheLine => write!(f, "The train must stand in a station first"),
             Self::Moving => write!(f, "The train is moving"),
             Self::NoWayBack => write!(f, "No station lies behind the train"),

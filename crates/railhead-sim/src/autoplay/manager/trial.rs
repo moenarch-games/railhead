@@ -9,7 +9,7 @@ use super::Fleet;
 use super::remedy::PLENTY;
 use crate::command::Command;
 use crate::errand::pause;
-use crate::survey::Money;
+use crate::survey::{Money, POUND};
 use crate::track::TrainId;
 use crate::train::Stop;
 use crate::world::{MONTH, World};
@@ -19,6 +19,8 @@ pub const MONTHS: usize = 30;
 /// After how many ticks what is to be done is done, in one run each: at once, and up to two thirds of a
 /// month later.
 const LATER: [u64; 3] = [0, 370, 790];
+/// How many of them pass until its trains are bought and have spread out.
+const SETTLED: usize = 6;
 /// How many ticks pass between two looks at the platforms, and between two pauses.
 const LOOKS: u64 = 100;
 /// A railway that runs on is never out of money or time.
@@ -45,17 +47,43 @@ pub struct More {
     pub done: f64,
 }
 
+/// How far the runs agree, and so how near to the mean the game is likely to come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trust {
+    /// They hardly differ.
+    Close,
+    /// The mean says how much, about.
+    Rough,
+    /// It hangs on which train meets which: it may well be worth half or twice as much, or nothing.
+    Loose,
+}
+
 impl More {
+    /// How sure the mean is.
+    #[must_use]
+    pub fn trust(&self) -> Trust {
+        let apart = (self.most - self.least) as f64;
+        let mean = self.monthly().abs() as f64;
+        let within = |money: Money, share: f64| apart <= (money as f64).max(share * mean);
+        if within(500 * POUND, 0.2) {
+            Trust::Close
+        } else if within(1_500 * POUND, 0.6) {
+            Trust::Rough
+        } else {
+            Trust::Loose
+        }
+    }
+
     /// The mean month.
     #[must_use]
     pub fn monthly(&self) -> Money {
         self.months.iter().sum::<Money>() / self.months.len().max(1) as Money
     }
 
-    /// What it is in a month of the last year, which goes on.
+    /// What it is in a month once the trains are all there and spread out, which goes on.
     fn lasting(&self) -> Money {
-        let last = &self.months[self.months.len().saturating_sub(12)..];
-        last.iter().sum::<Money>() / last.len().max(1) as Money
+        let later = &self.months[SETTLED.min(self.months.len())..];
+        later.iter().sum::<Money>() / later.len().max(1) as Money
     }
 
     /// All of it over so many months.
@@ -66,22 +94,26 @@ impl More {
         sum as f64 + beyond * self.lasting() as f64
     }
 
-    /// After how many months it is `price` in all, if ever.
+    /// After how many months it is `price` in all for good, if ever. A train that comes home pays for
+    /// weeks at once, so the sum may have been there for a moment before.
     #[must_use]
     pub fn repays(&self, price: Money) -> Option<f64> {
         if price <= 0 {
             return Some(0.0);
         }
         let mut sum = 0;
+        let mut since = None;
         for (month, more) in self.months.iter().enumerate() {
             sum += more;
-            if sum >= price {
-                return Some(month as f64 + 1.0);
+            if sum < price {
+                since = None;
+            } else {
+                since = since.or(Some(month as f64 + 1.0));
             }
         }
         let lasting = self.lasting();
         let after = (price - sum) as f64 / lasting as f64;
-        (lasting > 0).then_some(self.months.len() as f64 + after)
+        since.or_else(|| (lasting > 0).then_some(self.months.len() as f64 + after))
     }
 }
 

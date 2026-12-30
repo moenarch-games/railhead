@@ -3,7 +3,7 @@
 
 mod manager;
 
-pub use manager::{Aid, Fleet, Gain, MONTHS, Manager, More, Offer, Plan, Ran, Remedy, Work};
+pub use manager::{Aid, Fleet, Gain, MONTHS, Manager, More, Offer, Plan, Ran, Remedy, Trust, Work};
 pub(crate) use manager::{Running, aid, carriers, fastest, room_for, suited};
 
 use std::cmp::Reverse;

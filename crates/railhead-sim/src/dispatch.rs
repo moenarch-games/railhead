@@ -404,6 +404,22 @@ pub fn ask(
     })
 }
 
+/// Whether the last of `seats`, which is new there, closes the line: it or another that could go on
+/// without it no longer can, in whatever order they go.
+#[must_use]
+pub fn closes(network: &Network, seats: &[Seat]) -> bool {
+    let Some(new) = seats.len().checked_sub(1) else {
+        return false;
+    };
+    // It is the last of its circle, too.
+    let circle = circle(network, seats, new);
+    let seats: Vec<Seat> = circle.iter().map(|place| seats[*place].clone()).collect();
+    let others = &seats[..seats.len() - 1];
+    let (_, before) = movers(network, others, 0);
+    let (wanted, could) = movers(network, &seats, 0);
+    (before | wanted & 1 << (others.len() % 64)) & !could != 0
+}
+
 /// The trains that may come to wait for the one at `index` of `seats` or for one of these, itself
 /// among them: their rounds have a block or a station in common. A railway of several lines falls
 /// into as many circles, and what happens on one is no matter of the others.

@@ -11,7 +11,7 @@ mod trial;
 
 pub(crate) use remedy::Running;
 pub use remedy::{Gain, Remedy};
-pub use trial::{MONTHS, More, Ran};
+pub use trial::{MONTHS, More, Ran, Trust};
 
 use super::{Opened, Style, Way, add_train, open_way, survey_way, survey_ways};
 use crate::cargo::{Cargo, Wagon};
