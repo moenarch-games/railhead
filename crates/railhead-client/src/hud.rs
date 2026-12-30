@@ -35,6 +35,7 @@ const LINE: f32 = 22.0;
 
 /// Draws everything and does what is clicked.
 pub fn draw(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Options) {
+    let mut above = ui.size.y;
     match game.page {
         Page::Title => title(ui, game),
         Page::Charter => {
@@ -49,7 +50,7 @@ pub fn draw(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Opt
         Page::Play => {
             let first = ui.items.len();
             top(ui, game, controls);
-            tools(ui, game, controls);
+            above = tools(ui, game, controls);
             surveyor::panel(ui, game);
             chosen(ui, game);
             trains(ui, game);
@@ -66,10 +67,10 @@ pub fn draw(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Opt
             signals(ui, game);
             names(ui, game);
             ui.items.extend(panels);
-            beside_pointer(ui, game);
+            beside_pointer(ui, game, above);
         }
     }
-    notices(ui, game);
+    notices(ui, game, above);
 }
 
 fn top(ui: &mut Ui, game: &mut Game, controls: &Controls) {
@@ -121,7 +122,8 @@ fn top(ui: &mut Ui, game: &mut Game, controls: &Controls) {
     }
 }
 
-fn tools(ui: &mut Ui, game: &mut Game, controls: &Controls) {
+/// The tools, and what can be chosen about the one in hand. Returns the height they begin at.
+fn tools(ui: &mut Ui, game: &mut Game, controls: &Controls) -> f32 {
     let entries = [
         (Tool::Look, "Look", "cancel"),
         (Tool::Survey, "Surveyor", "survey"),
@@ -153,7 +155,7 @@ fn tools(ui: &mut Ui, game: &mut Game, controls: &Controls) {
         (Tool::Look, _) if game.route.is_some() => {
             "Click the stations the train shall call at, in order.".to_string()
         }
-        (Tool::Look, _) => return,
+        (Tool::Look, _) => return bar.at.y - 8.0,
         (Tool::Survey, _) => match game.from {
             None => "Click a station or a place, then another: the surveyor shows the ways round, over and through the hills.",
             Some(_) => "Click where the line is to go. Where trains run already it looks for a better way.",
@@ -203,24 +205,21 @@ fn tools(ui: &mut Ui, game: &mut Game, controls: &Controls) {
             + options
                 .map(|(label, _)| ui.width(label, 15.0) + 24.0)
                 .sum::<f32>()
+            + GAP
     };
-    let row_width = choices
-        .iter()
-        .map(|choice| wide(choice) + 14.0)
-        .sum::<f32>();
-    let extra = if choices.is_empty() { 0.0 } else { 38.0 };
-    let width = (ui.width(&hint, 15.0) + 32.0).max(row_width + 16.0);
-    let mut panel = Area::new(
-        (ui.size.x - width) / 2.0,
-        ui.size.y - 98.0 - extra,
-        width,
-        34.0 + extra,
-    );
+    let widths: Vec<f32> = choices.iter().map(wide).collect();
+    let rows = rows_of(&widths, ui.size.x - 40.0);
+    let widest = rows.iter().map(|row| row.1).fold(0.0, f32::max);
+    let extra = CHOICES * rows.len() as f32;
+    let width = (ui.width(&hint, 15.0) + 32.0).max(widest + 16.0);
+    let top = ui.size.y - 98.0 - extra;
+    let mut panel = Area::new((ui.size.x - width) / 2.0, top, width, 34.0 + extra);
     ui.panel(panel);
-    if !choices.is_empty() {
-        let mut row = panel.row(38.0).inset(6.0);
-        row.column((row.size.x - row_width + 14.0) / 2.0);
-        for choice in choices {
+    let mut choices = choices.into_iter();
+    for (count, row_width) in rows {
+        let mut row = panel.row(CHOICES).inset(6.0);
+        row.column((row.size.x - row_width) / 2.0);
+        for choice in choices.by_ref().take(count) {
             let label = row.column(ui.width(&choice.label, 14.0) + 10.0);
             ui.text(label, &choice.label, 14.0, FADED, Align::Left);
             for (label, set) in choice.options {
@@ -232,10 +231,31 @@ fn tools(ui: &mut Ui, game: &mut Game, controls: &Controls) {
                 }
                 row.column(6.0);
             }
-            row.column(14.0);
+            row.column(GAP);
         }
     }
     ui.text(panel, &hint, 15.0, PAPER, Align::Center);
+    top
+}
+
+/// Between two choices, and the height of a row of them.
+const GAP: f32 = 14.0;
+const CHOICES: f32 = 38.0;
+
+/// How many of the things of these `widths`, one after the other, go into each row of at most `room`,
+/// and how wide the row then is without the last gap.
+fn rows_of(widths: &[f32], room: f32) -> Vec<(usize, f32)> {
+    let mut rows: Vec<(usize, f32)> = Vec::new();
+    for width in widths {
+        match rows.last_mut() {
+            Some((count, all)) if *all + width <= room => {
+                *count += 1;
+                *all += width;
+            }
+            _ => rows.push((1, width - GAP)),
+        }
+    }
+    rows
 }
 
 /// Something about the tool in hand that can be chosen, and what each choice makes of it.
@@ -363,7 +383,7 @@ fn end_height(game: &Game, controls: &Controls) -> Choice {
 }
 
 /// What a click here would do or why it cannot, beside the pointer.
-fn beside_pointer(ui: &mut Ui, game: &Game) {
+fn beside_pointer(ui: &mut Ui, game: &Game, above: f32) {
     let Some((command, plan)) = &game.plan else {
         return;
     };
@@ -425,7 +445,7 @@ fn beside_pointer(ui: &mut Ui, game: &Game) {
         .fold(0.0f32, |width, (line, _)| width.max(ui.width(line, 15.0)));
     let size = Vec2::new(width + 20.0, lines.len() as f32 * 20.0 + 10.0);
     // Clear of the tools at the bottom.
-    let room = ui.size - size - Vec2::new(6.0, 142.0);
+    let room = Vec2::new(ui.size.x, above) - size - 6.0;
     let at = (ui.pointer + Vec2::new(18.0, 18.0)).min(room);
     let mut area = Area { at, size };
     ui.fill(area, 6.0, INK, 0.92);
@@ -1572,7 +1592,7 @@ fn first_steps(ui: &mut Ui, game: &Game, options: &mut Options) {
     }
 }
 
-fn notices(ui: &mut Ui, game: &Game) {
+fn notices(ui: &mut Ui, game: &Game, above: f32) {
     let mut y = ui.size.y - 70.0;
     for notice in game.notices.iter().rev() {
         let width = ui.width(&notice.text, 15.0) + 34.0;
@@ -1580,7 +1600,7 @@ fn notices(ui: &mut Ui, game: &Game) {
         // Above the tools where they would meet.
         let low = right < ui.size.x / 2.0 + 260.0;
         if low {
-            y = y.min(ui.size.y - 150.0);
+            y = y.min(above.min(ui.size.y - 138.0) - 12.0);
         }
         let area = Area::new(right, y - 30.0, width, 28.0);
         ui.fill(area, 6.0, INK, 0.9);
@@ -1794,5 +1814,62 @@ fn end(ui: &mut Ui, game: &mut Game) {
     }
     if ui.button(row, "Another map", !playing) {
         game.show_map(seed + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::Item;
+
+    /// What a game with `tool` in hand draws on a page of `size`, but for marks over the map.
+    fn page(tool: Tool, size: Vec2) -> Ui {
+        let mut game = Game::new(1);
+        game.page = Page::Play;
+        game.tool = tool;
+        let mut ui = Ui::new(size, 1.0, Vec2::ZERO, false);
+        tools(&mut ui, &mut game, &Controls::default());
+        ui
+    }
+
+    #[test]
+    fn the_tools_and_their_choices_stay_on_the_page() {
+        let all = [
+            Tool::Look,
+            Tool::Survey,
+            Tool::Track,
+            Tool::Station,
+            Tool::Loop,
+            Tool::Second,
+            Tool::Crossover,
+            Tool::Signal,
+            Tool::Remove,
+        ];
+        for width in [1080.0, 1280.0, 1920.0] {
+            for tool in all {
+                let ui = page(tool, Vec2::new(width, 720.0));
+                for item in &ui.items {
+                    let (left, right) = match item {
+                        Item::Rect { position, size, .. } => (position.x, position.x + size.x),
+                        Item::Glyph { pen, size, .. } => (pen.x, pen.x + size / 2.0),
+                    };
+                    assert!(
+                        left >= 0.0 && right <= width,
+                        "{tool:?} at {width}: {left} to {right}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rows_hold_as_much_as_there_is_room_for() {
+        let widths = [100.0, 200.0, 150.0];
+        assert_eq!(rows_of(&widths, 1000.0), [(3, 450.0 - GAP)]);
+        assert_eq!(
+            rows_of(&widths, 300.0),
+            [(2, 300.0 - GAP), (1, 150.0 - GAP)]
+        );
+        assert_eq!(rows_of(&[], 300.0), []);
     }
 }

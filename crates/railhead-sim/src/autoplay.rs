@@ -16,22 +16,20 @@ use crate::bridge::Bridge;
 use crate::cargo::{Cargo, Wagon};
 use crate::command::{Anchor, Command, Course, StationSite};
 use crate::crossing::Crossing;
-use crate::double::SPACING;
 use crate::errand::{at_once, pause};
+use crate::forecast;
 use crate::geometry::{Path, perp, turned};
 use crate::hills::Around;
 use crate::places::{Site, SiteKind};
 use crate::replay::Session;
-use crate::signal::SignalKind;
 use crate::survey::{
     CLIMB_WORTH, Ends, MAX_GRADIENT, MIN_RADIUS, Money, POUND, Refusal, survey_across,
 };
 use crate::terrain::Terrain;
-use crate::track::{Leg, NodeId, Segment, SegmentId, Spot, StationId, TrainId};
+use crate::track::{NodeId, Segment, SegmentId, Spot, StationId, TrainId};
 use crate::train::{Engine, Stop};
 use crate::tunnel::{PORTAL, Through, Tunnel};
 use crate::world::World;
-use crate::{dispatch, forecast};
 
 /// How far one leg of a line goes, in metres, and how far it may turn, in radians.
 const STRIDE: f64 = 200.0;
@@ -39,8 +37,6 @@ const TURNS: [f64; 7] = [0.0, 0.2, -0.2, 0.55, -0.55, 1.0, -1.0];
 /// How far it goes at once where a bridge may be needed, and how far it then may turn.
 const LEAPS: [f64; 3] = [320.0, 450.0, 620.0];
 const LEAP_TURN: f64 = 0.2;
-/// How far apart the scripted player puts signals.
-const SIGHT: f64 = 300.0;
 /// How many places the search for a line looks at before it gives up.
 const PATIENCE: usize = 2_500;
 /// How near to other track the search for a line may come, in metres.
@@ -633,14 +629,14 @@ fn loop_in(session: &mut Session, order: Vec<SegmentId>) -> Option<(DVec2, bool)
     None
 }
 
-/// Lays a second track beside the whole line, on the side where there is room, and signals for the
-/// way trains run on each. `line` are places on the line. Where a train stands on the line's loop
-/// the track is only ordered, and the answer is false: [`signal_both`] once it is laid.
+/// Lays a second track beside the whole line, on the side where there is room, with signals for the
+/// way trains run on each. `line` are places on the line. While a train stands in the way of the
+/// track it is only ordered, signals and all.
 ///
 /// # Errors
 ///
 /// The last refusal, where nothing works.
-pub fn double_line(session: &mut Session, line: &[DVec2]) -> Result<bool, Refusal> {
+pub fn double_line(session: &mut Session, line: &[DVec2]) -> Result<(), Refusal> {
     let mut refusal = Refusal::NoTrackHere;
     // The side where most stations get a second platform comes first.
     let mut ways = Vec::new();
@@ -653,11 +649,12 @@ pub fn double_line(session: &mut Session, line: &[DVec2]) -> Result<bool, Refusa
                 at,
                 left,
                 reach: None,
+                sign: line.to_vec(),
             };
             match session.world.plan(&second) {
                 Ok(plan) => {
                     let works = plan.works.expect("a second track is built");
-                    ways.push((works.platforms.len(), plan.clear.is_empty(), second));
+                    ways.push((works.platforms.len(), second));
                 }
                 // Money will come.
                 Err(reason @ Refusal::TooExpensive { .. }) => return Err(reason),
@@ -668,85 +665,28 @@ pub fn double_line(session: &mut Session, line: &[DVec2]) -> Result<bool, Refusa
             break;
         }
     }
-    ways.sort_by_key(|(platforms, ..)| std::cmp::Reverse(*platforms));
-    for (_, is_laid, second) in ways {
-        let mut trial = session.clone();
-        if trial.apply(second).is_ok() && (!is_laid || signal_both(&mut trial, line)) {
-            *session = trial;
-            return Ok(is_laid);
+    ways.sort_by_key(|(platforms, _)| std::cmp::Reverse(*platforms));
+    for (_, second) in ways {
+        match session.apply(second) {
+            Ok(()) => return Ok(()),
+            Err(reason) => refusal = reason,
         }
     }
     Err(refusal)
 }
 
 /// Places signals along both of two tracks, each for the way trains run there, where the most of
-/// them lies between two crossovers. Beside a platform trains run both ways up to the crossover.
-/// Places none where they would close a platform's way to another station.
+/// them lies between two crossovers. Places none where they would close a platform's way to another
+/// station.
 pub fn signal_both(session: &mut Session, line: &[DVec2]) -> bool {
-    let before = reached(&session.world);
-    let mut trial = session.clone();
-    let is_right = place_signals(&mut trial, line) && reached(&trial.world).is_superset(&before);
-    if is_right {
-        *session = trial;
-    }
-    is_right
-}
-
-/// The stations a train gets to from each platform.
-fn reached(world: &World) -> BTreeSet<(SegmentId, StationId)> {
-    let platforms = world
-        .stations
-        .values()
-        .flat_map(|station| &station.platforms);
-    let ways = platforms.flat_map(|platform| {
-        let segment = platform.segment;
-        let starts = [true, false].map(|forward| Leg { segment, forward });
-        let stations = world.stations.keys().copied();
-        stations
-            .filter(move |to| dispatch::is_reachable(&world.network, &starts, *to))
-            .map(move |to| (segment, to))
-    });
-    ways.collect()
-}
-
-fn place_signals(session: &mut Session, line: &[DVec2]) -> bool {
-    let network = &session.world.network;
-    let run = |place: &DVec2| -> Option<f64> {
-        let at = network.nearest(*place, 1.0)?;
-        network.segments[&at.segment].running?;
-        let legs = network.plain_track(at.segment, f64::INFINITY, true);
-        Some(
-            legs.iter()
-                .map(|leg| network.segments[&leg.segment].length())
-                .sum(),
-        )
-    };
-    let lengths = line.iter().filter_map(|place| Some((*place, run(place)?)));
-    let Some((place, _)) = lengths.max_by(|a, b| a.1.total_cmp(&b.1)) else {
+    let Some(signals) = session.world.signals_along(line) else {
         return false;
     };
-    let first = network.nearest(place, 1.0).expect("just found");
-    let aside = perp(network.segments[&first.segment].path.at(first.along).1) * SPACING;
-    let mut places = vec![place];
-    places.extend([place + aside, place - aside]);
-    let mut signalled = 0;
-    for place in places {
-        let network = &session.world.network;
-        let Some(at) = network.nearest(place, 1.5) else {
-            continue;
-        };
-        let Some(forward) = network.segments[&at.segment].running else {
-            continue;
-        };
-        let signals = Command::PlaceSignal {
-            at,
-            forward,
-            kind: SignalKind::Block,
-            every: Some(SIGHT),
-        };
-        signalled += u32::from(session.apply(signals).is_ok());
+    for signal in signals {
+        let placed = session.apply(signal);
+        placed.expect("they were tried");
     }
-    signalled == 2
+    true
 }
 
 /// Buys a train at the first stop and sends it round the route.

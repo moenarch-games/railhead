@@ -11,7 +11,7 @@ mod remedy;
 pub(crate) use remedy::Running;
 pub use remedy::{Gain, Remedy};
 
-use super::{Opened, SIGHT, Style, Way, add_train, open_way, signal_both, survey_way, survey_ways};
+use super::{Opened, Style, Way, add_train, open_way, survey_way, survey_ways};
 use crate::cargo::{Cargo, Wagon};
 use crate::charter::{Charter, speed};
 use crate::command::Command;
@@ -20,6 +20,7 @@ use crate::forecast::{Course, Journey, Run};
 use crate::places::{Site, SiteKind};
 use crate::replay::Session;
 use crate::service::{MOST, answer};
+use crate::signal::SIGHT;
 use crate::survey::{Money, POUND};
 use crate::surveyor::Proposal;
 use crate::track::{StationId, TrainId};
@@ -357,7 +358,7 @@ struct Line {
     places: Vec<DVec2>,
     /// Whether it has a second track.
     is_double: bool,
-    /// Whether the second track has yet to be laid and signalled.
+    /// Whether the second track has yet to be laid.
     is_ordered: bool,
     /// The month it was last asked what can be done about it, the one a cut-off was looked for, and
     /// how much was done.
@@ -433,7 +434,12 @@ impl Manager {
         }
         for line in self.lines.iter_mut().filter(|line| line.is_ordered) {
             line.is_ordered = false;
-            line.is_double = signal_both(session, &line.places);
+            let network = &session.world.network;
+            let mut places = line.places.iter();
+            line.is_double = places.any(|place| {
+                let near = network.nearest(*place, 1.0);
+                near.is_some_and(|at| network.segments[&at.segment].running.is_some())
+            });
         }
         if self.add(session) {
             return;
@@ -835,7 +841,7 @@ impl Manager {
         // What else was thought of for this line was for the line as it was.
         self.found.retain(|other| other.line != found.line);
         let line = &mut self.lines[found.line];
-        line.is_ordered = !found.way.unsigned.is_empty();
+        line.is_ordered = !session.world.orders.is_empty();
         line.is_double = gain.is_double;
         line.loops = gain.loops;
         if found.remedy != Remedy::Trains {

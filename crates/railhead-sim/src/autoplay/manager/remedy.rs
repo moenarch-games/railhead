@@ -8,13 +8,14 @@ use glam::DVec2;
 use super::{
     Fleet, HORIZON, MORE, Plan, Trade, aid, fit, may_grow, monthly, prize, reckon_running, room_for,
 };
-use crate::autoplay::{SIGHT, double_line, loop_in};
+use crate::autoplay::{double_line, loop_in};
 use crate::bridge::Bridge;
 use crate::cargo::Cargo;
 use crate::command::{Command, refit_price};
 use crate::dispatch::is_passing_place;
 use crate::errand::{Errand, at_once};
 use crate::replay::Session;
+use crate::signal::SIGHT;
 use crate::survey::{Money, POUND, Refusal};
 use crate::surveyor::{Found, Proposal, Service};
 use crate::track::{Leg, Network, Segment, SegmentId, StationId, TrainId};
@@ -293,7 +294,6 @@ impl<'a> Running<'a> {
             tracks,
             savings: None,
             gain: Some(gain),
-            unsigned: Vec::new(),
         })
     }
 
@@ -354,27 +354,15 @@ impl<'a> Running<'a> {
             .map(|id| &self.world.network.segments[id])
             .map(|track| track.path.at(track.length() / 2.0).0)
             .collect();
-        let mut trial = self.trial();
-        if double_line(&mut trial, &places)? {
-            let network = &trial.world.network;
-            let gain = self.on(network, true).ok_or(Refusal::NoTrackHere)?;
-            is_whole(&gain)?;
-            let price = PLENTY - trial.world.cash;
-            return self.proposal(Remedy::Second, &trial, network, price, gain);
-        }
-        // It is laid later, and signalled then.
-        let order = trial.world.orders.last().ok_or(Refusal::NoTrackHere)?;
-        let commands = trial.record().commands;
-        let (_, command) = commands.last().ok_or(Refusal::NoTrackHere)?;
-        let works = trial.world.survey(command)?.works;
-        let network = works.ok_or(Refusal::NoTrackHere)?.network;
-        let gain = self.on(&network, true).ok_or(Refusal::NoTrackHere)?;
+        // As it will be, wherever the trains are: while one is in the way the track is an order.
+        let mut trial = Session::of(self.world.without_trains());
+        trial.world.cash = PLENTY;
+        double_line(&mut trial, &places)?;
+        let network = &trial.world.network;
+        let gain = self.on(network, true).ok_or(Refusal::NoTrackHere)?;
         is_whole(&gain)?;
-        let found = self.proposal(Remedy::Second, &trial, &network, order.price, gain)?;
-        Ok(Proposal {
-            unsigned: places,
-            ..found
-        })
+        let price = PLENTY - trial.world.cash;
+        self.proposal(Remedy::Second, &trial, network, price, gain)
     }
 }
 

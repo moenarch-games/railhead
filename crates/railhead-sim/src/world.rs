@@ -206,6 +206,17 @@ impl World {
         }
     }
 
+    /// The same railway, company and places without a train.
+    pub(crate) fn without_trains(&self) -> Self {
+        let mut world = self.clone();
+        world.trains.clear();
+        for track in world.network.segments.values_mut() {
+            track.holder = None;
+        }
+        world.network.epoch += 1;
+        world
+    }
+
     /// The year and the month, from 1, on the calendar.
     #[must_use]
     pub fn date(&self) -> (u32, u32) {

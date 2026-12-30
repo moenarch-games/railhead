@@ -12,8 +12,13 @@ use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
 use crate::build::{Draft, REFUND};
+use crate::command::Command;
+use crate::dispatch;
+use crate::double::SPACING;
+use crate::geometry::perp;
 use crate::survey::{Money, POUND, Refusal};
-use crate::track::{Leg, Network, NodeId, SegmentId, Spot};
+use crate::track::{Leg, Network, NodeId, SegmentId, Spot, StationId};
+use crate::world::World;
 
 /// What a signal asks before it lets a train pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -206,6 +211,68 @@ impl Network {
                 Some((Post { node: *id, ahead }, signal))
             })
         })
+    }
+}
+
+/// How far apart signals stand that are placed along two tracks at once.
+pub(crate) const SIGHT: f64 = 300.0;
+
+impl World {
+    /// The commands that place signals along both of two tracks, each for the way trains run there,
+    /// where the most of them lies between two crossovers; `line` are places along them. Beside a
+    /// platform trains run both ways up to the crossover. `None` if there is no room for them, no
+    /// money, or if they would close a platform's way to another station.
+    pub(crate) fn signals_along(&self, line: &[DVec2]) -> Option<Vec<Command>> {
+        let network = &self.network;
+        let run = |place: &DVec2| -> Option<f64> {
+            let at = network.nearest(*place, 1.0)?;
+            network.segments[&at.segment].running?;
+            let legs = network.plain_track(at.segment, f64::INFINITY, true);
+            let lengths = legs
+                .iter()
+                .map(|leg| network.segments[&leg.segment].length());
+            Some(lengths.sum())
+        };
+        let lengths = line.iter().filter_map(|place| Some((*place, run(place)?)));
+        let (place, _) = lengths.max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let first = network.nearest(place, 1.0).expect("just found");
+        let aside = perp(network.segments[&first.segment].path.at(first.along).1) * SPACING;
+        let mut trial = self.clone();
+        let mut placed = Vec::new();
+        for place in [place, place + aside, place - aside] {
+            let Some(at) = trial.network.nearest(place, 1.5) else {
+                continue;
+            };
+            let Some(forward) = trial.network.segments[&at.segment].running else {
+                continue;
+            };
+            let signals = Command::PlaceSignal {
+                at,
+                forward,
+                kind: SignalKind::Block,
+                every: Some(SIGHT),
+            };
+            if trial.apply(&signals).is_ok() {
+                placed.push(signals);
+            }
+        }
+        let is_right = placed.len() == 2 && trial.reached().is_superset(&self.reached());
+        is_right.then_some(placed)
+    }
+
+    /// The stations a train gets to from each platform.
+    fn reached(&self) -> BTreeSet<(SegmentId, StationId)> {
+        let stations = self.stations.values();
+        let platforms = stations.flat_map(|station| &station.platforms);
+        let ways = platforms.flat_map(|platform| {
+            let segment = platform.segment;
+            let starts = [true, false].map(|forward| Leg { segment, forward });
+            let stations = self.stations.keys().copied();
+            stations
+                .filter(move |to| dispatch::is_reachable(&self.network, &starts, *to))
+                .map(move |to| (segment, to))
+        });
+        ways.collect()
     }
 }
 

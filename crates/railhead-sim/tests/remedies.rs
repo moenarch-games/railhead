@@ -8,7 +8,7 @@ use railhead_sim::autoplay::{Remedy, Style, add_train, double_line, signal_both}
 use railhead_sim::cargo::Wagon;
 use railhead_sim::command::Command;
 use railhead_sim::places::SiteKind;
-use railhead_sim::replay::Session;
+use railhead_sim::replay::{Record, Session};
 use railhead_sim::scenario::Scenario;
 use railhead_sim::survey::Refusal;
 use railhead_sim::surveyor::End;
@@ -60,6 +60,7 @@ fn trains_are_set_over_when_their_line_gets_a_second_track() {
             at: spot(&session, 300.0),
             left: true,
             reach: None,
+            sign: Vec::new(),
         };
         session.apply(second).unwrap();
         for _ in 0..MONTH {
@@ -132,6 +133,41 @@ fn what_can_be_done_about_a_line_is_told_with_what_it_brings() {
     }
 }
 
+/// While a train stands between the new points and a platform the surveyor's second track is an order.
+/// It is laid with its signals all the same, also in a game that was saved and loaded meanwhile.
+#[test]
+fn a_second_track_that_was_ordered_has_its_signals_after_loading() {
+    let (mut busy, [west, east]) = busy_line(3);
+    let mut ordered = 0;
+    for _ in 0..60 {
+        for _ in 0..100 {
+            busy.world.tick();
+        }
+        let mut session = busy.clone();
+        let second = session.world.remedy(west, east, Remedy::Second).unwrap();
+        second.lay(&mut session).unwrap();
+        if session.world.orders.is_empty() {
+            assert!(session.world.network.signals().next().is_some());
+            continue;
+        }
+        ordered += 1;
+        let saved = serde_json::to_string(&session.record()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Record>(&saved).unwrap(),
+            session.record()
+        );
+        let mut again = replayed(&session, chain(level()));
+        for _ in 0..MONTH {
+            session.world.tick();
+            again.tick();
+        }
+        assert!(session.world.orders.is_empty(), "a train stays in the way");
+        assert!(session.world.network.signals().count() > 4);
+        assert_eq!(again.hash(), session.world.hash());
+    }
+    assert!(ordered > 0, "it was never an order");
+}
+
 #[test]
 fn a_game_in_which_trains_are_set_over_replays() {
     let (mut session, _) = busy_line(3);
@@ -143,6 +179,7 @@ fn a_game_in_which_trains_are_set_over_replays() {
         at,
         left: true,
         reach: None,
+        sign: Vec::new(),
     };
     session.apply(second).unwrap();
     for _ in 0..3 * MONTH {

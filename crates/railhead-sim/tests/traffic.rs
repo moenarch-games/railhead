@@ -78,6 +78,7 @@ fn double_and_signal(session: &mut Session, x: f64) {
             at,
             left: false,
             reach: None,
+            sign: Vec::new(),
         })
         .unwrap();
     for y in [0.0, SPACING] {
@@ -554,6 +555,7 @@ fn a_second_track_takes_the_stations_along_and_trains_keep_left() {
         at,
         left: true,
         reach: None,
+        sign: Vec::new(),
     };
     assert_eq!(session.world.plan(&again).unwrap_err(), Refusal::Doubled);
     // Trains use both: each its own.
@@ -592,7 +594,12 @@ fn signals_along_a_second_track_stand_on_both_sides_of_its_points() {
     let reach = Some(1000.0);
     let left = false;
     session
-        .apply(Command::LaySecond { at, left, reach })
+        .apply(Command::LaySecond {
+            at,
+            left,
+            reach,
+            sign: Vec::new(),
+        })
         .unwrap();
     for y in [0.0, SPACING] {
         let at = spot(&session, 300.0, y);
@@ -639,6 +646,7 @@ fn a_second_track_from_a_station_in_a_curve_is_joined_where_there_is_room() {
         at: middle,
         left: false,
         reach: None,
+        sign: Vec::new(),
     };
     session.apply(second).unwrap();
     let joined = |station| {
@@ -702,6 +710,7 @@ fn a_second_track_follows_curves_and_takes_a_bridge_of_its_own() {
         at,
         left: true,
         reach: None,
+        sign: Vec::new(),
     };
     let price = session.world.plan(&plan).unwrap().price;
     session.apply(plan).unwrap();
