@@ -57,6 +57,14 @@ try {
   page.on("response", (response) => {
     if (response.status() >= 400) problems.push(`${response.status()} ${response.url()}`);
   });
+  await page.addInitScript(() => {
+    const next = window.requestAnimationFrame.bind(window);
+    // While `held` is a list, what wants to draw waits in it.
+    window.requestAnimationFrame = (draw) => next((time) => {
+      if (window.held) window.held.push(draw);
+      else draw(time);
+    });
+  });
   const begun = Date.now();
   await page.goto(url);
   await page.waitForSelector("body[data-ready]", { timeout: 90_000 });
@@ -71,17 +79,15 @@ try {
   const picture = async (name) => {
     await frames(2);
     console.log(`${name} after ${Date.now() - begun} ms`);
-    // While the page draws on the CPU, a picture that is asked for now and then never comes. One
-    // asked for a frame later does; a page that hangs answers none of them.
-    for (let left = 3; ; left--) {
-      try {
-        return await page.screenshot({ path: join(output, `${name}.png`), timeout: 30_000 });
-      } catch (error) {
-        if (error.name !== "TimeoutError" || left === 0) throw error;
-        console.log(`${name}: no picture in 30 s, asked again`);
-        await frames(1);
-      }
-    }
+    // A page that goes on drawing on the CPU leaves no time for the picture, so it is held still.
+    await page.evaluate(() => { window.held = []; });
+    const bytes = await page.screenshot({ path: join(output, `${name}.png`), timeout: 180_000 });
+    await page.evaluate(() => {
+      const waiting = window.held;
+      window.held = null;
+      waiting.forEach((draw) => requestAnimationFrame(draw));
+    });
+    return bytes;
   };
   await picture("title");
   const click = async (x, y) => {
