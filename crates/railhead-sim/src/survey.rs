@@ -138,6 +138,8 @@ pub enum Refusal {
     StationHere,
     SignalHere,
     NoSignalHere,
+    /// A second track there cannot have the signals it needs.
+    NoSignals,
     /// Not so near a junction or a crossing.
     SignalTooNear {
         needed: f64,
@@ -294,6 +296,7 @@ impl std::fmt::Display for Refusal {
             Self::StationHere => write!(f, "A station is here"),
             Self::SignalHere => write!(f, "A signal is here"),
             Self::NoSignalHere => write!(f, "There is no signal here"),
+            Self::NoSignals => write!(f, "There is no room for the signals it needs"),
             Self::SignalTooNear { needed } => write!(
                 f,
                 "Too near a junction or a crossing: a signal stands {needed:.0} m from it, so that a train before it keeps clear"

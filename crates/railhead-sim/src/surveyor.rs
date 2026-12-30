@@ -69,8 +69,6 @@ pub struct Proposal {
     pub savings: Option<Savings>,
     /// What it brings, if it is something done to a line that is there.
     pub gain: Option<Gain>,
-    /// Places along two tracks that are only ordered: they are to be signalled once they are laid.
-    pub unsigned: Vec<DVec2>,
 }
 
 /// A way, or why there is none.
@@ -192,7 +190,6 @@ impl World {
             service,
             savings: None,
             gain: None,
-            unsigned: Vec::new(),
             commands: trial
                 .record()
                 .commands
@@ -296,7 +293,6 @@ impl World {
             tracks,
             savings: Some(savings),
             gain: Some(gain),
-            unsigned: Vec::new(),
         })
     }
 
