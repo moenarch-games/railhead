@@ -143,7 +143,7 @@ pub struct Plan {
     /// What it does about its lines once trains run on them.
     pub mends: &'static [Remedy],
     /// Whether it asks what comes of a remedy as the surveyor does, by trying it on paper, or trusts
-    /// its reckoning.
+    /// its reckoning, which takes a hundredth of the time.
     pub tries: bool,
     /// Whether it does more than run the trains its lines may have.
     pub builds: bool,
@@ -172,14 +172,15 @@ impl Plan {
         engines: &Engine::ALL,
         wagons: [2, MAX_WAGONS],
         mends: &Remedy::ALL,
-        tries: true,
+        tries: false,
         builds: true,
     };
     pub const ALL: [Self; 14] = [
         Self::ALLROUND,
+        // Asks the surveyor before it does something about a line, and believes it.
         Self {
-            name: "reckons",
-            tries: false,
+            name: "asks",
+            tries: true,
             ..Self::ALLROUND
         },
         // One way past the hills on every line.

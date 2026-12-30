@@ -4,6 +4,10 @@
 //! names are bought as soon as a platform is free, and the company runs on for so many months, the
 //! fifth. The third argument is how many play at once. What a remedy brings is what the company earns
 //! more than if the line had been left alone.
+//!
+//! The surveyor tries a remedy in the same simulation, so what it says comes true if nothing else
+//! happens. The sixth argument has the player think it over for so many ticks before it is done, and
+//! with a seventh the company builds other lines meanwhile, as one does.
 mod surveys;
 
 use railhead_sim::autoplay::{Manager, Plan, Remedy, add_train};
@@ -17,8 +21,17 @@ use railhead_sim::train::Stop;
 use railhead_sim::world::{Event, MONTH};
 
 const LOAN: Money = 2_000_000 * POUND;
-/// How many ticks the player reads what the surveyor says before it is done.
+/// How many ticks the player reads what the surveyor says before it is done, unless told otherwise.
 const READS: u64 = 150;
+
+/// What else happens while a remedy shows what it is worth.
+#[derive(Clone, Copy)]
+struct Meanwhile {
+    /// After how many ticks it is done, and for how many months the company runs on.
+    reads: u64,
+    after: u64,
+    builds: bool,
+}
 
 /// The operating profit of each month, in thousands of pounds, how often trains locked, and the month
 /// by which all trains were bought.
@@ -38,15 +51,19 @@ fn run_on(
     mut manager: Manager,
     way: Option<&Proposal>,
     line: &(Vec<TrainId>, [Stop; 2]),
-    after: u64,
+    Meanwhile {
+        reads,
+        after,
+        builds,
+    }: Meanwhile,
 ) -> Option<Ran> {
-    manager.plan.builds = false;
+    manager.plan.builds = builds;
     let mut missing = 0;
     let (trains, stops) = line;
     let begun = session.world.tick;
     let mut profit = session.world.profit();
     if let Some(way) = way {
-        while session.world.tick < begun + READS {
+        while session.world.tick < begun + reads {
             if session.world.tick.is_multiple_of(200) {
                 manager.manage(&mut session);
             }
@@ -102,7 +119,7 @@ fn mean(list: &[f64]) -> f64 {
     list.iter().sum::<f64>() / list.len().max(1) as f64
 }
 
-fn play(seed: u64, until: u64, after: u64) -> Vec<String> {
+fn play(seed: u64, until: u64, meanwhile: Meanwhile) -> Vec<String> {
     let mut session = Session::new(seed, Scenario::FIRST_PAYING_LINE);
     session.world.scenario.years = 20;
     let leaves = Plan::ALL.into_iter().find(|plan| plan.name == "leaves");
@@ -135,7 +152,7 @@ fn play(seed: u64, until: u64, after: u64) -> Vec<String> {
                 |l| l.0,
             ),
         ),
-        after,
+        meanwhile,
     ) else {
         return told;
     };
@@ -176,7 +193,7 @@ fn play(seed: u64, until: u64, after: u64) -> Vec<String> {
                 manager.clone(),
                 Some(&way),
                 &(trains.clone(), *stops),
-                after,
+                meanwhile,
             );
             let ran_for = begun.elapsed().as_secs_f64();
             let Some(ran) = ran else {
@@ -197,7 +214,7 @@ fn play(seed: u64, until: u64, after: u64) -> Vec<String> {
                 mean(&more),
                 part(0, 6),
                 part(6, 18),
-                part(18, after as usize),
+                part(18, meanwhile.after as usize),
                 thousands(way.price),
                 thousands(gain.trains),
                 gain.now.trains,
@@ -225,7 +242,12 @@ fn main() {
         .collect();
     let number = |index: usize, missing: u64| arguments.get(index).copied().unwrap_or(missing);
     let (first, last, threads) = (number(0, 1), number(1, 20), number(2, 4));
-    let (until, after) = (number(3, 24), number(4, 30));
+    let until = number(3, 24);
+    let meanwhile = Meanwhile {
+        after: number(4, 30),
+        reads: number(5, READS),
+        builds: arguments.len() > 6,
+    };
     let next = std::sync::atomic::AtomicU64::new(first);
     std::thread::scope(|scope| {
         for _ in 0..threads {
@@ -235,7 +257,7 @@ fn main() {
                     if seed > last {
                         return;
                     }
-                    println!("{}", play(seed, until, after).join("\n"));
+                    println!("{}", play(seed, until, meanwhile).join("\n"));
                 }
             });
         }
