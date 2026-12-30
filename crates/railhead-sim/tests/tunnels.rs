@@ -262,6 +262,7 @@ fn a_tunnel_gets_a_second_bore_and_signals() {
         at: spot(&session, -700.0, 0.0),
         left: true,
         reach: None,
+        sign: Vec::new(),
     };
     let plan = session.world.plan(&second).unwrap();
     let price: Money = plan.surveys.iter().map(|survey| survey.tunnel_price).sum();

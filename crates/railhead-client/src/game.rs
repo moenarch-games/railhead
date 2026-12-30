@@ -186,8 +186,6 @@ pub struct Game {
     /// Where the surveyor is to begin, and what it was asked.
     pub from: Option<End>,
     pub enquiry: Option<Enquiry>,
-    /// Places along second tracks that are ordered and get their signals once they are laid.
-    pub unsigned: Vec<Vec<DVec2>>,
     /// The train the camera goes along with.
     pub follow: Option<TrainId>,
     pub notices: Vec<Notice>,
@@ -241,7 +239,6 @@ impl Game {
             saves: None,
             from: None,
             enquiry: None,
-            unsigned: Vec::new(),
             follow: None,
             notices: Vec::new(),
             floating: Vec::new(),
@@ -370,7 +367,6 @@ impl Game {
         }
         self.floating.retain(|floating| floating.age < 2.5);
         self.survey_on(seconds);
-        self.sign_laid();
         if self.page == Page::Charter {
             self.charters.go_on(&self.session.world);
         }
@@ -861,6 +857,7 @@ impl Game {
                     at,
                     left,
                     reach: (!self.settings.whole).then_some(STRETCH),
+                    sign: Vec::new(),
                 })
             }
             Tool::Crossover => {

@@ -73,11 +73,14 @@ pub enum Command {
         left: bool,
     },
     /// A second track beside the line around the spot, to its left or right: all along it to the
-    /// next stations or junctions, or `reach` metres of it.
+    /// next stations or junctions, or `reach` metres of it. If `sign` names places along the line,
+    /// both tracks get signals together with it, each for its own way.
     LaySecond {
         at: Spot,
         left: bool,
         reach: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sign: Vec<DVec2>,
     },
     /// A track that leads from one of two tracks to the other, which is on the left or right.
     BuildCrossover {
@@ -141,7 +144,8 @@ pub struct Order {
     pub at: DVec2,
     left: bool,
     reach: Option<f64>,
-    /// What it would cost now.
+    sign: Vec<DVec2>,
+    /// What it would cost now, without its signals.
     pub price: Money,
 }
 
@@ -223,7 +227,9 @@ impl World {
             }
             Command::BuildStation(site) => draft.station(site)?,
             Command::BuildLoop { at, left } => draft.loop_beside(*at, *left)?,
-            Command::LaySecond { at, left, reach } => draft.second(*at, *left, *reach)?,
+            Command::LaySecond {
+                at, left, reach, ..
+            } => draft.second(*at, *left, *reach)?,
             Command::BuildCrossover { at, left, shape } => draft.crossover(*at, *left, *shape)?,
             Command::PlaceSignal {
                 at,
@@ -302,15 +308,22 @@ impl World {
 
     /// Keeps a second track in mind until no train is in its way.
     fn order(&mut self, command: &Command, price: Money) {
-        let Command::LaySecond { at, left, reach } = *command else {
+        let Command::LaySecond {
+            at,
+            left,
+            reach,
+            sign,
+        } = command
+        else {
             unreachable!("nothing else waits for a train");
         };
         let at = self.network.segments[&at.segment].path.at(at.along).0;
         self.orders.retain(|order| order.at.distance(at) > 1.0);
         self.orders.push(Order {
             at,
-            left,
-            reach,
+            left: *left,
+            reach: *reach,
+            sign: sign.clone(),
             price,
         });
     }
@@ -323,6 +336,7 @@ impl World {
                 at,
                 left: order.left,
                 reach: order.reach,
+                sign: order.sign.clone(),
             })
         };
         let waits = |command: &Option<Command>| {
@@ -344,6 +358,27 @@ impl World {
         });
     }
 
+    /// Lays a second track and the signals along both, or neither.
+    fn lay_signed(
+        &mut self,
+        (at, left, reach): (Spot, bool, Option<f64>),
+        places: &[DVec2],
+    ) -> Result<(), Refusal> {
+        let mut trial = self.clone();
+        trial.apply(&Command::LaySecond {
+            at,
+            left,
+            reach,
+            sign: Vec::new(),
+        })?;
+        let signals = trial.signals_along(places).ok_or(Refusal::NoSignals)?;
+        for signal in &signals {
+            trial.apply(signal)?;
+        }
+        *self = trial;
+        Ok(())
+    }
+
     /// Applies `command`.
     ///
     /// # Errors
@@ -354,6 +389,16 @@ impl World {
         if !plan.clear.is_empty() {
             self.order(command, plan.price);
             return Ok(());
+        }
+        if let Command::LaySecond {
+            at,
+            left,
+            reach,
+            sign,
+        } = command
+            && !sign.is_empty()
+        {
+            return self.lay_signed((*at, *left, *reach), sign);
         }
         if let Some(works) = plan.works {
             self.take_over(*works);
