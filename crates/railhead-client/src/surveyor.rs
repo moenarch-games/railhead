@@ -29,6 +29,9 @@ const STYLES: [Style; 3] = [Style::ROUND, Style::OVER, Style::THROUGH];
 const NEAR: f64 = 260.0;
 /// The same for a station.
 const HERE: f64 = 90.0;
+/// How far a month is off in the mean if the company builds other lines meanwhile, as measured on
+/// forty maps (`--example remedies`).
+const ASTRAY: Money = 2_000 * POUND;
 const LABELS: f32 = 104.0;
 const COLUMN: f32 = 112.0;
 const LINE: f32 = 21.0;
@@ -315,8 +318,8 @@ fn short(money: Money) -> String {
 /// What only something done to a line that is there has to tell.
 const TRAINS: &str = "And for trains";
 const MORE: &str = "More a month";
-const RANGE: &str = "At least, at most";
-const TRUST: &str = "How sure";
+const RANGE: &str = "In 3 trials";
+const TRUST: &str = "How steady";
 const REPAID: &str = "Paid back in";
 const AHEAD: &str = "After 30 months";
 
@@ -388,9 +391,9 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
         }),
         row(TRUST, &|c| {
             Some(match c.gain?.more.as_ref()?.trust() {
-                Trust::Close => ("Sure".into(), GREEN),
-                Trust::Rough => ("Roughly".into(), BRASS),
-                Trust::Loose => ("Unsure".into(), RED),
+                Trust::Close => ("Steady".into(), GREEN),
+                Trust::Rough => ("It varies".into(), BRASS),
+                Trust::Loose => ("A gamble".into(), RED),
             })
         }),
         row(REPAID, &|c| {
@@ -581,22 +584,15 @@ fn advice(ways: &[&Proposal]) -> Vec<(String, u32)> {
             format!("Leaving it as it is may be best: nothing pays back in {MONTHS} months.");
         (text, BRASS)
     }];
-    let trust = gain.more.as_ref().map(More::trust);
-    let how = match trust {
-        Some(Trust::Loose) => format!(
+    if gain.more.as_ref().map(More::trust) == Some(Trust::Loose) {
+        let text = format!(
             "Do not count on {name}: it hangs on which trains meet, and the trials came out far apart."
-        ),
-        _ => {
-            "Each was tried on paper, on your railway as it is. What you build later is not in it."
-                .into()
-        }
-    };
-    let color = if trust == Some(Trust::Loose) {
-        RED
-    } else {
-        FADED
-    };
-    notes.push((how, color));
+        );
+        notes.push((text, RED));
+    }
+    let text = "Tried on paper with your railway as it is. If you build on meanwhile, a month may well bring";
+    notes.push((text.into(), FADED));
+    notes.push((format!("{} more or less than this.", pounds(ASTRAY)), FADED));
     notes
 }
 
