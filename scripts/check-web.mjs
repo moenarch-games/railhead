@@ -120,6 +120,8 @@ try {
   const save = await readFile(join(shots, begins), "utf8").catch(() => null);
   if (half && !save) throw new Error(`no ${begins} in ${shots}`);
   if (save) {
+    // The same holds for leaving it.
+    await page.evaluate(() => { window.held = []; });
     await page.goto("about:blank");
     await page.goto(url);
     await page.evaluate((text) => localStorage.setItem("railhead/game.json", text), save);
