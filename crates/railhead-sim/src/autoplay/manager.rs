@@ -7,9 +7,11 @@ use std::sync::Arc;
 use glam::DVec2;
 
 mod remedy;
+mod trial;
 
 pub(crate) use remedy::Running;
 pub use remedy::{Gain, Remedy};
+pub use trial::{MONTHS, More, Ran};
 
 use super::{Opened, Style, Way, add_train, open_way, survey_way, survey_ways};
 use crate::cargo::{Cargo, Wagon};

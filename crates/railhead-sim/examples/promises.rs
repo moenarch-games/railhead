@@ -6,7 +6,7 @@
 //! more than if the line had been left alone.
 mod surveys;
 
-use railhead_sim::autoplay::{Manager, Plan, Remedy, add_train, signal_both};
+use railhead_sim::autoplay::{Manager, Plan, Remedy, add_train};
 use railhead_sim::command::Command;
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::Scenario;
@@ -17,6 +17,8 @@ use railhead_sim::train::Stop;
 use railhead_sim::world::{Event, MONTH};
 
 const LOAN: Money = 2_000_000 * POUND;
+/// How many ticks the player reads what the surveyor says before it is done.
+const READS: u64 = 150;
 
 /// The operating profit of each month, in thousands of pounds, how often trains locked, and the month
 /// by which all trains were bought.
@@ -39,10 +41,17 @@ fn run_on(
     after: u64,
 ) -> Option<Ran> {
     manager.plan.builds = false;
-    let mut unsigned = Vec::new();
     let mut missing = 0;
     let (trains, stops) = line;
+    let begun = session.world.tick;
+    let mut profit = session.world.profit();
     if let Some(way) = way {
+        while session.world.tick < begun + READS {
+            if session.world.tick.is_multiple_of(200) {
+                manager.manage(&mut session);
+            }
+            session.world.tick();
+        }
         way.lay(&mut session).ok()?;
         let fleet = &way.gain.as_ref()?.then;
         for train in trains {
@@ -57,21 +66,15 @@ fn run_on(
             }
         }
         missing = fleet.trains.saturating_sub(trains.len());
-        unsigned = way.unsigned.clone();
     }
-    let begun = session.world.tick;
     let mut ran = Ran {
         months: Vec::new(),
         jams: 0,
         full: 0,
     };
-    let mut profit = session.world.profit();
     while session.world.tick < begun + after * MONTH && session.world.outcome.is_playing() {
         if session.world.tick.is_multiple_of(200) {
             manager.manage(&mut session);
-            if session.world.orders.is_empty() && !unsigned.is_empty() {
-                signal_both(&mut session, &std::mem::take(&mut unsigned));
-            }
             if missing > 0 && session.world.orders.is_empty() {
                 let fleet = &way.expect("trains are bought for it").gain.as_ref()?.then;
                 let mut stops = stops.to_vec();
@@ -158,11 +161,11 @@ fn play(seed: u64, until: u64, after: u64) -> Vec<String> {
             let way = match found {
                 Ok(way) => way,
                 Err(Refusal::NothingGained) => {
-                    told.push(format!("{head} no-gain now {now:.1}"));
+                    told.push(format!("{head} no-gain took {took:.2} now {now:.1}"));
                     continue;
                 }
-                Err(_) => {
-                    told.push(format!("{head} no-way now {now:.1}"));
+                Err(why) => {
+                    told.push(format!("{head} no-way ({why}) now {now:.1}"));
                     continue;
                 }
             };
@@ -189,7 +192,7 @@ fn play(seed: u64, until: u64, after: u64) -> Vec<String> {
             let part =
                 |from: usize, to: usize| mean(&more[from.min(more.len())..to.min(more.len())]);
             told.push(format!(
-                "{head} said {:.2} came {:.2} parts {:.2} {:.2} {:.2} price {:.0} trains {:.0} fleet {}>{} {:?} x{} loops {} double {} now {now:.1} reckoned {:.1} jams {} full {} took {took:.2} ran {ran_for:.2}",
+                "{head} said {:.2} came {:.2} parts {:.2} {:.2} {:.2} price {:.0} trains {:.0} fleet {}>{} {:?} x{} loops {} double {} now {now:.1} reckoned {:.1} jams {} full {} took {took:.2} ran {ran_for:.2} least {:.2} most {:.2} repaid {:.0}",
                 thousands(gain.monthly()),
                 mean(&more),
                 part(0, 6),
@@ -206,6 +209,9 @@ fn play(seed: u64, until: u64, after: u64) -> Vec<String> {
                 thousands(gain.now.monthly),
                 ran.jams,
                 ran.full,
+                thousands(gain.more.as_ref().map_or(0, |more| more.least)),
+                thousands(gain.more.as_ref().map_or(0, |more| more.most)),
+                gain.months(way.price).unwrap_or(-1.0),
             ));
         }
     }
