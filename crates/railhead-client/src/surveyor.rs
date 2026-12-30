@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use glam::DVec2;
-use railhead_sim::autoplay::{Aid, Gain, Remedy, Style, signal_both};
+use railhead_sim::autoplay::{Aid, Gain, Remedy, Style};
 use railhead_sim::cargo::Cargo;
 use railhead_sim::errand::Errand;
 use railhead_sim::forecast;
@@ -217,15 +217,17 @@ impl Game {
         let Some(Ok(way)) = enquiry.ways.get(index).map(|way| &way.found) else {
             return;
         };
+        let orders = self.session.world.orders.len();
         match way.lay(&mut self.session) {
             Ok(()) => {
                 let text = match &way.gain {
+                    Some(gain) if self.session.world.orders.len() > orders => format!(
+                        "Ordered: laid once the train at the points has gone on. It then suits {}.",
+                        suits(gain)
+                    ),
                     Some(gain) => format!("Done. It now suits {}.", suits(gain)),
                     None => "The line is laid. Buy trains at one of its stations.".into(),
                 };
-                if !way.unsigned.is_empty() {
-                    self.unsigned.push(way.unsigned.clone());
-                }
                 self.sounds.push("built");
                 self.enquiry = None;
                 self.take_tool(Tool::Look);
@@ -234,17 +236,6 @@ impl Game {
             Err(refusal) => {
                 self.sounds.push("refused");
                 self.tell(&refusal.to_string(), RED);
-            }
-        }
-    }
-}
-
-impl Game {
-    /// Signals two tracks that were ordered by the surveyor, once they are laid.
-    pub(crate) fn sign_laid(&mut self) {
-        if self.session.world.orders.is_empty() {
-            for places in std::mem::take(&mut self.unsigned) {
-                signal_both(&mut self.session, &places);
             }
         }
     }

@@ -9,7 +9,7 @@ use crate::survey::Refusal;
 use crate::world::World;
 
 /// Raised whenever the same commands no longer give the same session.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 /// The oldest version whose commands still give the same session. Its companies had no charter but a
 /// profit to make.
 pub const OLDEST: u32 = 7;

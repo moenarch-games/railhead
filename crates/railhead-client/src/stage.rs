@@ -309,11 +309,7 @@ impl Stage {
             })
             .collect();
         match railhead_sim::autoplay::double_line(session, &places) {
-            Ok(true) => {}
-            Ok(false) => {
-                wait_for_orders(session);
-                railhead_sim::autoplay::signal_both(session, &places);
-            }
+            Ok(()) => wait_for_orders(session),
             Err(refusal) => println!("the line is not doubled: {refusal}"),
         }
         let trains: Vec<_> = session.world.trains.values().cloned().collect();
@@ -438,6 +434,7 @@ impl Stage {
             at: near.expect("the line lies along the hill"),
             left,
             reach: None,
+            sign: Vec::new(),
         };
         let done = session.apply(second(true));
         match done.or_else(|_| session.apply(second(false))) {
