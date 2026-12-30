@@ -118,6 +118,8 @@ struct Mending {
     line: usize,
     remedy: Remedy,
     way: Proposal,
+    /// Whether it was tried on paper, or only reckoned.
+    is_tried: bool,
 }
 
 impl Mending {
@@ -140,6 +142,9 @@ pub struct Plan {
     pub wagons: [usize; 2],
     /// What it does about its lines once trains run on them.
     pub mends: &'static [Remedy],
+    /// Whether it asks what comes of a remedy as the surveyor does, by trying it on paper, or trusts
+    /// its reckoning.
+    pub tries: bool,
     /// Whether it does more than run the trains its lines may have.
     pub builds: bool,
 }
@@ -167,10 +172,16 @@ impl Plan {
         engines: &Engine::ALL,
         wagons: [2, MAX_WAGONS],
         mends: &Remedy::ALL,
+        tries: true,
         builds: true,
     };
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::ALLROUND,
+        Self {
+            name: "reckons",
+            tries: false,
+            ..Self::ALLROUND
+        },
         // One way past the hills on every line.
         Self {
             name: "round",
@@ -369,6 +380,8 @@ struct Line {
     mended: usize,
     /// How many trains its track has room for, as trains that locked have shown.
     bears: usize,
+    /// Whether its trains are bought at once: that is how the remedy was tried.
+    hurries: bool,
 }
 
 impl Manager {
@@ -418,6 +431,7 @@ impl Manager {
     /// Lets one of its lines have so many trains, whatever it reckons.
     pub fn grant(&mut self, line: usize, trains: usize) {
         let line = &mut self.lines[line];
+        line.hurries = false;
         line.most = trains.max(1);
         line.fleet.trains = line.most;
     }
@@ -504,7 +518,8 @@ impl Manager {
             } else {
                 line.most
             };
-            let is_wanted = count < most && (count < line.fleet.trains.min(2) || is_piling);
+            let is_due = count < line.fleet.trains.min(2) || is_piling || line.hurries;
+            let is_wanted = count < most && is_due;
             if is_wanted && session.world.cash > line.fleet.each() + PURSE {
                 let mut stops = line.stops;
                 stops.rotate_left(count % 2);
@@ -798,6 +813,7 @@ impl Manager {
                     line: index,
                     remedy,
                     way,
+                    is_tried: false,
                 }));
             }
         }
@@ -813,6 +829,9 @@ impl Manager {
             found.way.price + train + PURSE
         };
         let near = world.cash as f64 + SAVES * brings(world);
+        if self.plan.tries {
+            self.try_out(world, |found| price(found) as f64 <= near);
+        }
         let best = self
             .found
             .iter()
@@ -829,6 +848,32 @@ impl Manager {
         }
         let found = self.found.remove(index);
         self.take(session, &found)
+    }
+
+    /// Tries on paper what it has only reckoned until now, as far as `is_near`.
+    fn try_out(&mut self, world: &World, is_near: impl Fn(&Mending) -> bool) {
+        let is_new = |found: &Mending| !found.is_tried && is_near(found);
+        if !self.found.iter().any(is_new) {
+            return;
+        }
+        let left = at_once(trial::leave(world));
+        for found in std::mem::take(&mut self.found) {
+            if !is_new(&found) {
+                self.found.push(found);
+                continue;
+            }
+            let [from, to] = self.lines[found.line].stops.map(|stop| stop.station);
+            let Some(line) = Running::between(world, from, to, &self.plan) else {
+                continue;
+            };
+            // What cannot be done any more is forgotten.
+            let tried = at_once(line.try_out(found.way, &left));
+            self.found.extend(tried.ok().map(|way| Mending {
+                way,
+                is_tried: true,
+                ..found
+            }));
+        }
     }
 
     /// Has it done.
@@ -851,6 +896,7 @@ impl Manager {
         }
         line.most = gain.then.trains.max(line.trains.len());
         line.fleet = gain.then.clone();
+        line.hurries = found.is_tried;
         line.mended += 1;
         self.works.push(Work {
             month: session.world.tick / MONTH,
@@ -889,6 +935,7 @@ impl Manager {
             line,
             remedy,
             way: way.ok()?,
+            is_tried: false,
         };
         let worth = found.worth(months)?;
         self.take(session, &found).then_some(worth / POUND as f64)
@@ -1448,6 +1495,7 @@ fn line(way: &Way, offer: Offer, opened: Opened) -> Line {
         searched: 0,
         mended: 0,
         bears: usize::MAX,
+        hurries: false,
     }
 }
 

@@ -9,7 +9,7 @@ use crate::cargo::{Cargo, PerCargo, Wagon};
 use crate::changeover::Move;
 use crate::charter::{Charter, Delivery, Standing, Tally};
 use crate::command::Order;
-use crate::dispatch::{self, Answer, Holders, Seat};
+use crate::dispatch::{self, Answer, Foresight, Holders, Seat};
 use crate::hash::Hasher;
 use crate::places::{Site, SiteKind, settle};
 use crate::scenario::{FIRST_YEAR, Outcome, PATIENCE, Scenario};
@@ -160,6 +160,9 @@ pub struct World {
     pub waits: [BTreeMap<NodeId, u32>; 2],
     /// Second tracks that wait for a train to make way.
     pub orders: Vec<Order>,
+    /// The tick up to which trains were let go by the rule of older versions, in a game that was begun
+    /// then.
+    pub(crate) older_until: u64,
     months_in_debt: u32,
     /// Steam not yet charged, a fraction of the smallest coin for each train.
     steam: BTreeMap<TrainId, f64>,
@@ -199,6 +202,7 @@ impl World {
             months: Vec::new(),
             orders: Vec::new(),
             waits: Default::default(),
+            older_until: 0,
             months_in_debt: 0,
             steam: BTreeMap::new(),
             next: 0,
@@ -215,6 +219,14 @@ impl World {
         }
         world.network.epoch += 1;
         world
+    }
+
+    pub(crate) fn foresight(&self) -> Foresight {
+        if self.tick <= self.older_until {
+            Foresight::All
+        } else {
+            Foresight::Circle
+        }
     }
 
     /// The year and the month, from 1, on the calendar.
@@ -689,7 +701,7 @@ impl World {
             for (id, train) in self.trains.iter().chain([(&id, &*train)]) {
                 holders.extend(train.trail.iter().map(|leg| (leg.segment, (*id, *leg))));
             }
-            match dispatch::ask(&self.network, &seats, 0, &holders) {
+            match dispatch::ask(&self.network, &seats, 0, &holders, self.foresight()) {
                 Answer::Go(legs) => {
                     if let Doing::Standing { station, .. } = train.doing {
                         train.doing = Doing::Travelling;

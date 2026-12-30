@@ -214,7 +214,7 @@ fn locked(world: &World) -> BTreeSet<TrainId> {
             .collect();
         // Whoever can go on will, and then lets others by.
         let goes = (0..seats.len()).find(|index| {
-            let answer = dispatch::ask(&world.network, &seats, *index, &holders);
+            let answer = dispatch::ask(&world.network, &seats, *index, &holders, world.foresight());
             matches!(answer, Answer::Go(_))
         });
         match goes {

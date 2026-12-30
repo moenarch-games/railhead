@@ -334,10 +334,26 @@ fn move_of(network: &Network, seat: &Seat, holders: &Holders) -> Answer {
     Answer::Go(legs)
 }
 
+/// Whom the dispatcher thinks of before it lets a train go on by its own rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foresight {
+    /// Every train of the company, and so not far ahead where there are many. Games were played like
+    /// this up to version 10 ([`crate::replay`]).
+    All,
+    /// The trains it can meet, and those these can meet.
+    Circle,
+}
+
 /// Whether the train at `index` of `seats` may go on, and how far; `holders` tells what every
 /// train holds.
 #[must_use]
-pub fn ask(network: &Network, seats: &[Seat], index: usize, holders: &Holders) -> Answer {
+pub fn ask(
+    network: &Network,
+    seats: &[Seat],
+    index: usize,
+    holders: &Holders,
+    foresight: Foresight,
+) -> Answer {
     // Its own track counts too: a train must not run into its own tail on a loop.
     let answer = move_of(network, &seats[index], holders);
     let Answer::Go(legs) = &answer else {
@@ -350,7 +366,14 @@ pub fn ask(network: &Network, seats: &[Seat], index: usize, holders: &Holders) -
     if !legs[1..].iter().any(by_rule) {
         return answer;
     }
-    let mut after = seats.to_vec();
+    let circle = match foresight {
+        Foresight::All => (0..seats.len()).collect(),
+        Foresight::Circle => circle(network, seats, index),
+    };
+    let index = circle.iter().position(|place| *place == index);
+    let index = index.expect("it is among them");
+    let seats: Vec<Seat> = circle.iter().map(|place| seats[*place].clone()).collect();
+    let mut after = seats.clone();
     after[index].arrive(network, *legs.last().expect("a way has legs"));
     let all = |seats: &[Seat]| movers(network, seats, 0);
     let (wanted, could) = all(&after);
@@ -358,7 +381,7 @@ pub fn ask(network: &Network, seats: &[Seat], index: usize, holders: &Holders) -
         return answer;
     }
     // Trains that are stuck already, perhaps on a line of their own, hold nobody else back.
-    let (_, before) = all(seats);
+    let (_, before) = all(&seats);
     let could = if could & before == before {
         return answer;
     } else {
@@ -379,6 +402,61 @@ pub fn ask(network: &Network, seats: &[Seat], index: usize, holders: &Holders) -
         by,
         post,
     })
+}
+
+/// The trains that may come to wait for the one at `index` of `seats` or for one of these, itself
+/// among them: their rounds have a block or a station in common. A railway of several lines falls
+/// into as many circles, and what happens on one is no matter of the others.
+fn circle(network: &Network, seats: &[Seat], index: usize) -> Vec<usize> {
+    let rounds: Vec<BTreeSet<Ground>> = seats.iter().map(|seat| round(network, seat)).collect();
+    let mut found = BTreeSet::from([index]);
+    let mut open = vec![index];
+    while let Some(at) = open.pop() {
+        for (other, round) in rounds.iter().enumerate() {
+            if !found.contains(&other) && !round.is_disjoint(&rounds[at]) {
+                found.insert(other);
+                open.push(other);
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// What only one train or a few can use at a time: a block, or the tracks of a station.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Ground {
+    Block(usize),
+    Station(StationId),
+}
+
+/// All that a train comes over on its round.
+fn round(network: &Network, seat: &Seat) -> BTreeSet<Ground> {
+    let ground = |id: SegmentId| match network.segments[&id].station {
+        Some(station) => Ground::Station(station),
+        None => Ground::Block(network.blocks.of(id)),
+    };
+    let mut all = BTreeSet::from([ground(seat.at.segment)]);
+    let mut starts = seat.starts(network);
+    let next = seat.heading_for(network);
+    let stops = (0..seat.stops.len()).map(|step| seat.stops[(next + step) % seat.stops.len()]);
+    for station in seat.refuge.into_iter().chain(stops) {
+        let target = |id| is_platform_of(network, id, station);
+        for leg in way(network, &starts, target, |_| false, true).unwrap_or_default() {
+            all.insert(ground(leg.segment));
+            all.extend(network.crossed(leg.segment).map(ground));
+        }
+        let platforms = network.segments.iter();
+        let platforms = platforms.filter(|(_, track)| track.station == Some(station));
+        starts = platforms
+            .flat_map(|(id, _)| {
+                [true, false].map(|forward| Leg {
+                    segment: *id,
+                    forward,
+                })
+            })
+            .collect();
+    }
+    all
 }
 
 /// Which running trains have a way at all, and the most of them that some order of moves lets go

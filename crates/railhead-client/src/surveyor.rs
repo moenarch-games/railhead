@@ -4,11 +4,11 @@
 use std::time::Duration;
 
 use glam::DVec2;
-use railhead_sim::autoplay::{Aid, Gain, Remedy, Style};
+use railhead_sim::autoplay::{Aid, Gain, MONTHS, Ran, Remedy, Style};
 use railhead_sim::cargo::Cargo;
 use railhead_sim::errand::Errand;
 use railhead_sim::forecast;
-use railhead_sim::survey::{Money, Refusal};
+use railhead_sim::survey::{Money, POUND, Refusal};
 use railhead_sim::surveyor::{End, Found, Service};
 use railhead_sim::track::Segment;
 use railhead_sim::train::Engine;
@@ -43,9 +43,14 @@ const SHIFT: [Duration; 2] = [Duration::from_millis(8), Duration::from_millis(50
 #[derive(Debug)]
 pub struct Enquiry {
     pub ends: [End; 2],
+    /// The railway when it was asked: everything is worked out for that one, while time goes on.
+    asked: Box<World>,
     /// The line there is, where the two are joined already.
     now: Option<(forecast::Course, Option<Service>)>,
     ways: Vec<Way>,
+    /// How the company fares if it leaves the line as it is, once that is known.
+    left: Option<Ran>,
+    leaving: Option<Errand<Ran>>,
     /// The way that is being surveyed.
     work: Option<Errand<Found>>,
 }
@@ -66,8 +71,11 @@ impl Enquiry {
         };
         Self {
             ends,
+            asked: Box::new(world.clone()),
             now,
             ways: Vec::new(),
+            left: None,
+            leaving: None,
             work: None,
         }
     }
@@ -82,16 +90,23 @@ impl Enquiry {
     }
 
     /// Does the next bit of the survey.
-    fn go_on(&mut self, world: &World) {
+    fn go_on(&mut self) {
         if self.is_done() {
+            return;
+        }
+        let world = &self.asked;
+        // What each remedy is held against comes first.
+        if self.now.is_some() && self.left.is_none() {
+            let asked = self.leaving.get_or_insert_with(|| world.leaving());
+            self.left = asked.go_on();
             return;
         }
         let next = self.ways.len();
         let work = self
             .work
-            .get_or_insert_with(|| match (&self.now, self.ends) {
-                (Some(_), [End::Station(from), End::Station(to)]) => {
-                    world.remedying(from, to, Remedy::ALL[next])
+            .get_or_insert_with(|| match (&self.left, self.ends) {
+                (Some(left), [End::Station(from), End::Station(to)]) => {
+                    world.remedying(from, to, Remedy::ALL[next], left)
                 }
                 _ => world.proposing(self.ends, STYLES[next]),
             });
@@ -109,16 +124,16 @@ impl Enquiry {
 
     /// Surveys all of it in one go.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn finish(&mut self, world: &World) {
+    pub fn finish(&mut self) {
         while !self.is_done() {
-            self.go_on(world);
+            self.go_on();
         }
     }
 
     /// Whether there is a line to propose.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn finds_a_way(mut self, world: &World) -> bool {
-        self.finish(world);
+    pub fn finds_a_way(mut self) -> bool {
+        self.finish();
         self.now.is_none() && self.ways.iter().any(|way| way.found.is_ok())
     }
 
@@ -206,7 +221,7 @@ impl Game {
         let shift = Duration::from_secs_f64(0.5 * seconds.clamp(0.0, 1.0));
         let shift = shift.clamp(SHIFT[0], SHIFT[1]);
         while !enquiry.is_done() && begun.elapsed() < shift {
-            enquiry.go_on(&self.session.world);
+            enquiry.go_on();
         }
         self.enquiry = Some(enquiry);
     }
@@ -268,6 +283,8 @@ struct Column<'a> {
     bridged: f64,
     service: Option<&'a Service>,
     gain: Option<&'a Gain>,
+    /// What it brings a month.
+    brings: Option<Money>,
 }
 
 impl<'a> Column<'a> {
@@ -282,14 +299,27 @@ impl<'a> Column<'a> {
             bridged: 0.0,
             service,
             gain: None,
+            brings: service.map(|service| service.fleet.monthly),
         }
+    }
+}
+
+/// Money in thousands of pounds.
+fn short(money: Money) -> String {
+    let thousands = money as f64 / POUND as f64 / 1_000.0;
+    if thousands < 0.0 {
+        format!("-£{:.1}k", -thousands)
+    } else {
+        format!("£{thousands:.1}k")
     }
 }
 
 /// What only something done to a line that is there has to tell.
 const TRAINS: &str = "And for trains";
-const MORE: &str = "More than now";
+const MORE: &str = "More a month";
+const RANGE: &str = "At least, at most";
 const REPAID: &str = "Paid back in";
+const AHEAD: &str = "After 30 months";
 
 fn rows(columns: &[Option<Column>]) -> Vec<Row> {
     let row = |label, cell: &dyn Fn(&Column) -> Option<(String, u32)>| {
@@ -345,21 +375,30 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
             let name = fleet.engine.name().replace(" engine", "");
             plain(format!("{} {name}, {}", fleet.trains, fleet.wagons.len()))
         }),
-        row("Brings a month", &|c| {
-            Some((pounds(c.service?.fleet.monthly), GREEN))
-        }),
+        row("Brings a month", &|c| Some((pounds(c.brings?), GREEN))),
         row(MORE, &|c| {
             let more = c.gain?.monthly();
             Some((pounds(more), if more > 0 { GREEN } else { RED }))
+        }),
+        row(RANGE, &|c| {
+            let more = c.gain?.more.as_ref()?;
+            Some((
+                format!("{} to {}", short(more.least), short(more.most)),
+                FADED,
+            ))
         }),
         row(REPAID, &|c| {
             let months = c.gain?.months(c.price?)?;
             let color = if months < 36.0 { GREEN } else { BRASS };
             Some((format!("{:.0} months", months.max(0.0)), color))
         }),
+        row(AHEAD, &|c| {
+            let ahead = c.gain?.ahead(c.price?);
+            Some((pounds(ahead), if ahead > 0 { GREEN } else { RED }))
+        }),
     ];
     if !columns.iter().flatten().any(|column| column.gain.is_some()) {
-        rows.retain(|row| ![TRAINS, MORE, REPAID].contains(&row.label));
+        rows.retain(|row| ![TRAINS, MORE, RANGE, REPAID, AHEAD].contains(&row.label));
     }
     // Only a way that has something to do with the charter is held against it.
     let aids = |column: &Column| column.service.is_some_and(|service| service.aid.is_some());

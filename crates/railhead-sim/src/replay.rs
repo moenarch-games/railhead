@@ -9,13 +9,16 @@ use crate::survey::Refusal;
 use crate::world::World;
 
 /// Raised whenever the same commands no longer give the same session.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 /// The oldest version whose commands still give the same session. Its companies had no charter but a
 /// profit to make.
 pub const OLDEST: u32 = 7;
 /// The first version in which trains are set over when their line gets a second track. A session of an
 /// older one goes on as long as none of its commands does anything else now.
 const SETS_OVER: u32 = 9;
+/// The first version in which the dispatcher thinks of the trains that can meet alone. A session of an
+/// older one was played by the old rule up to where it was saved, and goes on by the new one.
+const CIRCLES: u32 = 11;
 
 /// Everything needed to play a session again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -28,8 +31,15 @@ pub struct Record {
     pub scenario: Scenario,
     /// The ticks played.
     pub ticks: u64,
+    /// The tick up to which it was played by the dispatcher's older rule.
+    #[serde(default, skip_serializing_if = "is_never")]
+    pub older_until: u64,
     /// Every command that was accepted and the tick it was given at.
     pub commands: Vec<(u64, Command)>,
+}
+
+fn is_never(tick: &u64) -> bool {
+    *tick == 0
 }
 
 /// A world and the record of how it came about.
@@ -74,6 +84,7 @@ impl Session {
             land: self.world.land.hash(),
             scenario: self.world.scenario,
             ticks: self.world.tick,
+            older_until: self.world.older_until,
             commands: self.commands.clone(),
         }
     }
@@ -93,6 +104,11 @@ impl Session {
                 "the save was made on a different kind of machine, whose land differs".into(),
             );
         }
+        session.world.older_until = if record.version < CIRCLES {
+            record.ticks
+        } else {
+            record.older_until
+        };
         let is_older = record.version < SETS_OVER;
         for (tick, command) in record.commands {
             while session.world.tick < tick {

@@ -88,6 +88,12 @@ impl Gain {
         }
     }
 
+    /// What the company has more after [`MONTHS`](trial::MONTHS) than without it, `price` paid.
+    #[must_use]
+    pub fn ahead(&self, price: Money) -> Money {
+        self.monthly() * trial::MONTHS as Money - price - self.trains
+    }
+
     /// What is left of it after so many months, the charter's part included.
     pub(crate) fn worth(&self, price: Money, months: f64) -> f64 {
         let price = (price + self.trains) as f64;
