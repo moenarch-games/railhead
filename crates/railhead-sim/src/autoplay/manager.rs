@@ -11,7 +11,7 @@ mod trial;
 
 pub(crate) use remedy::Running;
 pub use remedy::{Gain, Remedy};
-pub use trial::{MONTHS, More, Ran, Trust};
+pub use trial::{Hinge, Left, MONTHS, More, Trust};
 
 use super::{Opened, Style, Way, add_train, open_way, survey_way, survey_ways};
 use crate::cargo::{Cargo, Wagon};
@@ -857,7 +857,8 @@ impl Manager {
         if !self.found.iter().any(is_new) {
             return;
         }
-        let left = at_once(trial::leave(world));
+        // It is only asked for the mean, not for what other lines would change.
+        let left = at_once(trial::leave_line(world, &[]));
         for found in std::mem::take(&mut self.found) {
             if !is_new(&found) {
                 self.found.push(found);

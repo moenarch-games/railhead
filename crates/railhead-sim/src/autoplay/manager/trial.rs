@@ -4,6 +4,11 @@
 //!
 //! No two runs are quite alike, for a train that comes a minute later meets others elsewhere. So what
 //! is told is the mean of a few that begin at different times, and how far they lie apart.
+//!
+//! And few companies stay as they are. What takes most from a line is another one to its towns, for
+//! then the people there are shared out; so that is tried, too. What adds most is a line that carries
+//! on what a mill makes of its loads. Between the two lies what a month brings if one builds on
+//! ([`More::builds`]).
 
 use super::Fleet;
 use super::remedy::PLENTY;
@@ -23,6 +28,13 @@ const LATER: [u64; 3] = [0, 370, 790];
 const SETTLED: usize = 6;
 /// How many ticks pass between two looks at the platforms, and between two pauses.
 const LOOKS: u64 = 100;
+/// What a month differs by whatever is built, for trains then meet elsewhere.
+const ASTRAY: Money = 1_000 * POUND;
+/// What another line that carries on what a mill makes adds to that, as measured (`--example remedies`):
+/// it brings about as much however much lies there.
+const CARRIED_ON: Money = 2_500 * POUND;
+/// The part of what is said that has to come in any case to be called steady.
+const MOST_OF_IT: f64 = 0.6;
 /// A railway that runs on is never out of money or time.
 const YEARS: u32 = 1_000;
 
@@ -45,29 +57,48 @@ pub struct More {
     pub most: Money,
     /// What it does more for the charter, over all months.
     pub done: f64,
+    /// The least and the most the mean month is likely to be if the company goes on building, and what
+    /// that hangs on most.
+    pub builds: [Money; 2],
+    pub hinge: Option<Hinge>,
 }
 
-/// How far the runs agree, and so how near to the mean the game is likely to come.
+/// What other lines can do to one that is bettered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hinge {
+    /// It carries people, and another line to one of its towns would take a part of them.
+    Towns,
+    /// It feeds a mill, and nobody carries on yet what that makes.
+    Mill,
+}
+
+/// How far the mean is to be believed, whatever else the company builds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trust {
-    /// They hardly differ.
+    /// Most of it comes in any case.
     Close,
-    /// The mean says how much, about.
+    /// Something comes of it, but it may be much less.
     Rough,
-    /// It hangs on which train meets which: it may well be worth half or twice as much, or nothing.
+    /// It may well bring nothing.
     Loose,
+}
+
+/// How the company fares if it leaves the line as it is: as things are and, for a line that carries
+/// people, if another one draws on its towns.
+#[derive(Clone, Debug)]
+pub struct Left {
+    pub(super) alone: Ran,
+    pub(super) crowded: Option<Ran>,
 }
 
 impl More {
     /// How sure the mean is.
     #[must_use]
     pub fn trust(&self) -> Trust {
-        let apart = (self.most - self.least) as f64;
-        let mean = self.monthly().abs() as f64;
-        let within = |money: Money, share: f64| apart <= (money as f64).max(share * mean);
-        if within(500 * POUND, 0.2) {
+        let [least, _] = self.builds;
+        if least >= (self.monthly() as f64 * MOST_OF_IT) as Money {
             Trust::Close
-        } else if within(1_500 * POUND, 0.6) {
+        } else if least > 0 {
             Trust::Rough
         } else {
             Trust::Loose
@@ -131,19 +162,58 @@ pub(crate) async fn leave(world: &World) -> Ran {
     ran.unwrap_or_default()
 }
 
-/// What comes of `deed` if it is done now. `None` if it cannot be.
-pub(super) async fn once(world: &World, deed: &Deed<'_>, left: &Ran) -> Option<More> {
-    let ran = run_on(world, Some(deed), LATER[0]).await?;
-    Some(more(&[ran], left))
+/// The same world with one more line to each of `towns`.
+fn crowd(world: &World, towns: &[usize]) -> World {
+    let mut world = world.clone();
+    world.crowded = towns.to_vec();
+    world
 }
 
-/// What comes of `deed` in a few runs.
-pub(super) async fn often(world: &World, deed: &Deed<'_>, left: &Ran) -> Option<More> {
-    let mut runs = Vec::new();
-    for later in LATER {
-        runs.extend(run_on(world, Some(deed), later).await);
+/// The company if it leaves a line to `towns` as it is.
+pub(super) async fn leave_line(world: &World, towns: &[usize]) -> Left {
+    let alone = leave(world).await;
+    let crowded = if towns.is_empty() {
+        None
+    } else {
+        Some(leave(&crowd(world, towns)).await)
+    };
+    Left { alone, crowded }
+}
+
+/// What comes of `deed` if it is done now. `None` if it cannot be.
+pub(super) async fn once(world: &World, deed: &Deed<'_>, left: &Left) -> Option<(More, Ran)> {
+    let ran = run_on(world, Some(deed), LATER[0]).await?;
+    Some((more(std::slice::from_ref(&ran), &left.alone), ran))
+}
+
+/// What comes of `deed` in a few runs, of which `first` is there already, and if other lines come to
+/// draw on `towns`.
+pub(super) async fn often(
+    world: &World,
+    deed: &Deed<'_>,
+    left: &Left,
+    first: Ran,
+    towns: &[usize],
+    feeds: bool,
+) -> More {
+    let mut runs = vec![first];
+    for later in &LATER[1..] {
+        runs.extend(run_on(world, Some(deed), *later).await);
     }
-    (!runs.is_empty()).then(|| more(&runs, left))
+    let mut found = more(&runs, &left.alone);
+    if feeds {
+        found.builds[1] += CARRIED_ON;
+        found.hinge = Some(Hinge::Mill);
+    }
+    if let Some(left) = &left.crowded
+        && let Some(ran) = run_on(&crowd(world, towns), Some(deed), LATER[0]).await
+    {
+        let shared = more(&[ran], left).monthly();
+        let [least, most] = found.builds;
+        found.builds = [least.min(shared - ASTRAY), most.max(shared + ASTRAY)];
+        found.hinge = Some(Hinge::Towns);
+    }
+    found
 }
 
 fn more(runs: &[Ran], left: &Ran) -> More {
@@ -152,12 +222,15 @@ fn more(runs: &[Ran], left: &Ran) -> More {
     let sum = |month: usize| runs.iter().map(|ran| at(ran, month)).sum::<Money>() / count;
     let before = |month: usize| month.checked_sub(1).map_or(0, sum);
     let means = || runs.iter().map(|ran| at(ran, MONTHS - 1) / MONTHS as Money);
+    let (least, most) = (means().min().unwrap_or(0), means().max().unwrap_or(0));
     More {
         months: (0..MONTHS)
             .map(|month| sum(month) - before(month))
             .collect(),
-        least: means().min().unwrap_or(0),
-        most: means().max().unwrap_or(0),
+        least,
+        most,
+        builds: [least - ASTRAY, most + ASTRAY],
+        hinge: None,
         done: runs.iter().map(|ran| ran.done - left.done).sum::<f64>() / count as f64,
     }
 }
