@@ -163,6 +163,9 @@ pub struct World {
     /// The tick up to which trains were let go by the rule of older versions, in a game that was begun
     /// then.
     pub(crate) older_until: u64,
+    /// The places on which one more line draws than there is, which is only ever so on paper
+    /// (`autoplay::manager::trial`).
+    pub(crate) crowded: Vec<usize>,
     months_in_debt: u32,
     /// Steam not yet charged, a fraction of the smallest coin for each train.
     steam: BTreeMap<TrainId, f64>,
@@ -203,6 +206,7 @@ impl World {
             orders: Vec::new(),
             waits: Default::default(),
             older_until: 0,
+            crowded: Vec::new(),
             months_in_debt: 0,
             steam: BTreeMap::new(),
             next: 0,
@@ -336,6 +340,9 @@ impl World {
                     here |= other.at == station.at;
                 }
             }
+        }
+        if fetching > 0 && self.crowded.contains(&site) {
+            fetching += 1;
         }
         match (fetching, here) {
             (0, _) => 1.0 / f64::from(serving.max(1)),

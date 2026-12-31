@@ -1,14 +1,18 @@
 //! The game as the player holds it: the session, the camera, the tool in hand and what is chosen.
 //! It knows nothing of the window or the GPU, so tests can play it.
+use std::time::Duration;
+
 use glam::{DVec2, DVec3, Vec2};
 use railhead_sim::cargo::Wagon;
 use railhead_sim::command::{Anchor, Command, Course, PLATFORM, Plan, StationSite};
 use railhead_sim::compare::Comparison;
 use railhead_sim::crossing::Crossing;
 use railhead_sim::double::Crossover;
+use railhead_sim::errand::Errand;
+use railhead_sim::foresee::{Cure, Jam};
 use railhead_sim::geometry::{perp, turned};
 use railhead_sim::places::SiteKind;
-use railhead_sim::replay::Session;
+use railhead_sim::replay::{Record, Session};
 use railhead_sim::savings::Savings;
 use railhead_sim::scenario::{Outcome, Scenario};
 use railhead_sim::signal::{Post, SignalKind};
@@ -20,7 +24,8 @@ use railhead_sim::train::{
     ENGINE_LENGTH, Engine, Stop, TICKS_PER_SECOND, Train, WAGON_LENGTH, Why,
 };
 use railhead_sim::tunnel::Through;
-use railhead_sim::world::{Event, REACH};
+use railhead_sim::world::{Event, MONTH, REACH, World};
+use web_time::Instant;
 
 use crate::camera::{Camera, FIELD};
 use crate::charter;
@@ -54,6 +59,8 @@ const ROUND: u32 = 0xd8d2c0;
 /// The tunnels there are, while something is built.
 const UNDER: u32 = 0xc9b58a;
 const PLANNED: u32 = 0x9be07a;
+/// How much of a frame goes into looking ahead, after a game was loaded.
+const FORESEES: Duration = Duration::from_millis(12);
 /// Seconds between saves.
 const SAVE_EVERY: f64 = 15.0;
 
@@ -189,6 +196,9 @@ pub struct Game {
     /// The train the camera goes along with.
     pub follow: Option<TrainId>,
     pub notices: Vec<Notice>,
+    /// Whether trains of the game that goes on will lock each other in: looked into, and found.
+    foreseeing: Option<Errand<Option<Jam>>>,
+    foreseen: Option<(Jam, String)>,
     pub floating: Vec<Floating>,
     pub sounds: Vec<&'static str>,
     /// The seed the title page offers.
@@ -241,6 +251,8 @@ impl Game {
             enquiry: None,
             follow: None,
             notices: Vec::new(),
+            foreseeing: None,
+            foreseen: None,
             floating: Vec::new(),
             sounds: Vec::new(),
             seed,
@@ -263,13 +275,17 @@ impl Game {
 
     /// Goes on with the saved game.
     pub fn go_on(&mut self) {
-        let Some(record) = store::saved_game() else {
-            return;
-        };
+        if let Some(record) = store::saved_game() {
+            self.go_on_with(record);
+        }
+    }
+
+    fn go_on_with(&mut self, record: Record) {
         match Session::resume(record) {
             Ok(session) => {
                 self.show_map(session.world.seed);
                 self.acknowledged = session.world.outcome != Outcome::Open;
+                self.foreseeing = Some(session.world.foreseeing());
                 self.session = session;
                 self.page = Page::Play;
                 self.speed = 0;
@@ -320,6 +336,7 @@ impl Game {
         match self.session.apply(command) {
             Ok(()) => {
                 self.sounds.push("built");
+                self.foresee_again();
                 if self.session.world.orders.len() > orders {
                     self.tell(
                         "Ordered: laid once the train at the points has gone on.",
@@ -367,6 +384,7 @@ impl Game {
         }
         self.floating.retain(|floating| floating.age < 2.5);
         self.survey_on(seconds);
+        self.foresee();
         if self.page == Page::Charter {
             self.charters.go_on(&self.session.world);
         }
@@ -392,6 +410,54 @@ impl Game {
         }
         self.go_along();
         f64::from(ticks) / f64::from(TICKS_PER_SECOND)
+    }
+
+    /// Looks a bit further ahead whether trains will lock each other in, and says so for as long as
+    /// nothing is done about it.
+    fn foresee(&mut self) {
+        if let Some(mut work) = self.foreseeing.take() {
+            let begun = Instant::now();
+            let mut found = work.go_on();
+            while found.is_none() && begun.elapsed() < FORESEES {
+                found = work.go_on();
+            }
+            match found {
+                None => self.foreseeing = Some(work),
+                Some(found) => {
+                    let told = self.foreseen.take();
+                    self.foreseen = found.map(|jam| {
+                        let text = warning(&self.session.world, &jam);
+                        (jam, text)
+                    });
+                    if let Some((_, text)) = told {
+                        self.notices.retain(|notice| notice.text != text);
+                    }
+                    if let Some((jam, _)) = &self.foreseen {
+                        self.sounds.push("news");
+                        // Its panel has the button for it.
+                        let cure = jam.cure.map(|cure| Chosen::Train(cure.train()));
+                        self.chosen = cure.or(self.chosen);
+                    }
+                }
+            }
+        }
+        let Some((jam, text)) = self.foreseen.take() else {
+            return;
+        };
+        let trains = &self.session.world.trains;
+        let mut whose = jam.trains.iter().filter_map(|id| trains.get(id));
+        // Once they are locked the game says what to do.
+        if !whose.any(|train| train.locked) {
+            self.tell(&text, RED);
+            self.foreseen = Some((jam, text));
+        }
+    }
+
+    /// Something was done that may help trains that will lock each other in.
+    pub(crate) fn foresee_again(&mut self) {
+        if self.foreseen.is_some() || self.foreseeing.is_some() {
+            self.foreseeing = Some(self.session.world.foreseeing());
+        }
     }
 
     /// Keeps the camera over the train it follows, through tunnels too.
@@ -483,11 +549,7 @@ impl Game {
                 self.tell(&text, BRASS);
             }
             Event::Locked { trains } => {
-                let names: Vec<&str> = trains
-                    .iter()
-                    .filter_map(|id| Some(world.trains.get(id)?.name.as_str()))
-                    .collect();
-                let who = match names.as_slice() {
+                let who = match names(world, trains).as_slice() {
                     [one] => format!("{one} cannot go on"),
                     [first @ .., last] => {
                         format!("{} and {last} lock each other in", first.join(", "))
@@ -1413,11 +1475,39 @@ pub fn pounds(money: Money) -> String {
     format!("{sign}£{text}")
 }
 
+fn names<'a>(world: &'a World, trains: &[TrainId]) -> Vec<&'a str> {
+    let known = trains.iter().filter_map(|id| world.trains.get(id));
+    known.map(|train| train.name.as_str()).collect()
+}
+
+/// What is to be done about trains that will lock each other in.
+fn warning(world: &World, jam: &Jam) -> String {
+    let who = match names(world, &jam.trains).as_slice() {
+        [first @ .., last] if !first.is_empty() => {
+            format!("{} and {last} will lock each other in", first.join(", "))
+        }
+        one => format!("{} will be locked in", one.join("")),
+    };
+    let when = match jam.after.div_ceil(MONTH) {
+        0 | 1 => "within a month".into(),
+        months => format!("within {months} months"),
+    };
+    let name = |id: TrainId| &world.trains[&id].name;
+    let cure = match jam.cure {
+        Some(Cure::TurnBack(id)) => format!("Turn {} back to let the others by.", name(id)),
+        Some(Cure::Sell(id)) if world.trains[&id].standing_at().is_some() => {
+            format!("Sell {}: it stands in their way.", name(id))
+        }
+        Some(Cure::Sell(id)) => format!("Sell {} at the next station.", name(id)),
+        None => "Sell some of them, or lay a loop or a second track.".into(),
+    };
+    format!("{who} {when}. {cure}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use railhead_sim::terrain::Terrain;
-    use railhead_sim::world::World;
 
     const SIZE: Vec2 = Vec2::new(1280.0, 720.0);
 
@@ -1467,6 +1557,44 @@ mod tests {
         let train = game.session.world.trains.values().next().expect("a train");
         assert_eq!(train.route.len(), 2, "{:?}", game.notices);
         assert!(train.running);
+    }
+
+    /// A game of an older version, in which three trains stand so that they will never get past each
+    /// other. It is said as soon as the game is loaded, and no longer once it is seen to.
+    #[test]
+    fn an_old_game_says_which_trains_will_lock_each_other_in() {
+        let saved = include_str!("../../railhead-sim/tests/saves/718-locks.json");
+        let mut game = Game::new(1);
+        game.go_on_with(serde_json::from_str(saved).expect("a save"));
+        if game.page != Page::Play {
+            // The land of some machines differs.
+            return;
+        }
+        let look = |game: &mut Game| {
+            while game.foreseeing.is_some() {
+                game.pass(0.016);
+            }
+        };
+        let warns = |game: &Game| {
+            let mut notices = game.notices.iter();
+            notices.any(|notice| notice.text.contains("will lock each other in"))
+        };
+        look(&mut game);
+        assert!(warns(&game), "{:?}", game.notices);
+        // It stays for as long as nothing is done, however long the others are shown.
+        for _ in 0..30 {
+            game.pass(1.0);
+        }
+        assert!(warns(&game), "{:?}", game.notices);
+        let (jam, _) = game.foreseen.clone().expect("it is known");
+        let cure = jam.cure.expect("something helps");
+        assert_eq!(game.chosen, Some(Chosen::Train(cure.train())));
+        assert!(game.give(match cure {
+            Cure::TurnBack(id) => Command::TurnBack(id),
+            Cure::Sell(id) => Command::SellTrain(id),
+        }));
+        look(&mut game);
+        assert!(!warns(&game), "{:?}", game.notices);
     }
 
     #[test]

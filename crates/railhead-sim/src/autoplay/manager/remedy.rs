@@ -5,7 +5,7 @@
 
 use glam::DVec2;
 
-use super::trial::{self, Deed, More, Ran};
+use super::trial::{self, Deed, Left, More, Ran};
 use super::{
     Fleet, HORIZON, MORE, Plan, Trade, aid, fit, may_grow, monthly, prize, reckon_running, room_for,
 };
@@ -15,6 +15,7 @@ use crate::cargo::Cargo;
 use crate::command::{Command, refit_price};
 use crate::dispatch::is_passing_place;
 use crate::errand::{Errand, at_once};
+use crate::places::SiteKind;
 use crate::replay::Session;
 use crate::signal::SIGHT;
 use crate::survey::{Money, POUND, Refusal};
@@ -394,18 +395,22 @@ impl<'a> Running<'a> {
 impl Running<'_> {
     /// Runs the company on with what was found, to see what comes of it: with the trains it was
     /// reckoned with, and with fewer or more of them and the engine and wagons there are.
-    pub(super) async fn try_out(&self, mut found: Proposal, left: &Ran) -> Found {
+    pub(super) async fn try_out(&self, mut found: Proposal, left: &Left) -> Found {
         let gain = found.gain.take().ok_or(Refusal::NothingCarried)?;
         let ids: Vec<TrainId> = self.trains.iter().map(|(id, _)| *id).collect();
         let stops = &self.trains[0].1.route;
         // Commands that change trains are given with those of each fleet.
         let is_track = |command: &&Command| !matches!(command, Command::Refit { .. });
         let track: Vec<Command> = found.commands.iter().filter(is_track).cloned().collect();
+        let towns = self.towns();
         let deed = |fleet: Fleet| Deed {
             commands: &track,
             trains: &ids,
             fleet,
             stops,
+            cargo: self.cargo,
+            towns: &towns,
+            doubles: gain.is_double && !self.is_double(),
         };
         let count = self.trains.len();
         let least = count.max(1);
@@ -416,7 +421,7 @@ impl Running<'_> {
         };
         let (engine, wagons) = self.trains[0].1.make();
         let is_same = (gain.then.engine, gain.then.wagons.as_slice()) == (engine, wagons);
-        let mut best: Option<(f64, Gain)> = None;
+        let mut best: Option<(f64, Gain, Ran)> = None;
         for make in [&gain.then, &gain.now] {
             if is_same && best.is_some() {
                 break;
@@ -430,8 +435,8 @@ impl Running<'_> {
                 if found.tracks.is_empty() && self.is_now(&fleet) {
                     continue;
                 }
-                let more = trial::once(self.world, &deed(fleet.clone()), left).await;
-                let Some(more) = more else { continue };
+                let tried = trial::once(self.world, &deed(fleet.clone()), left).await;
+                let Some((more, ran)) = tried else { continue };
                 let tried = Gain {
                     trains: self.price_of(&fleet),
                     more: Some(more),
@@ -439,8 +444,8 @@ impl Running<'_> {
                     ..gain.clone()
                 };
                 let worth = tried.worth(found.price, HORIZON);
-                if best.as_ref().is_none_or(|(most, _)| worth > *most) {
-                    best = Some((worth, tried));
+                if best.as_ref().is_none_or(|(most, ..)| worth > *most) {
+                    best = Some((worth, tried, ran));
                     worse = 0;
                 } else {
                     worse += 1;
@@ -450,9 +455,9 @@ impl Running<'_> {
                 }
             }
         }
-        let (_, mut gain) = best.ok_or(Refusal::NothingGained)?;
+        let (_, mut gain, first) = best.ok_or(Refusal::NothingGained)?;
         let fleet = gain.then.clone();
-        gain.more = trial::often(self.world, &deed(fleet.clone()), left).await;
+        gain.more = Some(trial::often(self.world, &deed(fleet.clone()), left, first).await);
         // Refits are ordered with the track, the others are bought once there is room for them.
         found.commands = track;
         for (id, had) in &self.trains {
@@ -472,6 +477,17 @@ impl Running<'_> {
         }
         found.gain = Some(gain);
         Ok(found)
+    }
+
+    /// The towns whose people it carries.
+    fn towns(&self) -> Vec<usize> {
+        if self.cargo != Cargo::Passengers {
+            return Vec::new();
+        }
+        let serves = self.serves();
+        let sites = serves.iter().flatten().map(|(site, _)| *site);
+        let is_town = |site: &usize| self.world.sites[*site].kind == SiteKind::Town;
+        sites.filter(is_town).collect()
     }
 
     fn is_now(&self, fleet: &Fleet) -> bool {
@@ -497,17 +513,23 @@ impl World {
     /// Why it cannot be done, or that the company would make no more for it.
     pub fn remedy(&self, from: StationId, to: StationId, remedy: Remedy) -> Found {
         at_once(async {
-            let left = trial::leave(self).await;
+            let left = self.leave_line(from, to).await;
             self.look_and_try(from, to, remedy, &left).await
         })
     }
 
-    /// How the company fares if it is left as it is, a bit at a time: what every
-    /// [`remedying`](Self::remedying) is held against.
+    /// How the company fares if the line between two stations is left as it is, a bit at a time: what
+    /// every [`remedying`](Self::remedying) is held against.
     #[must_use]
-    pub fn leaving(&self) -> Errand<Ran> {
+    pub fn leaving(&self, from: StationId, to: StationId) -> Errand<Left> {
         let world = self.clone();
-        Errand::new(async move { trial::leave(&world).await })
+        Errand::new(async move { world.leave_line(from, to).await })
+    }
+
+    async fn leave_line(&self, from: StationId, to: StationId) -> Left {
+        let line = Running::between(self, from, to, &Plan::ALLROUND);
+        let towns = line.map(|line| line.towns()).unwrap_or_default();
+        trial::leave_line(self, &towns).await
     }
 
     /// [`remedy`](Self::remedy), for the world as it is now, a bit at a time. `left` is how that very
@@ -518,7 +540,7 @@ impl World {
         from: StationId,
         to: StationId,
         remedy: Remedy,
-        left: &Ran,
+        left: &Left,
     ) -> Errand<Found> {
         let (world, left) = (self.clone(), left.clone());
         Errand::new(async move { world.look_and_try(from, to, remedy, &left).await })
@@ -529,7 +551,7 @@ impl World {
         from: StationId,
         to: StationId,
         remedy: Remedy,
-        left: &Ran,
+        left: &Left,
     ) -> Found {
         let found = self.look_for_remedy(from, to, remedy, &Plan::ALLROUND);
         let line = Running::between(self, from, to, &Plan::ALLROUND);

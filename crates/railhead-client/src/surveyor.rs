@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use glam::DVec2;
-use railhead_sim::autoplay::{Aid, Gain, MONTHS, More, Ran, Remedy, Style, Trust};
+use railhead_sim::autoplay::{Aid, Gain, Hinge, Left, MONTHS, Remedy, Style, Trust};
 use railhead_sim::cargo::Cargo;
 use railhead_sim::errand::Errand;
 use railhead_sim::forecast;
@@ -29,9 +29,6 @@ const STYLES: [Style; 3] = [Style::ROUND, Style::OVER, Style::THROUGH];
 const NEAR: f64 = 260.0;
 /// The same for a station.
 const HERE: f64 = 90.0;
-/// How far a month is off in the mean if the company builds other lines meanwhile, as measured on
-/// forty maps (`--example remedies`).
-const ASTRAY: Money = 2_000 * POUND;
 const LABELS: f32 = 104.0;
 const COLUMN: f32 = 112.0;
 const LINE: f32 = 21.0;
@@ -50,8 +47,8 @@ pub struct Enquiry {
     now: Option<(forecast::Course, Option<Service>)>,
     ways: Vec<Way>,
     /// How the company fares if it leaves the line as it is, once that is known.
-    left: Option<Ran>,
-    leaving: Option<Errand<Ran>>,
+    left: Option<Left>,
+    leaving: Option<Errand<Left>>,
     /// The way that is being surveyed.
     work: Option<Errand<Found>>,
 }
@@ -97,8 +94,11 @@ impl Enquiry {
         }
         let world = &self.asked;
         // What each remedy is held against comes first.
-        if self.now.is_some() && self.left.is_none() {
-            let asked = self.leaving.get_or_insert_with(|| world.leaving());
+        if self.now.is_some()
+            && self.left.is_none()
+            && let [End::Station(from), End::Station(to)] = self.ends
+        {
+            let asked = self.leaving.get_or_insert_with(|| world.leaving(from, to));
             self.left = asked.go_on();
             return;
         }
@@ -246,6 +246,7 @@ impl Game {
                 };
                 self.sounds.push("built");
                 self.enquiry = None;
+                self.foresee_again();
                 self.take_tool(Tool::Look);
                 self.tell(&text, GREEN);
             }
@@ -318,7 +319,7 @@ fn short(money: Money) -> String {
 /// What only something done to a line that is there has to tell.
 const TRAINS: &str = "And for trains";
 const MORE: &str = "More a month";
-const RANGE: &str = "In 3 trials";
+const RANGE: &str = "If you build on";
 const TRUST: &str = "How steady";
 const REPAID: &str = "Paid back in";
 const AHEAD: &str = "After 30 months";
@@ -383,11 +384,8 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
             Some((pounds(more), if more > 0 { GREEN } else { RED }))
         }),
         row(RANGE, &|c| {
-            let more = c.gain?.more.as_ref()?;
-            Some((
-                format!("{} to {}", short(more.least), short(more.most)),
-                FADED,
-            ))
+            let [least, most] = c.gain?.more.as_ref()?.builds;
+            Some((format!("{} to {}", short(least), short(most)), FADED))
         }),
         row(TRUST, &|c| {
             Some(match c.gain?.more.as_ref()?.trust() {
@@ -597,17 +595,23 @@ fn advice(ways: &[&Proposal]) -> Vec<(String, u32)> {
             format!("Leaving it as it is may be best: nothing pays back in {MONTHS} months.");
         (text, BRASS)
     }];
-    if gain.more.as_ref().map(More::trust) == Some(Trust::Loose) {
-        let text = format!(
-            "Do not count on {name}: it hangs on which trains meet, and the trials came out far apart."
-        );
+    let Some(more) = &gain.more else {
+        return notes;
+    };
+    if more.trust() == Trust::Loose {
+        let text = format!("Do not count on {name}: if you build on, it may bring nothing.");
         notes.push((text, RED));
     }
-    let text = format!(
-        "Tried on paper, your railway as it is. If you build on, a month may bring {} more or less.",
-        pounds(ASTRAY)
-    );
-    notes.push((text, FADED));
+    let text = match more.hinge {
+        Some(Hinge::Towns) => {
+            "Tried on paper. Another line to one of its towns would take people from it: then expect the lower figure."
+        }
+        Some(Hinge::Mill) => {
+            "Tried on paper. It brings the higher figure if another line carries on what the mill makes of it."
+        }
+        None => "Tried on paper, your railway as it is. What you build later may change it so far.",
+    };
+    notes.push((text.into(), FADED));
     notes
 }
 

@@ -9,11 +9,13 @@
 //! happens. The sixth argument has the player think it over for so many ticks before it is done, and
 //! with a seventh the company builds other lines meanwhile, as one does.
 //!
-//! In the end it tells of each remedy what was said and what came, and what a line is worth to those
-//! who do as the surveyor says and to those who have one answer to every line.
+//! In the end it tells of each remedy what was said and what came, how often that lay between the least
+//! and the most the surveyor named for a company that builds on, and how far these lie apart; what
+//! came where it said "steady", "it varies" or "a gamble"; and what a line is worth to those who do
+//! as the surveyor says and to those who have one answer to every line.
 mod surveys;
 
-use railhead_sim::autoplay::{Manager, Plan, Remedy, add_train};
+use railhead_sim::autoplay::{Manager, Plan, Remedy, Trust, add_train};
 use railhead_sim::command::Command;
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::Scenario;
@@ -125,6 +127,9 @@ struct Tried {
     /// The mean month, as it was said and as it was.
     said: f64,
     came: f64,
+    /// The least and the most it was said to be if the company builds on, and the word for that.
+    builds: [f64; 2],
+    trust: Trust,
     /// Track and trains.
     price: f64,
     is_jammed: bool,
@@ -134,6 +139,12 @@ impl Tried {
     /// What is left after so many months of a mean month like this.
     fn worth(&self, monthly: f64, after: u64) -> f64 {
         monthly * after as f64 - self.price
+    }
+
+    /// Whether it came as was said.
+    fn holds(&self) -> bool {
+        let [least, most] = self.builds;
+        (least..=most).contains(&self.came)
     }
 }
 
@@ -195,21 +206,23 @@ fn play(seed: u64, until: u64, meanwhile: Meanwhile) -> Vec<Vec<Tried>> {
                 continue;
             };
             let both = ran.months.iter().zip(&leave.months);
-            let more: Vec<f64> = both.map(|(with, without)| with - without).collect();
+            let apart: Vec<f64> = both.map(|(with, without)| with - without).collect();
             let part = |from: usize, to: usize| {
-                let [from, to] = [from, to].map(|month| month.min(more.len()));
-                mean(&more[from..to])
+                let [from, to] = [from, to].map(|month| month.min(apart.len()));
+                mean(&apart[from..to])
             };
+            let more = gain.more.as_ref().expect("it was tried");
             let tried = Tried {
                 remedy,
+                builds: more.builds.map(thousands),
+                trust: more.trust(),
                 said: thousands(gain.monthly()),
-                came: mean(&more),
+                came: mean(&apart),
                 price: thousands(way.price + gain.trains),
                 is_jammed: ran.jams > 0,
             };
-            let trials = gain.more.as_ref();
             println!(
-                "{head} said {:.2} came {:.2} parts {:.2} {:.2} {:.2} price {:.0} trains {:.0} fleet {}>{} {:?} x{} loops {} double {} reckoned {:.1} jams {} full {} least {:.2} most {:.2} repaid {:.0}",
+                "{head} said {:.2} came {:.2} parts {:.2} {:.2} {:.2} price {:.0} trains {:.0} fleet {}>{} {:?} x{} loops {} double {} reckoned {:.1} jams {} full {} least {:.2} most {:.2} builds {:.2} {:.2} {:?} {:?} repaid {:.0}",
                 tried.said,
                 tried.came,
                 part(0, 6),
@@ -226,8 +239,12 @@ fn play(seed: u64, until: u64, meanwhile: Meanwhile) -> Vec<Vec<Tried>> {
                 thousands(gain.then.monthly - gain.now.monthly),
                 ran.jams,
                 ran.full,
-                thousands(trials.map_or(0, |more| more.least)),
-                thousands(trials.map_or(0, |more| more.most)),
+                thousands(more.least),
+                thousands(more.most),
+                tried.builds[0],
+                tried.builds[1],
+                tried.trust,
+                more.hinge,
                 gain.months(way.price).unwrap_or(-1.0),
             );
             line.push(tried);
@@ -262,6 +279,41 @@ fn sum_up(lines: &[Vec<Tried>], after: u64) {
             list(&|tried| (tried.came - tried.said).abs()),
             of(remedy).filter(|tried| tried.is_jammed).count(),
             lines.iter().filter(is_best).count(),
+        );
+    }
+    println!("remedy   held     below  above  apart  came less said: tenth, half, ninetieth");
+    for remedy in Remedy::ALL {
+        let list: Vec<&Tried> = of(remedy).collect();
+        let count = |is: &dyn Fn(&Tried) -> bool| list.iter().filter(|tried| is(tried)).count();
+        let mut off: Vec<f64> = list.iter().map(|tried| tried.came - tried.said).collect();
+        off.sort_by(f64::total_cmp);
+        let part = |tenths: usize| off.get(off.len() * tenths / 10).copied().unwrap_or(0.0);
+        let apart: Vec<f64> = list.iter().map(|t| t.builds[1] - t.builds[0]).collect();
+        println!(
+            "{:8} {:3} of {:3}  {:4}  {:4}  {:5.2}  {:5.2} {:5.2} {:5.2}",
+            remedy.name(),
+            count(&Tried::holds),
+            list.len(),
+            count(&|tried| tried.came < tried.builds[0]),
+            count(&|tried| tried.came > tried.builds[1]),
+            mean(&apart),
+            part(1),
+            part(5),
+            part(9),
+        );
+    }
+    for trust in [Trust::Close, Trust::Rough, Trust::Loose] {
+        let list: Vec<&Tried> = lines
+            .iter()
+            .flatten()
+            .filter(|t| t.trust == trust)
+            .collect();
+        let above = |share: f64| list.iter().filter(|t| t.came > share * t.said).count();
+        println!(
+            "{trust:?}: {} times; more than half of what was said came {} times, something {} times",
+            list.len(),
+            above(0.5),
+            above(0.0),
         );
     }
     let left = |line: &&Vec<Tried>| best(line, &came).is_none();
