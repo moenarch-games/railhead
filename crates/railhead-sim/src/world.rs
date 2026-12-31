@@ -302,7 +302,7 @@ impl World {
     }
 
     /// What the routes of the trains fetch from each station.
-    pub(crate) fn fetched(&self) -> BTreeMap<StationId, Vec<Cargo>> {
+    fn fetched(&self) -> BTreeMap<StationId, Vec<Cargo>> {
         let mut fetched = BTreeMap::<StationId, Vec<Cargo>>::new();
         for train in self.trains.values() {
             for stop in &train.route {

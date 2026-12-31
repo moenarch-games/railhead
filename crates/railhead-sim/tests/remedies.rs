@@ -4,16 +4,16 @@ mod common;
 
 use common::*;
 use glam::DVec2;
-use railhead_sim::autoplay::{MONTHS, Remedy, Style, add_train, double_line, signal_both};
+use railhead_sim::autoplay::{Hinge, MONTHS, Remedy, Style, add_train, double_line, signal_both};
 use railhead_sim::cargo::Wagon;
 use railhead_sim::command::{Command, StationSite};
-use railhead_sim::places::SiteKind;
+use railhead_sim::places::{Site, SiteKind};
 use railhead_sim::replay::{Record, Session};
 use railhead_sim::scenario::Scenario;
 use railhead_sim::survey::{POUND, Refusal};
 use railhead_sim::surveyor::{End, Proposal};
 use railhead_sim::track::{Spot, StationId};
-use railhead_sim::train::{Engine, Train};
+use railhead_sim::train::{Engine, Stop, Train};
 use railhead_sim::world::{Event, MONTH, World};
 
 fn spot(session: &Session, x: f64) -> Spot {
@@ -381,6 +381,9 @@ fn what_a_remedy_was_said_to_bring_is_what_it_brings() {
         let gain = way.gain.as_ref().unwrap();
         let came = profit_after(session.clone(), gain.then.trains, Some(&way)) - left;
         let more = gain.more.as_ref().unwrap();
+        let [least, most] = more.builds;
+        assert!(least < more.least && most > more.most, "{more:?}");
+        assert_eq!(more.hinge, Some(Hinge::Mill), "it carries ore");
         let leeway = (more.most - more.least).max(gain.monthly() / 4) + 300 * POUND;
         assert!(
             (came - gain.monthly()).abs() <= leeway,
@@ -390,4 +393,42 @@ fn what_a_remedy_was_said_to_bring_is_what_it_brings() {
         );
     }
     assert!(told > 0, "nothing was found for a busy line");
+}
+
+/// Another line to one of its towns takes people from a line, so a second track for it brings less. The
+/// surveyor says so before that line is there.
+#[test]
+fn what_another_line_to_its_towns_would_take_is_said() {
+    let town = |x: f64, y: f64| Site {
+        people: 2_000,
+        ..site(SiteKind::Town, x, y)
+    };
+    let sites = vec![town(-1000.0, 90.0), town(1000.0, 90.0), town(1000.0, 900.0)];
+    let mut session = Session::of(World::with(1, RICH, level(), sites));
+    let ends = straight_line(&mut session);
+    let at = spot(&session, -300.0);
+    let build = Command::BuildLoop { at, left: true };
+    session.apply(build).unwrap();
+    let buy = |session: &mut Session, mut stops: [Stop; 2], trains: usize| {
+        for _ in 0..trains {
+            while add_train(session, Engine::Tank, &[Wagon::Coach; 4], &stops).is_err() {
+                session.world.tick();
+            }
+            stops.reverse();
+        }
+    };
+    buy(&mut session, ends.map(stop), 2);
+    for _ in 0..12 * MONTH {
+        session.world.tick();
+    }
+    let second = session.world.remedy(ends[0], ends[1], Remedy::Second);
+    let second = second.unwrap();
+    let gain = second.gain.as_ref().unwrap();
+    let more = gain.more.as_ref().unwrap();
+    assert_eq!(more.hinge, Some(Hinge::Towns));
+    let spread = more.most - more.least;
+    assert!(
+        more.builds[0] < more.least - spread - 3_400 * POUND,
+        "{more:?}"
+    );
 }

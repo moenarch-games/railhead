@@ -402,11 +402,15 @@ impl Running<'_> {
         // Commands that change trains are given with those of each fleet.
         let is_track = |command: &&Command| !matches!(command, Command::Refit { .. });
         let track: Vec<Command> = found.commands.iter().filter(is_track).cloned().collect();
+        let towns = self.towns();
         let deed = |fleet: Fleet| Deed {
             commands: &track,
             trains: &ids,
             fleet,
             stops,
+            cargo: self.cargo,
+            towns: &towns,
+            doubles: gain.is_double && !self.is_double(),
         };
         let count = self.trains.len();
         let least = count.max(1);
@@ -453,9 +457,7 @@ impl Running<'_> {
         }
         let (_, mut gain, first) = best.ok_or(Refusal::NothingGained)?;
         let fleet = gain.then.clone();
-        let (deed, towns) = (deed(fleet.clone()), self.towns());
-        let more = trial::often(self.world, &deed, left, first, &towns, self.feeds()).await;
-        gain.more = Some(more);
+        gain.more = Some(trial::often(self.world, &deed(fleet.clone()), left, first).await);
         // Refits are ordered with the track, the others are bought once there is room for them.
         found.commands = track;
         for (id, had) in &self.trains {
@@ -486,24 +488,6 @@ impl Running<'_> {
         let sites = serves.iter().flatten().map(|(site, _)| *site);
         let is_town = |site: &usize| self.world.sites[*site].kind == SiteKind::Town;
         sites.filter(is_town).collect()
-    }
-
-    /// Whether it brings a mill what that works, and no train carries on what comes of it.
-    fn feeds(&self) -> bool {
-        let world = self.world;
-        let fetched = world.fetched();
-        let is_fetched = |site: usize, cargo: Cargo| {
-            let mut stations = world.stations.iter();
-            stations.any(|(id, station)| {
-                station.serves.iter().any(|(index, _)| *index == site)
-                    && fetched.get(id).is_some_and(|list| list.contains(&cargo))
-            })
-        };
-        let [_, brought] = self.serves();
-        brought.into_iter().any(|(site, _)| {
-            let recipe = world.sites[site].kind.recipe();
-            recipe.is_some_and(|r| r.from == self.cargo && !is_fetched(site, r.makes))
-        })
     }
 
     fn is_now(&self, fleet: &Fleet) -> bool {
