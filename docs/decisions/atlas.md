@@ -57,6 +57,11 @@ What works today is described in the [README](../../README.md).
 - **D16.i25** (owner, 2026-12-28): The surveyor may lay a whole line by one click. The owner had been asked:
   "Does laying a whole line by one click take away the laying of track?" The answer: "one-click laying is fine,
   keep it". That answers the part of Q31.i18 left to the owner; track can still be laid by hand (Q1).
+- **D17.i29** (owner, 2026-12-30): The models live in this repository, with the recipes that build them. The
+  owner had said of Household: "I think we shouldn't commit models to asset-tooling anymore, because it will
+  bloat the repo. We should let the models be in household or create special kits and push them to moenarch-games,
+  if we are dealing with shared assets." Asked whether kits that only one game uses, Railhead's named among
+  them, should move into that game, the owner answered "Yes". That supersedes I2; asset-tooling stays the tool.
 
 ## Interpretations
 

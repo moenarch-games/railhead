@@ -1,5 +1,5 @@
 //! What grows and stands on the land: woods, hedges, bushes and reeds, ricks, stooks and gates, by the names of
-//! asset-tooling's railway-country kit, each drawn at the level its distance asks for. The railway fells what is in its
+//! the railway-country kit, each drawn at the level its distance asks for. The railway fells what is in its
 //! way.
 use std::collections::BTreeMap;
 use std::rc::Rc;

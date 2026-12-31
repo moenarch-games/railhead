@@ -27,7 +27,7 @@ jobs:
       apt_packages: libasound2-dev
       format_command: cargo fmt --all -- --check
       lint_command: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      test_command: scripts/fetch-kits.sh && cargo test --workspace --all-features --locked
+      test_command: scripts/pack-kits.sh && cargo test --workspace --all-features --locked
       # The native build, then the same scripted session on native and wasm32, compared tick by tick.
       build_command: cargo build --workspace --locked && scripts/cross-build-hashes.sh
       artifact_paths: ""
@@ -93,7 +93,7 @@ jobs:
       - name: Install ALSA's headers and a Vulkan driver that draws on the CPU
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libasound2-dev mesa-vulkan-drivers
       - name: Write the games
-        run: scripts/fetch-kits.sh && cargo run -p railhead-client --locked -- --screenshot target/shots --only title
+        run: scripts/pack-kits.sh && cargo run -p railhead-client --locked -- --screenshot target/shots --only title
         env:
           WGPU_FORCE_FALLBACK_ADAPTER: "1"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

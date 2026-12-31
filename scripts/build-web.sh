@@ -17,7 +17,7 @@ if [[ "$have" != "$wanted" ]]; then
   fi
 fi
 
-scripts/fetch-kits.sh
+scripts/pack-kits.sh
 cargo build -p railhead-client --lib --target wasm32-unknown-unknown --release --locked
 rm -rf web/dist
 "$bindgen" --target web --no-typescript --remove-name-section --out-dir web/dist \

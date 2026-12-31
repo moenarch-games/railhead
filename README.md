@@ -168,7 +168,7 @@ A lower hill is cut open:
 `rust-toolchain.toml` names the toolchain. On Linux the sound needs ALSA's headers
 (`libasound2-dev`).
 
-- `scripts/fetch-kits.sh`: the models, which the client needs before it runs.
+- `scripts/pack-kits.sh`: packs the models, which the client needs before it runs.
 - `cargo run --release -p railhead-client`: the desktop game.
 - `scripts/build-web.sh`: the browser game into `web/dist`; then `python3 -m http.server -d web/dist`.
   It uses WebGPU where the browser has it and WebGL 2 elsewhere.
@@ -182,7 +182,7 @@ A lower hill is cut open:
   `--example charters` lets a player for each charter play them, and tells how each does at the others.
 
 `crates/railhead-sim` holds the rules, `crates/railhead-client` the picture, the panels and the input.
-It is built on render-engine, worldgen, input-bindings, settings and game-audio. The models are
-asset-tooling's kits `railway-kit`, `railway-country` (trees, hedges, ground) and `railway-people` (people and
-animals), made in Blender. A browser that draws without a graphics card gets the plain ground and fewer trees.
+It is built on render-engine, worldgen, input-bindings, settings and game-audio. The models are made in Blender by
+the recipes in [`kits/`](kits/README.md): the railway, the country (trees, hedges, ground), and people and animals.
+A browser that draws without a graphics card gets the plain ground and fewer trees.
 The typeface is Barlow Semi Condensed under the SIL Open Font License.

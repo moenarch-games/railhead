@@ -9,7 +9,7 @@ on:
       - "crates/**"
       - "web/**"
       - "scripts/build-web.sh"
-      - "scripts/fetch-kits.sh"
+      - "scripts/pack-kits.sh"
       - "scripts/*webgl*"
       - "Cargo.toml"
       - "Cargo.lock"
