@@ -359,7 +359,12 @@ Readings of the owner's words that they have not confirmed; open to correction.
   was the advice. On 135 lines of the maps 821 to 880 a line is worth £64,600 more after 30 months to who does what
   the surveyor says (£42,200 before), £43,900 to who always lays a second track, £29,900 to who always lays loops,
   £3,400 with cut-offs and £600 with trains. If the company builds on, it is £48,400 against £33,300 and £28,500. A
-  second track was best on 48 lines, loops on 38, other trains on 5, a cut-off on 4, nothing on 40. @@GAMES@@
+  second track was best on 48 lines, loops on 38, other trains on 5, a cut-off on 4, nothing on 40. Over a whole game
+  it is worth far less: the scripted player who asks has the profit of £700,000 after 45.6 months in the mean, one who
+  only lays loops after 47.4, one who only lays second tracks after 48.9 and one who betters nothing after 53.9 (a
+  loss counts as 72). *Recommendation:* keep. A game is decided more by which lines are laid than by how they are
+  bettered; if bettering is to weigh more in the end, that is a matter of what lines are worth and of the charters,
+  not of the surveyor.
 - **Q53.i30** May a train be bought that would lock the others in? *Interim:* no. If the trains could not get past
   each other with it, the purchase is refused with a word why. Trains sold onto a platform the others needed were the
   cause of most locks, not how far the dispatcher looks; it now also thinks only of trains whose ways meet, as Q48.i21
