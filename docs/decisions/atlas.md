@@ -402,7 +402,8 @@ Readings of the owner's words that they have not confirmed; open to correction.
   which lines the company lays but that they share a place with the one that was bettered: another line to a town
   takes passengers from it, a line that carries on what a mill makes adds to it. *Recommendation:* keep. It takes up
   the wider margin that Q51.i30 recommends. A wider allowance for trains and cut-offs would have to be judged on maps
-  from 1041.
+  from 1041. The surveyor takes no longer than before: 1.1 seconds a line on a desktop and 1.5 as WebAssembly, on the
+  maps 821 to 826.
 - **Q58.i31** What do "steady", "it varies" and "a gamble" mean? *Interim:* they go by the lower figure. Steady: it is
   at least half of what is said. It varies: it is something. A gamble: it may be nothing. On the maps 881 to 960
   "steady" was said 71 times and at least half came in 64; "it varies" 63 times and something came in 62; "a gamble"
@@ -413,11 +414,15 @@ Readings of the owner's words that they have not confirmed; open to correction.
   brings its works coal, by an amount the trials cannot tell beforehand, so £10,600 lie between the two figures; it held
   in 49 of 50 cases. *Recommendation:* keep until the owner has played, then narrow it on fresh maps.
 - **Q60.i31** What becomes of old games whose trains will lock each other in? *Interim:* nothing is changed in them.
-  After loading, a copy of the game runs 30 months on. If trains lock in it, the game says which and when, and which one
-  to turn back or to sell so that the others get by; the copy has tried that, too. The word stays until something is
-  done. The three games known to lock (maps 718, 719 and 720) have the trap already shut when they are loaded: a
-  train too many stands at the platform the others need. No game is refused that opened before, and saves keep their
-  version. *Recommendation:* keep. To set it right unasked would turn or sell a train the player did not touch.
+  After loading, a copy of the game runs 30 months on. If trains lock in it, the game says which and when, and which
+  one to turn back or to sell so that the others get by; the copy has tried that, too. The word stays until something
+  is done. The three games known to lock (maps 718, 719 and 720) have the trap already shut when they are loaded: a
+  train too many stands at the platform the others need. Of 540 games of version 10 on the maps 601 to 700 and 961 to
+  1040, 15 lock; all 15 were foreseen, what was advised helped in all, and no other game was warned of. No game is
+  refused that opened before, and saves keep their version. *Recommendation:* keep. To set it right unasked would
+  turn or sell a train the player did not touch.
 - **Q61.i31** Should the game look ahead for locks all the time? *Interim:* no, only after loading and until what it
-  found is dealt with. It is a second of reckoning, spread over the frames; in games begun now a train that would lock
-  the others in is not sold (Q53.i30). *Recommendation:* keep, unless trains lock in a new game.
+  found is dealt with. It is up to two seconds of reckoning, spread over the frames. But trains can still lock in
+  games begun now, though a train that would lock the others in is not sold (Q53.i30): it came up in 2 of 540 games
+  of version 11 (maps 1020 and 1031), and who does not load the game again hears of it only when it has happened.
+  *Recommendation:* look ahead after every purchase of a train as well, in a step of its own.
