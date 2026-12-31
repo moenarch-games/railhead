@@ -82,14 +82,15 @@ that counts says so when it is paid, and the surveyor (`P`) tells of every way w
    station, or give the line more room.
 
 9. **Better a line** that has become too full, too slow or too steep for what it now carries. Click its two
-   stations with the surveyor (`P`), and what can be done about it is shown beside what it brings now: other or
-   more **trains**, more passing **loops**, a **second** track, a **cut-off** past its worst climb. For each you see
-   the price, the trains the line then suits and what they cost, what it brings a month more, when that has paid for
-   itself and what is left of it after 30 months. The surveyor tries each on paper, on your railway as it stands, three
-   times over, and says whether the trials agree: **steady**, **it varies**, or **a gamble**. What you build later is
-   not in it. One click does it; more trains you buy at one of its stations. No answer is right everywhere: it depends
-   on how much waits, how far it goes, how steep the way is and how long the game still lasts. You can also lay a cut-off by hand, from one place on a line to another: the plan tells what it saves the
-   trains that run there, and they take it by themselves.
+   stations with the surveyor (`P`), and what can be done about it is shown beside what it brings now: other
+   or more **trains**, more passing **loops**, a **second** track, a **cut-off** past its worst climb. For
+   each you see the price, the trains the line then suits and what they cost, what it brings a month more,
+   when that has paid for itself and what is left of it after 30 months. The surveyor tries each on paper, on
+   your railway as it stands, three times over, and says whether the trials agree: **steady**, **it varies**,
+   or **a gamble**. What you build later is not in it. One click does it; more trains you buy at one of its
+   stations. No answer is right everywhere: it depends on how much waits, how far it goes, how steep the way
+   is and how long the game still lasts. You can also lay a cut-off by hand, from one place on a line to
+   another: the plan tells what it saves the trains that run there, and they take it by themselves.
 
 ### What the country tells
 

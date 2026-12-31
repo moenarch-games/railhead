@@ -341,3 +341,34 @@ Readings of the owner's words that they have not confirmed; open to correction.
   1920x1080 on an RTX 3060 Ti where it took 2 to 3, and the page loads 5 MB more. Without a graphics card the
   game shows less and stays about as fast as it was. *Recommendation:* keep; a choice of detail in the menu, should
   somebody's machine be too slow for it.
+- **Q51.i30** How sure must the surveyor be? *Interim:* it tries each remedy on paper: a copy of the company runs 30
+  months with it and without it, three times over. The player is told the mean, the least and the most, and a word for
+  how far the three agree: steady, it varies, a gamble. On the maps 821 to 880 the mean error of a month is £60 for
+  trains, £90 for loops, £260 for a second track and £20 for a cut-off, where it was £1,520, £1,220, £2,910 and
+  £1,170. That is so good because the trial is the game itself. If the player waits 1,500 ticks first, it is £420 to
+  £780; if the company goes on building, £340, £970, £1,890 and £1,530. The panel says that a month may then bring
+  £2,000 more or less; that held in 164 of 217 cases, and in 54 of 86 for second tracks. "Steady" speaks of the trials
+  alone. *Recommendation:* keep, and name a wider margin for second tracks: 80 of the 86 brought no more than £5,000
+  less than was said. It takes up what Q46.i21 left open.
+- **Q52.i30** Is picking the right remedy worth enough? *Interim:* the four are as they were (Q40.i21); what was wrong
+  was the advice. On 135 lines of the maps 821 to 880 a line is worth £64,600 more after 30 months to who does what
+  the surveyor says (£42,200 before), £43,900 to who always lays a second track, £29,900 to who always lays loops,
+  £3,400 with cut-offs and £600 with trains. If the company builds on, it is £48,400 against £33,300 and £28,500. A
+  second track was best on 48 lines, loops on 38, other trains on 5, a cut-off on 4, nothing on 40. @@GAMES@@
+- **Q53.i30** May a train be bought that would lock the others in? *Interim:* no. If the trains could not get past
+  each other with it, the purchase is refused with a word why. Trains sold onto a platform the others needed were the
+  cause of most locks, not how far the dispatcher looks; it now also thinks only of trains whose ways meet, as Q48.i21
+  recommends. On the maps 821 to 880 no train was locked in in 664 trials of 30 months; under the rules before it came
+  up in 23 of 272. It can still happen: in old games, and where a player takes up track or sends trains another way.
+  *Recommendation:* keep.
+- **Q54.i30** Are other trains and cut-offs too seldom the right answer? *Interim:* yes, they stay as they are: best
+  on 5 and 4 of 135 lines, and seldom by much, though one cut-off (map 824) was worth £130,000 more than anything
+  else. The scripted company buys trains that suit its lines, so there is little left to better; a player who bought
+  the wrong ones will see it more often. *Recommendation:* leave it until the owner has played.
+- **Q55.i30** What do games begun before this lose? *Interim:* nothing more than before. A game of versions 7 to 10 is
+  played by the dispatcher's old rule up to where it was saved and goes on by the new one. All of 96 games saved by
+  the version before went on as they were, 31 of them with a second track. What Q45.i21 says of games older than that
+  still holds, and an older version cannot read a game saved from now on. *Recommendation:* keep.
+- **Q56.i30** May the surveyor take its time? *Interim:* yes. All four remedies take about two seconds of reckoning a
+  line on a desktop, up to five on a grown railway, done a bit in each frame while the game goes on; in the browser it
+  was not measured. *Recommendation:* keep, and try fewer train counts if it is felt to be slow.
