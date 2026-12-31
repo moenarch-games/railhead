@@ -12,7 +12,7 @@ use railhead_sim::errand::Errand;
 use railhead_sim::foresee::{Cure, Jam};
 use railhead_sim::geometry::{perp, turned};
 use railhead_sim::places::SiteKind;
-use railhead_sim::replay::Session;
+use railhead_sim::replay::{Record, Session};
 use railhead_sim::savings::Savings;
 use railhead_sim::scenario::{Outcome, Scenario};
 use railhead_sim::signal::{Post, SignalKind};
@@ -275,9 +275,12 @@ impl Game {
 
     /// Goes on with the saved game.
     pub fn go_on(&mut self) {
-        let Some(record) = store::saved_game() else {
-            return;
-        };
+        if let Some(record) = store::saved_game() {
+            self.go_on_with(record);
+        }
+    }
+
+    fn go_on_with(&mut self, record: Record) {
         match Session::resume(record) {
             Ok(session) => {
                 self.show_map(session.world.seed);
@@ -1505,7 +1508,6 @@ fn warning(world: &World, jam: &Jam) -> String {
 mod tests {
     use super::*;
     use railhead_sim::terrain::Terrain;
-    use railhead_sim::world::World;
 
     const SIZE: Vec2 = Vec2::new(1280.0, 720.0);
 
@@ -1555,6 +1557,44 @@ mod tests {
         let train = game.session.world.trains.values().next().expect("a train");
         assert_eq!(train.route.len(), 2, "{:?}", game.notices);
         assert!(train.running);
+    }
+
+    /// A game of an older version, in which three trains stand so that they will never get past each
+    /// other. It is said as soon as the game is loaded, and no longer once it is seen to.
+    #[test]
+    fn an_old_game_says_which_trains_will_lock_each_other_in() {
+        let saved = include_str!("../../railhead-sim/tests/saves/718-locks.json");
+        let mut game = Game::new(1);
+        game.go_on_with(serde_json::from_str(saved).expect("a save"));
+        if game.page != Page::Play {
+            // The land of some machines differs.
+            return;
+        }
+        let look = |game: &mut Game| {
+            while game.foreseeing.is_some() {
+                game.pass(0.016);
+            }
+        };
+        let warns = |game: &Game| {
+            let mut notices = game.notices.iter();
+            notices.any(|notice| notice.text.contains("will lock each other in"))
+        };
+        look(&mut game);
+        assert!(warns(&game), "{:?}", game.notices);
+        // It stays for as long as nothing is done, however long the others are shown.
+        for _ in 0..30 {
+            game.pass(1.0);
+        }
+        assert!(warns(&game), "{:?}", game.notices);
+        let (jam, _) = game.foreseen.clone().expect("it is known");
+        let cure = jam.cure.expect("something helps");
+        assert_eq!(game.chosen, Some(Chosen::Train(cure.train())));
+        assert!(game.give(match cure {
+            Cure::TurnBack(id) => Command::TurnBack(id),
+            Cure::Sell(id) => Command::SellTrain(id),
+        }));
+        look(&mut game);
+        assert!(!warns(&game), "{:?}", game.notices);
     }
 
     #[test]
