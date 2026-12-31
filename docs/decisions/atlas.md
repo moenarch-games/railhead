@@ -382,3 +382,42 @@ Readings of the owner's words that they have not confirmed; open to correction.
 - **Q56.i30** May the surveyor take its time? *Interim:* yes. All four remedies take about two seconds of reckoning a
   line on a desktop, up to five on a grown railway, done a bit in each frame while the game goes on; in the browser it
   was not measured. *Recommendation:* keep, and try fewer train counts if it is felt to be slow.
+- **Q57.i31** How far may what comes lie from what the surveyor says, if the company builds on? *Interim:* the panel
+  names a lower and an upper figure for each remedy, and no longer the same £2,000 for all. For passengers one more
+  trial has another line draw on the same towns; to the least and the most of the trials an allowance by cargo is
+  added: £2,000 below and £1,500 above for passengers, £1,000 and £2,000 for logs, £3,000 and £4,500 for ore, £1,500
+  and £1,000 for the rest, 1.7 times as much for a second track. The allowances were measured on the maps 741 to 880
+  and judged once on 881 to 960:
+
+  | Remedy | Cases | Held with £2,000 | Held now | From the lower to the upper figure |
+  | --- | --- | --- | --- | --- |
+  | Other or more trains | 23 | 17 | 16 | £3,800 |
+  | Loops | 114 | 96 | 101 | £4,700 |
+  | Second track | 115 | 75 | 105 | £9,600 |
+  | Cut-off | 24 | 17 | 19 | £4,800 |
+
+  With £2,000 the figures were £4,000 apart. The margin holds in about nine cases of ten for loops and second tracks,
+  and not for cut-offs and trains. Of the seven misses with trains four lay less than £500 outside. Over all maps
+  looked at it held for trains in 53 of 60 cases and for cut-offs in 58 of 68. What makes the outcome stray is not
+  which lines the company lays but that they share a place with the one that was bettered: another line to a town
+  takes passengers from it, a line that carries on what a mill makes adds to it. *Recommendation:* keep. It takes up
+  the wider margin that Q51.i30 recommends. A wider allowance for trains and cut-offs would have to be judged on maps
+  from 1041.
+- **Q58.i31** What do "steady", "it varies" and "a gamble" mean? *Interim:* they go by the lower figure. Steady: it is
+  at least half of what is said. It varies: it is something. A gamble: it may be nothing. On the maps 881 to 960
+  "steady" was said 71 times and at least half came in 64; "it varies" 63 times and something came in 62; "a gamble"
+  142 times, and nothing came in 22 and less than half in 39. Before, "steady" was said of 243 of the 276, and in 17
+  of those nothing came. *Recommendation:* keep. That half of all is now a gamble is true of small gains: they are
+  £2,200 a month in the mean, less than one more line to the same town may take.
+- **Q59.i31** Is the margin for ore too wide to be of use? *Interim:* it stays. An ore line gains where another line
+  brings its works coal, by an amount the trials cannot tell beforehand, so £10,600 lie between the two figures; it held
+  in 49 of 50 cases. *Recommendation:* keep until the owner has played, then narrow it on fresh maps.
+- **Q60.i31** What becomes of old games whose trains will lock each other in? *Interim:* nothing is changed in them.
+  After loading, a copy of the game runs 30 months on. If trains lock in it, the game says which and when, and which one
+  to turn back or to sell so that the others get by; the copy has tried that, too. The word stays until something is
+  done. The three games known to lock (maps 718, 719 and 720) have the trap already shut when they are loaded: a
+  train too many stands at the platform the others need. No game is refused that opened before, and saves keep their
+  version. *Recommendation:* keep. To set it right unasked would turn or sell a train the player did not touch.
+- **Q61.i31** Should the game look ahead for locks all the time? *Interim:* no, only after loading and until what it
+  found is dealt with. It is a second of reckoning, spread over the frames; in games begun now a train that would lock
+  the others in is not sold (Q53.i30). *Recommendation:* keep, unless trains lock in a new game.
