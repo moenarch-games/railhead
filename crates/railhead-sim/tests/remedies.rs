@@ -7,7 +7,7 @@ use glam::DVec2;
 use railhead_sim::autoplay::{Hinge, MONTHS, Remedy, Style, add_train, double_line, signal_both};
 use railhead_sim::cargo::Wagon;
 use railhead_sim::command::{Command, StationSite};
-use railhead_sim::places::{Site, SiteKind};
+use railhead_sim::places::{Building, Site, SiteKind};
 use railhead_sim::replay::{Record, Session};
 use railhead_sim::scenario::Scenario;
 use railhead_sim::survey::{POUND, Refusal};
@@ -401,6 +401,10 @@ fn what_a_remedy_was_said_to_bring_is_what_it_brings() {
 fn what_another_line_to_its_towns_would_take_is_said() {
     let town = |x: f64, y: f64| Site {
         people: 2_000,
+        houses: vec![Building {
+            at: DVec2::new(x, y),
+            facing: DVec2::Y,
+        }],
         ..site(SiteKind::Town, x, y)
     };
     let sites = vec![town(-1000.0, 90.0), town(1000.0, 90.0), town(1000.0, 900.0)];
