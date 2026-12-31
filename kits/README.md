@@ -7,6 +7,7 @@ Everything Railhead draws from Blender is made here, and only Railhead uses it.
 | [`railway`](railway.md) | trains, track, signals, stations, bridges, tunnels, works, towns | `railway.ts` |
 | [`railway-country`](railway-country.md) | woods, hedges, ground, crops and what stands on a farm | `railway-country.ts` |
 | [`railway-people`](railway-people.md) | people, their movements, animals, carts and luggage | `railway-people.ts` |
+| [`railhead-sounds`](railhead-sounds.md) | whistles, hammers, coins and a bell: recordings, not from Blender | `railhead-sounds.ts` |
 
 The recipes are in `recipes/`, the finished models in `../assets/kits/<name>`. `scripts/pack-kits.sh` packs those into `target/` for the game. Nobody needs Blender to build or play it.
 

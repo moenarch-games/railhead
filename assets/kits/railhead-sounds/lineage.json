@@ -1,0 +1,327 @@
+{
+  "recipe": {
+    "source": "kits/railhead-sounds.ts",
+    "sha256": "4c23806f865aabd8acc0568ab33c849f3bd8599adfb3b68f90b0a7f5edb8d3c9"
+  },
+  "provenance": "CC0 catalog sources decoded with FFmpeg, then layered, trimmed, faded or looped, and normalised with the builtin PCM-16 operations",
+  "release": "railhead-sounds",
+  "tar": {
+    "sha256": "18f48fdcec776879e641f41ecc050326929d4cde5210b1320d41c9a7aa8d7e02",
+    "byteLength": 579072
+  },
+  "descriptor": {
+    "schemaVersion": 1,
+    "kind": "descriptor",
+    "mediaType": "application/json",
+    "sha256": "cdbfb5c1116ccba3f71f5cf06a1e432327ad00d3b7647218f7099ddb6eff69a3",
+    "byteLength": 19803,
+    "metadata": {}
+  },
+  "soundManifest": {
+    "schemaVersion": 1,
+    "kind": "descriptor",
+    "mediaType": "application/json",
+    "sha256": "fafa91a3920c65fbd0d57f248726f2a82ff209c7856431838a15943ea6559784",
+    "byteLength": 1928,
+    "metadata": {}
+  },
+  "clips": {
+    "sfx.train.depart.1": {
+      "schemaVersion": 1,
+      "kind": "audio",
+      "mediaType": "audio/wav",
+      "sha256": "c35c88a9692521fbc5f4d2969797bce68126d92390e59d67c87896f7e4a64abc",
+      "byteLength": 114704,
+      "metadata": {
+        "audio": {
+          "channelLayout": "mono",
+          "channels": 1,
+          "codec": "pcm-s16le",
+          "duration": {
+            "denominator": 44100,
+            "numerator": 57330
+          },
+          "frameCount": 57330,
+          "sampleRate": 44100,
+          "schemaVersion": 1
+        },
+        "provenance": {
+          "inputs": [
+            {
+              "port": "source",
+              "sha256": "85b6f5319e332b2c2f9e4dff49790a707cc2b9f3738a15c58d7902af5da1a374"
+            }
+          ],
+          "operation": {
+            "id": "audio.gain",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "sfx.train.depart.2": {
+      "schemaVersion": 1,
+      "kind": "audio",
+      "mediaType": "audio/wav",
+      "sha256": "437333cfd5af8fbd1ecb77117435baa753cdff3b3fa168ae8b59c4aed892b82c",
+      "byteLength": 114704,
+      "metadata": {
+        "audio": {
+          "channelLayout": "mono",
+          "channels": 1,
+          "codec": "pcm-s16le",
+          "duration": {
+            "denominator": 44100,
+            "numerator": 57330
+          },
+          "frameCount": 57330,
+          "sampleRate": 44100,
+          "schemaVersion": 1
+        },
+        "provenance": {
+          "inputs": [
+            {
+              "port": "source",
+              "sha256": "f11720271e7839dcd98d15c51dee222f48319a29344d6395d70401f1da76a5a8"
+            }
+          ],
+          "operation": {
+            "id": "audio.gain",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "sfx.trade.paid.1": {
+      "schemaVersion": 1,
+      "kind": "audio",
+      "mediaType": "audio/wav",
+      "sha256": "96ee6ddd17157df91826ebf1bb1ef0f5073bf83449ecc859dcfca64d3fc2606c",
+      "byteLength": 30134,
+      "metadata": {
+        "audio": {
+          "channelLayout": "mono",
+          "channels": 1,
+          "codec": "pcm-s16le",
+          "duration": {
+            "denominator": 44100,
+            "numerator": 15045
+          },
+          "frameCount": 15045,
+          "sampleRate": 44100,
+          "schemaVersion": 1
+        },
+        "provenance": {
+          "inputs": [
+            {
+              "port": "source",
+              "sha256": "e09c8093f457b9279911f31226c1279bd1f8d649d54ad4d7a1719f075145c30b"
+            }
+          ],
+          "operation": {
+            "id": "audio.gain",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "sfx.trade.paid.2": {
+      "schemaVersion": 1,
+      "kind": "audio",
+      "mediaType": "audio/wav",
+      "sha256": "c8898755c8645b6c9f0ed97106bae1aa2eed32deee5bfab91f75a16e2bc254dc",
+      "byteLength": 44144,
+      "metadata": {
+        "audio": {
+          "channelLayout": "mono",
+          "channels": 1,
+          "codec": "pcm-s16le",
+          "duration": {
+            "denominator": 44100,
+            "numerator": 22050
+          },
+          "frameCount": 22050,
+          "sampleRate": 44100,
+          "schemaVersion": 1
+        },
+        "provenance": {
+          "inputs": [
+            {
+              "port": "source",
+              "sha256": "823cb5d63ce9e84b43a26aceedc816d9e9e0d4d2c400484b9d96433335efc4e5"
+            }
+          ],
+          "operation": {
+            "id": "audio.gain",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "sfx.trade.paid.3": {
+      "schemaVersion": 1,
+      "kind": "audio",
+      "mediaType": "audio/wav",
+      "sha256": "b97bbae4b83e8d5740918a36d2174ae31c2c14e76a14d547228f8de814cc1cc4",
+      "byteLength": 39956,
+      "metadata": {
+        "audio": {
+          "channelLayout": "mono",
+          "channels": 1,
+          "codec": "pcm-s16le",
+          "duration": {
+            "denominator": 44100,
+            "numerator": 19956
+          },
+          "frameCount": 19956,
+          "sampleRate": 44100,
+          "schemaVersion": 1
+        },
+        "provenance": {
+          "inputs": [
+            {
+              "port": "source",
+              "sha256": "1de28963d8a410900ebe808fa6cf1e99bec9a47c081f7e6419f5d8f4a0475fb1"
+            }
+          ],
+          "operation": {
+            "id": "audio.gain",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "sfx.track.built.1": {
+      "schemaVersion": 1,
+      "kind": "audio",
+      "mediaType": "audio/wav",
+      "sha256": "4972aa6c70c18a8db03e778fb6dd7e590a26da994d9d38323ff911f504dd6c36",
+      "byteLength": 39734,
+      "metadata": {
+        "audio": {
+          "channelLayout": "mono",
+          "channels": 1,
+          "codec": "pcm-s16le",
+          "duration": {
+            "denominator": 44100,
+            "numerator": 19845
+          },
+          "frameCount": 19845,
+          "sampleRate": 44100,
+          "schemaVersion": 1
+        },
+        "provenance": {
+          "inputs": [
+            {
+              "port": "source",
+              "sha256": "fd98320561300fd4d8a5740a835a2dc9703b42e7108c7ce8eb0b4986646c7652"
+            }
+          ],
+          "operation": {
+            "id": "audio.gain",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "sfx.track.built.2": {
+      "schemaVersion": 1,
+      "kind": "audio",
+      "mediaType": "audio/wav",
+      "sha256": "958a9c342e357927cff7c1997b75aa7ec6530d0ee3208763022188fefb568cb0",
+      "byteLength": 39734,
+      "metadata": {
+        "audio": {
+          "channelLayout": "mono",
+          "channels": 1,
+          "codec": "pcm-s16le",
+          "duration": {
+            "denominator": 44100,
+            "numerator": 19845
+          },
+          "frameCount": 19845,
+          "sampleRate": 44100,
+          "schemaVersion": 1
+        },
+        "provenance": {
+          "inputs": [
+            {
+              "port": "source",
+              "sha256": "a567f58822fa3ed6ffd210fa3ea8ca73f5d4b59515ef83a91bbeef95e7ef0988"
+            }
+          ],
+          "operation": {
+            "id": "audio.gain",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "sfx.ui.refused.1": {
+      "schemaVersion": 1,
+      "kind": "audio",
+      "mediaType": "audio/wav",
+      "sha256": "01719ccef4598fd2a37ff2ef0cb7aecc5ca1993f4504b06effbdf86163251e92",
+      "byteLength": 12332,
+      "metadata": {
+        "audio": {
+          "channelLayout": "mono",
+          "channels": 1,
+          "codec": "pcm-s16le",
+          "duration": {
+            "denominator": 44100,
+            "numerator": 6144
+          },
+          "frameCount": 6144,
+          "sampleRate": 44100,
+          "schemaVersion": 1
+        },
+        "provenance": {
+          "inputs": [
+            {
+              "port": "source",
+              "sha256": "4801933b11e504e91d2dfd8e4506841b85924cdb0dceaef563d4cb08a2ace100"
+            }
+          ],
+          "operation": {
+            "id": "audio.gain",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "sfx.news.bell.1": {
+      "schemaVersion": 1,
+      "kind": "audio",
+      "mediaType": "audio/wav",
+      "sha256": "aac56943386bf7c52fdcfb88572751c88ea5643cfe3532d9da51c0c24b15e34e",
+      "byteLength": 103594,
+      "metadata": {
+        "audio": {
+          "channelLayout": "mono",
+          "channels": 1,
+          "codec": "pcm-s16le",
+          "duration": {
+            "denominator": 44100,
+            "numerator": 51775
+          },
+          "frameCount": 51775,
+          "sampleRate": 44100,
+          "schemaVersion": 1
+        },
+        "provenance": {
+          "inputs": [
+            {
+              "port": "source",
+              "sha256": "7a184712cc7a11f3f8e417dfd4cee98a0a2bf0ccaed0ffa4c1c96901e678420d"
+            }
+          ],
+          "operation": {
+            "id": "audio.gain",
+            "version": "1"
+          }
+        }
+      }
+    }
+  }
+}
