@@ -1,7 +1,8 @@
 //! Lets a scripted player for each charter play the seeds from the first to the second argument, and
 //! tells when its railway would have met each of the others, too: whether the charters ask for
 //! different railways, and whether one is easier than the others. The third argument is how many play
-//! at once. Every charter that could be drawn on a map is played, whether or not it is offered.
+//! at once; `told` after it tells of every game, and a plan's name has the player follow that one.
+//! Every charter that could be drawn on a map is played, whether or not it is offered.
 mod surveys;
 
 use railhead_sim::autoplay::{Manager, Plan};
@@ -70,7 +71,7 @@ struct Played {
 /// A seed and the charter played for, the charters of the map, and what came of it.
 type Game = ((u64, usize), (Vec<Charter>, Played));
 
-fn play(seed: u64, own: usize) -> Option<(Vec<Charter>, Played)> {
+fn play(seed: u64, own: usize, plan: Plan) -> Option<(Vec<Charter>, Played)> {
     let mut session = Session::new(seed, Scenario::FIRST_PAYING_LINE);
     let mut charters = vec![session.world.scenario.charter];
     charters.extend(
@@ -80,7 +81,7 @@ fn play(seed: u64, own: usize) -> Option<(Vec<Charter>, Played)> {
     );
     let charter = *charters.get(own)?;
     session.world.take_charter(charter);
-    let mut manager = Manager::default();
+    let mut manager = Manager::with(plan);
     manager.ways = Some(surveys::ways(&session, &Plan::ALLROUND));
     let mut tallies: Vec<Tally> = charters.iter().copied().map(Tally::of).collect();
     let mut met = vec![None; charters.len()];
@@ -132,7 +133,9 @@ fn main() {
         text.map_or(missing, |text| text.parse().expect("a number"))
     };
     let (first, last, threads) = (number(0, 1), number(1, 20), number(2, 4));
-    let is_told = arguments.len() > 3;
+    let is_told = arguments.iter().any(|word| word == "told");
+    let named = |plan: &Plan| arguments.iter().any(|word| word == plan.name);
+    let plan = Plan::ALL.into_iter().find(named).unwrap_or_default();
     let games: Vec<(u64, usize)> = (first..=last)
         .flat_map(|seed| (0..3).map(move |own| (seed, own)))
         .collect();
@@ -147,7 +150,7 @@ fn main() {
                         let Some(game) = games.get(index) else {
                             return played;
                         };
-                        played.extend(play(game.0, game.1).map(|one| (*game, one)));
+                        played.extend(play(game.0, game.1, plan).map(|one| (*game, one)));
                     }
                 })
             })

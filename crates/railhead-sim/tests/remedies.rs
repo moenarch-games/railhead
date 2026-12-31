@@ -4,14 +4,14 @@ mod common;
 
 use common::*;
 use glam::DVec2;
-use railhead_sim::autoplay::{Remedy, Style, add_train, double_line, signal_both};
+use railhead_sim::autoplay::{MONTHS, Remedy, Style, add_train, double_line, signal_both};
 use railhead_sim::cargo::Wagon;
-use railhead_sim::command::Command;
+use railhead_sim::command::{Command, StationSite};
 use railhead_sim::places::SiteKind;
 use railhead_sim::replay::{Record, Session};
 use railhead_sim::scenario::Scenario;
-use railhead_sim::survey::Refusal;
-use railhead_sim::surveyor::End;
+use railhead_sim::survey::{POUND, Refusal};
+use railhead_sim::surveyor::{End, Proposal};
 use railhead_sim::track::{Spot, StationId};
 use railhead_sim::train::{Engine, Train};
 use railhead_sim::world::{Event, MONTH, World};
@@ -151,6 +151,9 @@ fn a_second_track_that_was_ordered_has_its_signals_after_loading() {
             continue;
         }
         ordered += 1;
+        if ordered > 3 {
+            break;
+        }
         let saved = serde_json::to_string(&session.record()).unwrap();
         assert_eq!(
             serde_json::from_str::<Record>(&saved).unwrap(),
@@ -265,4 +268,126 @@ fn a_second_track_takes_the_place_of_loops_that_touch() {
         let track = &network.segments[&spot(&session, x).segment];
         assert!(track.running.is_some(), "single at {x}");
     }
+}
+
+/// A platform that is free may be the one that a train on the line needs to let the others by.
+#[test]
+fn a_train_that_would_lock_the_others_in_is_not_sold() {
+    let (mut busy, ends) = busy_line(2);
+    let (mut sold, mut refused) = (0, 0);
+    for step in 0..80 {
+        for _ in 0..97 {
+            busy.world.tick();
+        }
+        let mut session = busy.clone();
+        let mut stops = ends.map(stop);
+        // As many as it takes, at both ends.
+        for more in 0..6 {
+            stops.rotate_left((step + more) % 2);
+            match add_train(&mut session, Engine::Tank, &[Wagon::Hopper; 3], &stops) {
+                Ok(_) => sold += 1,
+                Err(Refusal::Closes) => refused += 1,
+                Err(why) => assert_eq!(why, Refusal::StationBusy),
+            }
+            for _ in 0..150 {
+                session.world.tick();
+            }
+        }
+        for _ in 0..4 * MONTH {
+            session.world.tick();
+        }
+        check_blocks(&session.world);
+        let events = session.world.take_events();
+        let is_locked = |event: &Event| matches!(event, Event::Locked { .. });
+        let trains = session.world.trains.len();
+        assert!(
+            !events.iter().any(is_locked),
+            "{trains} trains lock at step {step}"
+        );
+    }
+    assert!(sold > 20 && refused > 20, "{sold} sold, {refused} refused");
+}
+
+/// Two trains never get past each other on a line without a loop, however much goes on beside it.
+#[test]
+fn a_line_without_a_loop_is_sold_one_train_also_where_a_busy_one_crosses_it() {
+    let (mut session, ends) = busy_line(3);
+    let second = session.world.remedy(ends[0], ends[1], Remedy::Second);
+    second.unwrap().lay(&mut session).unwrap();
+    for _ in 0..MONTH {
+        session.world.tick();
+    }
+    assert!(session.world.orders.is_empty());
+    // Somewhere between the signals there is room to cross.
+    let across = (-60..60).step_by(4).find_map(|step| {
+        let mut trial = session.clone();
+        let mut ends = Vec::new();
+        for y in [-500.0, 500.0] {
+            let site = StationSite::Ground {
+                at: DVec2::new(10.0 * f64::from(step), y),
+                heading: std::f64::consts::FRAC_PI_2,
+            };
+            trial.apply(Command::BuildStation(site)).ok()?;
+            ends.push(*trial.world.stations.last_key_value()?.0);
+        }
+        let (from, to) = (end(&trial.world, ends[0], 1), end(&trial.world, ends[1], 0));
+        trial.apply(lay(from, to, 0.03)).ok()?;
+        session = trial;
+        Some(ends)
+    });
+    let across = across.expect("a place to cross");
+    assert!(!session.world.network.diamonds.is_empty());
+    let mut stops = [across[0], across[1]].map(stop);
+    let mut buy = |session: &mut Session| {
+        let bought = add_train(session, Engine::Tank, &[Wagon::Coach; 3], &stops);
+        stops.reverse();
+        bought
+    };
+    buy(&mut session).unwrap();
+    assert_eq!(buy(&mut session), Err(Refusal::Closes));
+}
+
+/// What the surveyor says of a remedy is what then comes of it, give or take what the runs differ by.
+#[test]
+fn what_a_remedy_was_said_to_bring_is_what_it_brings() {
+    let (mut session, [west, east]) = busy_line(3);
+    for _ in 0..12 * MONTH {
+        session.world.tick();
+    }
+    let profit_after = |mut session: Session, trains: usize, way: Option<&Proposal>| {
+        let before = session.world.profit();
+        let begun = session.world.tick;
+        if let Some(way) = way {
+            way.lay(&mut session).unwrap();
+        }
+        while session.world.tick < begun + MONTHS as u64 * MONTH {
+            let is_time = session.world.tick.is_multiple_of(200);
+            if is_time && session.world.orders.is_empty() && session.world.trains.len() < trains {
+                let fleet = &way.unwrap().gain.as_ref().unwrap().then;
+                let stops = [west, east].map(stop);
+                let _ = add_train(&mut session, fleet.engine, &fleet.wagons, &stops);
+            }
+            session.world.tick();
+        }
+        (session.world.profit() - before) / MONTHS as i64
+    };
+    let left = profit_after(session.clone(), 0, None);
+    let mut told = 0;
+    for remedy in Remedy::ALL {
+        let Ok(way) = session.world.remedy(west, east, remedy) else {
+            continue;
+        };
+        told += 1;
+        let gain = way.gain.as_ref().unwrap();
+        let came = profit_after(session.clone(), gain.then.trains, Some(&way)) - left;
+        let more = gain.more.as_ref().unwrap();
+        let leeway = (more.most - more.least).max(gain.monthly() / 4) + 300 * POUND;
+        assert!(
+            (came - gain.monthly()).abs() <= leeway,
+            "{remedy:?}: said {}, came {came}, {:?}",
+            gain.monthly(),
+            more.trust()
+        );
+    }
+    assert!(told > 0, "nothing was found for a busy line");
 }

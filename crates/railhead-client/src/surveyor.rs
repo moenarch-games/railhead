@@ -4,12 +4,12 @@
 use std::time::Duration;
 
 use glam::DVec2;
-use railhead_sim::autoplay::{Aid, Gain, Remedy, Style};
+use railhead_sim::autoplay::{Aid, Gain, MONTHS, More, Ran, Remedy, Style, Trust};
 use railhead_sim::cargo::Cargo;
 use railhead_sim::errand::Errand;
 use railhead_sim::forecast;
-use railhead_sim::survey::{Money, Refusal};
-use railhead_sim::surveyor::{End, Found, Service};
+use railhead_sim::survey::{Money, POUND, Refusal};
+use railhead_sim::surveyor::{End, Found, Proposal, Service};
 use railhead_sim::track::Segment;
 use railhead_sim::train::Engine;
 use railhead_sim::world::{REACH, World};
@@ -29,8 +29,9 @@ const STYLES: [Style; 3] = [Style::ROUND, Style::OVER, Style::THROUGH];
 const NEAR: f64 = 260.0;
 /// The same for a station.
 const HERE: f64 = 90.0;
-/// After how many months a price is not soon paid back.
-const LATE: f64 = 30.0;
+/// How far a month is off in the mean if the company builds other lines meanwhile, as measured on
+/// forty maps (`--example remedies`).
+const ASTRAY: Money = 2_000 * POUND;
 const LABELS: f32 = 104.0;
 const COLUMN: f32 = 112.0;
 const LINE: f32 = 21.0;
@@ -43,9 +44,14 @@ const SHIFT: [Duration; 2] = [Duration::from_millis(8), Duration::from_millis(50
 #[derive(Debug)]
 pub struct Enquiry {
     pub ends: [End; 2],
+    /// The railway when it was asked: everything is worked out for that one, while time goes on.
+    asked: Box<World>,
     /// The line there is, where the two are joined already.
     now: Option<(forecast::Course, Option<Service>)>,
     ways: Vec<Way>,
+    /// How the company fares if it leaves the line as it is, once that is known.
+    left: Option<Ran>,
+    leaving: Option<Errand<Ran>>,
     /// The way that is being surveyed.
     work: Option<Errand<Found>>,
 }
@@ -66,8 +72,11 @@ impl Enquiry {
         };
         Self {
             ends,
+            asked: Box::new(world.clone()),
             now,
             ways: Vec::new(),
+            left: None,
+            leaving: None,
             work: None,
         }
     }
@@ -82,16 +91,23 @@ impl Enquiry {
     }
 
     /// Does the next bit of the survey.
-    fn go_on(&mut self, world: &World) {
+    fn go_on(&mut self) {
         if self.is_done() {
+            return;
+        }
+        let world = &self.asked;
+        // What each remedy is held against comes first.
+        if self.now.is_some() && self.left.is_none() {
+            let asked = self.leaving.get_or_insert_with(|| world.leaving());
+            self.left = asked.go_on();
             return;
         }
         let next = self.ways.len();
         let work = self
             .work
-            .get_or_insert_with(|| match (&self.now, self.ends) {
-                (Some(_), [End::Station(from), End::Station(to)]) => {
-                    world.remedying(from, to, Remedy::ALL[next])
+            .get_or_insert_with(|| match (&self.left, self.ends) {
+                (Some(left), [End::Station(from), End::Station(to)]) => {
+                    world.remedying(from, to, Remedy::ALL[next], left)
                 }
                 _ => world.proposing(self.ends, STYLES[next]),
             });
@@ -109,16 +125,16 @@ impl Enquiry {
 
     /// Surveys all of it in one go.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn finish(&mut self, world: &World) {
+    pub fn finish(&mut self) {
         while !self.is_done() {
-            self.go_on(world);
+            self.go_on();
         }
     }
 
     /// Whether there is a line to propose.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn finds_a_way(mut self, world: &World) -> bool {
-        self.finish(world);
+    pub fn finds_a_way(mut self) -> bool {
+        self.finish();
         self.now.is_none() && self.ways.iter().any(|way| way.found.is_ok())
     }
 
@@ -206,7 +222,7 @@ impl Game {
         let shift = Duration::from_secs_f64(0.5 * seconds.clamp(0.0, 1.0));
         let shift = shift.clamp(SHIFT[0], SHIFT[1]);
         while !enquiry.is_done() && begun.elapsed() < shift {
-            enquiry.go_on(&self.session.world);
+            enquiry.go_on();
         }
         self.enquiry = Some(enquiry);
     }
@@ -268,6 +284,8 @@ struct Column<'a> {
     bridged: f64,
     service: Option<&'a Service>,
     gain: Option<&'a Gain>,
+    /// What it brings a month.
+    brings: Option<Money>,
 }
 
 impl<'a> Column<'a> {
@@ -282,14 +300,28 @@ impl<'a> Column<'a> {
             bridged: 0.0,
             service,
             gain: None,
+            brings: service.map(|service| service.fleet.monthly),
         }
+    }
+}
+
+/// Money in thousands of pounds.
+fn short(money: Money) -> String {
+    let thousands = money as f64 / POUND as f64 / 1_000.0;
+    if thousands < 0.0 {
+        format!("-£{:.1}k", -thousands)
+    } else {
+        format!("£{thousands:.1}k")
     }
 }
 
 /// What only something done to a line that is there has to tell.
 const TRAINS: &str = "And for trains";
-const MORE: &str = "More than now";
+const MORE: &str = "More a month";
+const RANGE: &str = "In 3 trials";
+const TRUST: &str = "How steady";
 const REPAID: &str = "Paid back in";
+const AHEAD: &str = "After 30 months";
 
 fn rows(columns: &[Option<Column>]) -> Vec<Row> {
     let row = |label, cell: &dyn Fn(&Column) -> Option<(String, u32)>| {
@@ -345,22 +377,40 @@ fn rows(columns: &[Option<Column>]) -> Vec<Row> {
             let name = fleet.engine.name().replace(" engine", "");
             plain(format!("{} {name}, {}", fleet.trains, fleet.wagons.len()))
         }),
-        row("Brings a month", &|c| {
-            Some((pounds(c.service?.fleet.monthly), GREEN))
-        }),
+        row("Brings a month", &|c| Some((pounds(c.brings?), GREEN))),
         row(MORE, &|c| {
             let more = c.gain?.monthly();
             Some((pounds(more), if more > 0 { GREEN } else { RED }))
+        }),
+        row(RANGE, &|c| {
+            let more = c.gain?.more.as_ref()?;
+            Some((
+                format!("{} to {}", short(more.least), short(more.most)),
+                FADED,
+            ))
+        }),
+        row(TRUST, &|c| {
+            Some(match c.gain?.more.as_ref()?.trust() {
+                Trust::Close => ("Steady".into(), GREEN),
+                Trust::Rough => ("It varies".into(), BRASS),
+                Trust::Loose => ("A gamble".into(), RED),
+            })
         }),
         row(REPAID, &|c| {
             let months = c.gain?.months(c.price?)?;
             let color = if months < 36.0 { GREEN } else { BRASS };
             Some((format!("{:.0} months", months.max(0.0)), color))
         }),
+        row(AHEAD, &|c| {
+            let ahead = c.gain?.ahead(c.price?);
+            Some((pounds(ahead), if ahead > 0 { GREEN } else { RED }))
+        }),
     ];
     if !columns.iter().flatten().any(|column| column.gain.is_some()) {
-        rows.retain(|row| ![TRAINS, MORE, REPAID].contains(&row.label));
+        rows.retain(|row| ![TRAINS, MORE, RANGE, TRUST, REPAID, AHEAD].contains(&row.label));
     }
+    // What none of them has takes no room.
+    rows.retain(|row| row.cells.iter().any(|(text, _)| text != "-"));
     // Only a way that has something to do with the charter is held against it.
     let aids = |column: &Column| column.service.is_some_and(|service| service.aid.is_some());
     if !columns.iter().flatten().any(aids) {
@@ -393,14 +443,22 @@ pub fn panel(ui: &mut Ui, game: &mut Game) {
     }
     for way in &enquiry.ways {
         names.push((way.name, way.color));
-        columns.push(way.found.as_ref().ok().map(|found| Column {
-            price: Some(found.price),
-            // Trains alone lay no track.
-            steepest: (!found.tracks.is_empty()).then_some(found.steepest),
-            bored: found.bored,
-            bridged: found.bridged,
-            gain: found.gain.as_ref(),
-            ..Column::of(&found.course, found.service.as_ref())
+        columns.push(way.found.as_ref().ok().map(|found| {
+            Column {
+                price: Some(found.price),
+                // Trains alone lay no track.
+                steepest: (!found.tracks.is_empty()).then_some(found.steepest),
+                bored: found.bored,
+                bridged: found.bridged,
+                gain: found.gain.as_ref(),
+                // Of a remedy it is told what it brings more, which was tried.
+                brings: found
+                    .service
+                    .as_ref()
+                    .filter(|_| found.gain.is_none())
+                    .map(|service| service.fleet.monthly),
+                ..Column::of(&found.course, found.service.as_ref())
+            }
         }));
     }
     let rows = rows(&columns);
@@ -480,27 +538,7 @@ fn notes(enquiry: &Enquiry) -> Vec<(String, u32)> {
     };
     let cargo = ways().find_map(|way| way.service.as_ref().map(|service| service.cargo));
     if enquiry.now.is_some() {
-        let best = ways()
-            .filter_map(|way| Some((way.gain.as_ref()?.months(way.price)?, way)))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        notes.push(match best {
-            None => (
-                "Leave it as it is: nothing done to it would bring more now.".into(),
-                FADED,
-            ),
-            Some((months, _)) if months > LATE => (
-                "Leaving it as it is may be best: nothing pays back soon.".into(),
-                BRASS,
-            ),
-            Some((_, way)) => (
-                format!(
-                    "Soonest paid back: {}. The line then suits {}.",
-                    way.name.to_lowercase(),
-                    way.gain.as_ref().map_or(String::new(), suits)
-                ),
-                GREEN,
-            ),
-        });
+        notes.extend(advice(&ways().collect::<Vec<_>>()));
         // A cut-off is laid for its climbs, and that is not in the table.
         let saves = ways().find_map(|way| Some((way.savings.as_ref()?, way.price)));
         notes.extend(saves.map(|(savings, price)| saved(savings, price)));
@@ -527,6 +565,49 @@ fn notes(enquiry: &Enquiry) -> Vec<(String, u32)> {
         let name = cargo.name().to_lowercase();
         notes.push((format!("Reckoned for {name}, {load}."), FADED));
     }
+    notes
+}
+
+/// Which remedy is worth it, and how far that is to be believed.
+fn advice(ways: &[&Proposal]) -> Vec<(String, u32)> {
+    let gains = ways
+        .iter()
+        .filter_map(|way| Some((way.gain.as_ref()?, *way)));
+    let most = gains.max_by_key(|(gain, way)| gain.ahead(way.price));
+    let Some((gain, way)) = most else {
+        let text = "Leave it as it is: nothing done to it would bring more now.";
+        return vec![(text.into(), FADED)];
+    };
+    let ahead = gain.ahead(way.price);
+    let name = match way.name {
+        name if name == Remedy::Second.name() => "second track".into(),
+        name => name.to_lowercase(),
+    };
+    let mut notes = vec![if ahead > 0 {
+        let ahead = pounds(ahead);
+        (
+            format!(
+                "Best after {MONTHS} months: {name}, {ahead} ahead with {}.",
+                suits(gain)
+            ),
+            GREEN,
+        )
+    } else {
+        let text =
+            format!("Leaving it as it is may be best: nothing pays back in {MONTHS} months.");
+        (text, BRASS)
+    }];
+    if gain.more.as_ref().map(More::trust) == Some(Trust::Loose) {
+        let text = format!(
+            "Do not count on {name}: it hangs on which trains meet, and the trials came out far apart."
+        );
+        notes.push((text, RED));
+    }
+    let text = format!(
+        "Tried on paper, your railway as it is. If you build on, a month may bring {} more or less.",
+        pounds(ASTRAY)
+    );
+    notes.push((text, FADED));
     notes
 }
 

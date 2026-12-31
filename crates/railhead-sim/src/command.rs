@@ -258,10 +258,11 @@ impl World {
                 engine,
                 wagons,
             } => {
-                let station = self.stations.get(station).ok_or(Refusal::UnknownStation)?;
+                let at = self.stations.get(station).ok_or(Refusal::UnknownStation)?;
                 check_wagons(wagons)?;
-                if self.free_platform(station).is_none() {
-                    return Err(Refusal::StationBusy);
+                let platform = self.free_platform(at).ok_or(Refusal::StationBusy)?;
+                if self.is_closed_by(*station, platform, wagons.len()) {
+                    return Err(Refusal::Closes);
                 }
                 return Ok(priced(price_of(*engine, wagons)));
             }

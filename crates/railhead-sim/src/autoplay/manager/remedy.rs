@@ -5,6 +5,7 @@
 
 use glam::DVec2;
 
+use super::trial::{self, Deed, More, Ran};
 use super::{
     Fleet, HORIZON, MORE, Plan, Trade, aid, fit, may_grow, monthly, prize, reckon_running, room_for,
 };
@@ -24,7 +25,7 @@ use crate::tunnel::Tunnel;
 use crate::world::World;
 
 /// More than any of it costs, so that it can be tried.
-const PLENTY: Money = 1_000_000 * POUND;
+pub(super) const PLENTY: Money = 1_000_000 * POUND;
 
 /// What can be done about a line that is there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,24 +64,46 @@ pub struct Gain {
     /// The passing places the line then has, and whether it is double.
     pub loops: usize,
     pub is_double: bool,
+    /// What came of it when it was tried on paper. Until then it is only reckoned.
+    pub more: Option<More>,
+    /// What a unit more for the charter is worth, in pounds.
+    pub(super) prized: f64,
 }
 
 impl Gain {
-    /// What the line brings a month more than now.
+    /// What the company makes a month more than now.
     #[must_use]
     pub fn monthly(&self) -> Money {
-        self.then.monthly - self.now.monthly
+        let reckoned = || self.then.monthly - self.now.monthly;
+        self.more.as_ref().map_or_else(reckoned, More::monthly)
     }
 
     /// The months in which that pays for track of `price` and for the trains, if it ever does.
     #[must_use]
     pub fn months(&self, price: Money) -> Option<f64> {
-        (self.monthly() > 0).then(|| (price + self.trains) as f64 / self.monthly() as f64)
+        let price = price + self.trains;
+        match &self.more {
+            Some(more) => more.repays(price),
+            None => (self.monthly() > 0).then(|| price as f64 / self.monthly() as f64),
+        }
+    }
+
+    /// What the company has more after [`MONTHS`](trial::MONTHS) than without it, `price` paid.
+    #[must_use]
+    pub fn ahead(&self, price: Money) -> Money {
+        self.monthly() * trial::MONTHS as Money - price - self.trains
     }
 
     /// What is left of it after so many months, the charter's part included.
     pub(crate) fn worth(&self, price: Money, months: f64) -> f64 {
-        (self.then.worth() - self.now.worth()) as f64 * months - (price + self.trains) as f64
+        let price = (price + self.trains) as f64;
+        match &self.more {
+            Some(more) => {
+                let units = more.done * months / trial::MONTHS as f64;
+                more.over(months) + units * self.prized * POUND as f64 - price
+            }
+            None => (self.then.worth() - self.now.worth()) as f64 * months - price,
+        }
     }
 }
 
@@ -216,6 +239,8 @@ impl<'a> Running<'a> {
             trains: price(&then),
             loops: trade.loops,
             is_double: trade.is_double,
+            more: None,
+            prized: trade.prize.each,
             then,
         })
     }
@@ -366,24 +391,150 @@ impl<'a> Running<'a> {
     }
 }
 
+impl Running<'_> {
+    /// Runs the company on with what was found, to see what comes of it: with the trains it was
+    /// reckoned with, and with fewer or more of them and the engine and wagons there are.
+    pub(super) async fn try_out(&self, mut found: Proposal, left: &Ran) -> Found {
+        let gain = found.gain.take().ok_or(Refusal::NothingCarried)?;
+        let ids: Vec<TrainId> = self.trains.iter().map(|(id, _)| *id).collect();
+        let stops = &self.trains[0].1.route;
+        // Commands that change trains are given with those of each fleet.
+        let is_track = |command: &&Command| !matches!(command, Command::Refit { .. });
+        let track: Vec<Command> = found.commands.iter().filter(is_track).cloned().collect();
+        let deed = |fleet: Fleet| Deed {
+            commands: &track,
+            trains: &ids,
+            fleet,
+            stops,
+        };
+        let count = self.trains.len();
+        let least = count.max(1);
+        let most = if gain.is_double {
+            gain.then.trains.max(count + 1)
+        } else {
+            room_for(gain.loops).max(count) + 1
+        };
+        let (engine, wagons) = self.trains[0].1.make();
+        let is_same = (gain.then.engine, gain.then.wagons.as_slice()) == (engine, wagons);
+        let mut best: Option<(f64, Gain)> = None;
+        for make in [&gain.then, &gain.now] {
+            if is_same && best.is_some() {
+                break;
+            }
+            let mut worse = 0;
+            for trains in least..=most {
+                let fleet = Fleet {
+                    trains,
+                    ..make.clone()
+                };
+                if found.tracks.is_empty() && self.is_now(&fleet) {
+                    continue;
+                }
+                let more = trial::once(self.world, &deed(fleet.clone()), left).await;
+                let Some(more) = more else { continue };
+                let tried = Gain {
+                    trains: self.price_of(&fleet),
+                    more: Some(more),
+                    then: fleet,
+                    ..gain.clone()
+                };
+                let worth = tried.worth(found.price, HORIZON);
+                if best.as_ref().is_none_or(|(most, _)| worth > *most) {
+                    best = Some((worth, tried));
+                    worse = 0;
+                } else {
+                    worse += 1;
+                }
+                if worse > 1 {
+                    break;
+                }
+            }
+        }
+        let (_, mut gain) = best.ok_or(Refusal::NothingGained)?;
+        let fleet = gain.then.clone();
+        gain.more = trial::often(self.world, &deed(fleet.clone()), left).await;
+        // Refits are ordered with the track, the others are bought once there is room for them.
+        found.commands = track;
+        for (id, had) in &self.trains {
+            if had.make() != (fleet.engine, fleet.wagons.as_slice()) {
+                found.commands.push(Command::Refit {
+                    train: *id,
+                    engine: fleet.engine,
+                    wagons: fleet.wagons.clone(),
+                });
+                let price = refit_price(had, fleet.engine, &fleet.wagons);
+                found.price += price;
+                gain.trains -= price;
+            }
+        }
+        if let Some(service) = &mut found.service {
+            service.fleet = fleet;
+        }
+        found.gain = Some(gain);
+        Ok(found)
+    }
+
+    fn is_now(&self, fleet: &Fleet) -> bool {
+        let make = (fleet.engine, fleet.wagons.as_slice());
+        self.trains.len() == fleet.trains && self.trains.iter().all(|(_, t)| t.make() == make)
+    }
+
+    /// What it costs to get from the trains there are to `fleet`.
+    fn price_of(&self, fleet: &Fleet) -> Money {
+        let refit =
+            |(_, train): &(TrainId, &Train)| refit_price(train, fleet.engine, &fleet.wagons);
+        let refits: Money = self.trains.iter().map(refit).sum();
+        refits + fleet.each() * fleet.trains.saturating_sub(self.trains.len()) as Money
+    }
+}
+
 impl World {
-    /// Works out one thing that can be done about the line between two stations.
+    /// Works out one thing that can be done about the line between two stations, and tries on paper
+    /// what comes of it.
     ///
     /// # Errors
     ///
-    /// Why it cannot be done, or that the line would bring no more for it.
+    /// Why it cannot be done, or that the company would make no more for it.
     pub fn remedy(&self, from: StationId, to: StationId, remedy: Remedy) -> Found {
-        at_once(self.look_for_remedy(from, to, remedy, &Plan::ALLROUND)).and_then(gained)
+        at_once(async {
+            let left = trial::leave(self).await;
+            self.look_and_try(from, to, remedy, &left).await
+        })
     }
 
-    /// [`remedy`](Self::remedy), for the world as it is now, a bit at a time.
+    /// How the company fares if it is left as it is, a bit at a time: what every
+    /// [`remedying`](Self::remedying) is held against.
     #[must_use]
-    pub fn remedying(&self, from: StationId, to: StationId, remedy: Remedy) -> Errand<Found> {
+    pub fn leaving(&self) -> Errand<Ran> {
         let world = self.clone();
-        Errand::new(async move {
-            let found = world.look_for_remedy(from, to, remedy, &Plan::ALLROUND);
-            found.await.and_then(gained)
-        })
+        Errand::new(async move { trial::leave(&world).await })
+    }
+
+    /// [`remedy`](Self::remedy), for the world as it is now, a bit at a time. `left` is how that very
+    /// world fares if it is left alone.
+    #[must_use]
+    pub fn remedying(
+        &self,
+        from: StationId,
+        to: StationId,
+        remedy: Remedy,
+        left: &Ran,
+    ) -> Errand<Found> {
+        let (world, left) = (self.clone(), left.clone());
+        Errand::new(async move { world.look_and_try(from, to, remedy, &left).await })
+    }
+
+    async fn look_and_try(
+        &self,
+        from: StationId,
+        to: StationId,
+        remedy: Remedy,
+        left: &Ran,
+    ) -> Found {
+        let found = self.look_for_remedy(from, to, remedy, &Plan::ALLROUND);
+        let line = Running::between(self, from, to, &Plan::ALLROUND);
+        let line = line.ok_or(Refusal::NothingCarried)?;
+        line.try_out(found.await?, left).await.and_then(gained)
     }
 
     /// The same whether or not it brings anything, with what `plan` buys.
@@ -421,7 +572,7 @@ fn is_whole(gain: &Gain) -> Result<(), Refusal> {
 }
 
 fn gained(found: Proposal) -> Found {
-    let brings = |gain: &Gain| gain.then.worth() > gain.now.worth();
+    let brings = |gain: &Gain| gain.monthly() > 0;
     if found.gain.as_ref().is_some_and(brings) {
         Ok(found)
     } else {

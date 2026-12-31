@@ -135,7 +135,7 @@ fn clicks(session: &Session) -> (serde_json::Value, Session) {
             game.take_tool(Tool::Survey);
             clicks.iter().for_each(|at| point(&mut game, *at, true));
             let enquiry = game.enquiry.take()?;
-            let finds = enquiry.finds_a_way(&game.session.world);
+            let finds = enquiry.finds_a_way();
             finds.then(|| clicks.map(|at| at.to_array()))
         });
         game.take_tool(Tool::Look);
@@ -843,7 +843,7 @@ impl Stage {
                     self.game.ask_surveyor(a);
                     self.game.ask_surveyor(b);
                     if let Some(enquiry) = &mut self.game.enquiry {
-                        enquiry.finish(&self.game.session.world);
+                        enquiry.finish();
                     }
                 }
             }
@@ -868,7 +868,7 @@ impl Stage {
                     self.game.ask_surveyor(a);
                     self.game.ask_surveyor(b);
                     if let Some(enquiry) = &mut self.game.enquiry {
-                        enquiry.finish(&self.game.session.world);
+                        enquiry.finish();
                     }
                 }
             }
