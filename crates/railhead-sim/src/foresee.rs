@@ -19,10 +19,12 @@ const YEARS: u32 = 1_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Jam {
     pub trains: Vec<TrainId>,
-    /// After how many ticks.
-    pub after: u64,
-    /// What keeps them from it.
+    /// The tick at which they will.
+    pub at: u64,
+    /// What keeps them from it, once it is known.
     pub cure: Option<Cure>,
+    /// They and those they wait for.
+    around: Vec<TrainId>,
 }
 
 /// What is to be done about one train so that the others can go on.
@@ -42,7 +44,8 @@ impl Cure {
         }
     }
 
-    fn command(self) -> Command {
+    #[must_use]
+    pub fn command(self) -> Command {
         match self {
             Self::TurnBack(id) => Command::TurnBack(id),
             Self::Sell(id) => Command::SellTrain(id),
@@ -52,42 +55,42 @@ impl Cure {
 
 impl World {
     /// The next trains to lock each other in within [`MONTHS`] if the company is left as it is, a bit
-    /// at a time.
+    /// at a time. What helps them is another search: [`Self::curing`].
     #[must_use]
     pub fn foreseeing(&self) -> Errand<Option<Jam>> {
         let world = self.clone();
-        Errand::new(async move { world.foresee().await })
+        Errand::new(async move { world.next_jam(None, &[]).await })
     }
 
-    async fn foresee(&self) -> Option<Jam> {
-        let (jam, held_by) = self.next_jam(None, &[]).await?;
-        let Jam { trains, .. } = &jam;
-        let mut around = trains.clone();
-        around.extend(held_by.into_iter().filter(|id| !trains.contains(id)));
+    /// What is to be done so that the trains of `jam` do not lock.
+    #[must_use]
+    pub fn curing(&self, jam: &Jam) -> Errand<Option<Cure>> {
+        let (world, around) = (self.clone(), jam.around.clone());
+        Errand::new(async move { world.cure(&around).await })
+    }
+
+    async fn cure(&self, around: &[TrainId]) -> Option<Cure> {
         // To turn one back costs nothing. A train that can be sold here and now is told before others.
+        let there = || around.iter().filter(|id| self.trains.contains_key(id));
         let is_here = |id: &TrainId| self.trains[id].standing_at().is_some();
         let sells = |here: bool| {
-            let those = around.iter().filter(move |id| is_here(id) == here);
+            let those = there().filter(move |id| is_here(id) == here);
             those.map(|id| Cure::Sell(*id))
         };
-        let turns = around.iter().map(|id| Cure::TurnBack(*id));
+        let turns = there().map(|id| Cure::TurnBack(*id));
         let turns = turns.filter(|cure| self.plan(&cure.command()).is_ok());
         let cures: Vec<Cure> = turns.chain(sells(true)).chain(sells(false)).collect();
         for cure in cures {
             // Others that lock elsewhere are another matter.
-            if self.next_jam(Some(cure), &around).await.is_none() {
-                return Some(Jam {
-                    cure: Some(cure),
-                    ..jam
-                });
+            if self.next_jam(Some(cure), around).await.is_none() {
+                return Some(cure);
             }
         }
-        Some(jam)
+        None
     }
 
-    /// Runs on until trains lock, one of `whose` among them if it names any. With them those they
-    /// wait for.
-    async fn next_jam(&self, cure: Option<Cure>, whose: &[TrainId]) -> Option<(Jam, Vec<TrainId>)> {
+    /// Runs on until trains lock, one of `whose` among them if it names any.
+    async fn next_jam(&self, cure: Option<Cure>, whose: &[TrainId]) -> Option<Jam> {
         let mut world = self.clone();
         world.scenario.years = YEARS;
         world.cash = PLENTY;
@@ -106,14 +109,15 @@ impl World {
                 if !whose.is_empty() && !trains.iter().any(|id| whose.contains(id)) {
                     continue;
                 }
+                let mut around = trains.clone();
                 let holds = trains.iter().filter_map(|id| world.trains[id].hold?.by);
-                let held_by = holds.collect();
-                let jam = Jam {
+                around.extend(holds.filter(|id| !trains.contains(id)));
+                return Some(Jam {
                     trains,
-                    after: world.tick - self.tick,
+                    at: world.tick,
                     cure: None,
-                };
-                return Some((jam, held_by));
+                    around,
+                });
             }
         }
         None
