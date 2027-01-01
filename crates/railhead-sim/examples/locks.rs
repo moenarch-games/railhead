@@ -1,521 +1,525 @@
-//! MEASURING (first version): which command makes a lock certain.
+//! Lets the scripted player play the seeds from the first to the second argument for each charter,
+//! looks ahead as the page does, and tells what makes it certain that trains lock each other in, how
+//! often that is said before it happens, whether it happens if nobody listens, and whether what is
+//! advised helps. The third argument is how many play at once. After it: `follows` has the player do
+//! what is advised; `hands` does everything a hand could do to the railway of the 36th month, once each
+//! on a copy; `keep DIRECTORY` keeps the games as they are in the 48th month. `locks cost` reads such a
+//! game and tells how long a look ahead takes.
 mod surveys;
+
+use std::collections::BTreeMap;
+use std::time::Instant;
 
 use railhead_sim::autoplay::{Manager, Plan};
 use railhead_sim::charter::Kind;
 use railhead_sim::command::Command;
-use railhead_sim::foresee::{Cure, Jam};
-use railhead_sim::replay::Session;
+use railhead_sim::foresee::{Cure, Lookout};
+use railhead_sim::replay::{Record, Session};
 use railhead_sim::scenario::Scenario;
-use railhead_sim::track::TrainId;
+use railhead_sim::signal::SignalKind;
+use railhead_sim::survey::POUND;
+use railhead_sim::track::{SegmentId, Spot, TrainId};
+use railhead_sim::train::MAX_WAGONS;
 use railhead_sim::world::{Event, MONTH, World};
 
-fn done<T>(mut work: railhead_sim::errand::Errand<T>) -> T {
-    loop {
-        if let Some(found) = work.go_on() {
-            return found;
-        }
-    }
+/// How many ticks who listens takes to do what is advised: ten seconds.
+const HEEDS: u64 = 200;
+/// How long a lock may take to come if nobody listens, in months.
+const WAITS: u64 = 31;
+
+fn months(ticks: u64) -> f64 {
+    ticks as f64 / MONTH as f64
 }
 
-fn foresee(world: &World) -> Option<Jam> {
-    done(world.foreseeing())
+fn name(command: &Command) -> String {
+    let text = format!("{command:?}");
+    let end = text.find([' ', '(']).unwrap_or(text.len());
+    text[..end].into()
 }
 
-/// Lets time pass with nothing done but `cure`, after `later` ticks: the ticks until one of `whose` locks.
-fn left(
+fn numbers(trains: &[TrainId]) -> String {
+    let ids: Vec<String> = trains.iter().map(|id| id.0.to_string()).collect();
+    ids.join(",")
+}
+
+/// A look ahead to its end, as if no time passed meanwhile.
+fn looked(mut lookout: Lookout, world: &World) -> Lookout {
+    lookout.look(world);
+    while lookout.go_on(world) {}
+    lookout
+}
+
+/// Does what is advised after `later` ticks, as soon as it can be done, and nothing else: whether one
+/// of `whose` still locks afterwards, and the ticks until it was done.
+fn follow(
     world: &World,
     whose: &[TrainId],
-    cure: Option<(Cure, u64)>,
-    months: u64,
-) -> (Option<u64>, Option<u64>) {
+    cure: Option<&Cure>,
+    later: u64,
+) -> (bool, Option<u64>) {
     let mut world = world.clone();
-    world.scenario.years = 1000;
+    world.scenario.years = 1_000;
     world.take_events();
     let begun = world.tick;
-    let mut cured = None;
-    while world.tick < begun + months * MONTH {
+    let mut done = None;
+    while world.tick < begun + WAITS * MONTH {
         let gone = world.tick - begun;
-        if let Some((cure, later)) = cure
-            && cured.is_none()
-            && gone >= later
+        if let Some(cure) = cure.filter(|_| done.is_none() && gone >= later)
             && gone.is_multiple_of(10)
-            && world.apply(&cure.command()).is_ok()
+            && cure.is_due(&world)
         {
-            cured = Some(gone);
+            let commands = cure.commands();
+            if commands.iter().all(|command| world.apply(command).is_ok()) {
+                done = Some(gone);
+            }
         }
-        if world.cash < 0 {
-            world.cash = 10_000_000;
-        }
+        world.cash = world.cash.max(100_000 * POUND);
         world.tick();
-        for event in world.take_events() {
-            if let Event::Locked { trains } = event
-                && trains.iter().any(|id| whose.contains(id))
+        let is_over = done.is_some_and(|done| gone > done + MONTH / 4);
+        let awaits = cure.is_some_and(|cure| !is_over && matches!(cure, Cure::TurnBackThen(_)));
+        let locks = whose
+            .iter()
+            .any(|id| world.trains.get(id).is_some_and(|train| train.locked));
+        if locks && !awaits && (done.is_none() || is_over) {
+            return (true, done);
+        }
+    }
+    (false, done)
+}
+
+/// What a word is worth: whether the trains lock if nothing is done, and what the advice does.
+fn judge(world: &World, lookout: &Lookout) -> String {
+    let jam = lookout.jam().expect("there is one");
+    let cure = jam.cure.as_ref();
+    let (locks, _) = follow(world, &jam.trains, None, 0);
+    let mut text = format!("idle {}", if locks { "locks" } else { "goes" });
+    let Some(cure) = cure else {
+        return text + " cure None";
+    };
+    let about = format!("{cure:?}");
+    text += &format!(" cure {}", &about[..about.find('(').unwrap_or(about.len())]);
+    for later in [0, HEEDS, 1_200] {
+        let (locks, done) = follow(world, &jam.trains, Some(cure), later);
+        let what = match (locks, done) {
+            (_, None) => "never",
+            (true, _) => "locks",
+            (false, _) => "frees",
+        };
+        text += &format!(" after {later} {what}");
+    }
+    text
+}
+
+struct Player {
+    session: Session,
+    manager: Manager,
+    lookout: Lookout,
+    head: String,
+    /// The commands there were, those of the last time anything was done, and how it was before them.
+    count: usize,
+    last: Vec<Command>,
+    before: World,
+    /// The trains it was last told of, and when.
+    told: Option<(Vec<TrainId>, u64)>,
+    known: Option<u64>,
+    follows: bool,
+    out: Vec<String>,
+}
+
+impl Player {
+    fn say(&mut self, text: &str) {
+        let month = months(self.session.world.tick);
+        self.out.push(format!("{} {month:.1} {text}", self.head));
+    }
+
+    /// Notes what was done since, and looks ahead.
+    fn note(&mut self, before: World) {
+        let commands = self.session.record().commands;
+        if commands.len() > self.count {
+            let fresh = commands[self.count..]
+                .iter()
+                .map(|(_, command)| command.clone());
+            self.last = fresh.collect();
+            self.count = commands.len();
+            self.before = before;
+            self.lookout.look(&self.session.world);
+            self.known = None;
+        }
+    }
+
+    /// Which of the last commands made the lock certain.
+    fn cause(&self) -> String {
+        let mut world = self.before.clone();
+        for command in &self.last {
+            if world.apply(command).is_err() {
+                break;
+            }
+            if looked(Lookout::default(), &world).jam().is_some() {
+                return name(command);
+            }
+        }
+        "time".into()
+    }
+
+    /// Tells of what the look-out has found since.
+    fn listen(&mut self) {
+        if self.lookout.jam().is_some() && self.known.is_none() {
+            self.known = Some(self.session.world.tick);
+        }
+        if self.lookout.is_looking() {
+            return;
+        }
+        let known = self.known.take().unwrap_or(self.session.world.tick);
+        let Some(jam) = self.lookout.jam().cloned() else {
+            if self.told.take().is_some() {
+                let by: Vec<String> = self.last.iter().map(name).collect();
+                self.say(&format!("CLEARED by {}", by.join(",")));
+            }
+            return;
+        };
+        let is_known = self
+            .told
+            .as_ref()
+            .is_some_and(|(trains, _)| trains.iter().any(|id| jam.trains.contains(id)));
+        let world = &self.session.world;
+        if !is_known
+            && !jam
+                .trains
+                .iter()
+                .any(|id| world.trains.get(id).is_some_and(|t| t.locked))
+        {
+            let lead = months(jam.at.saturating_sub(known));
+            let text = format!(
+                "SAID {} in {lead:.2} by {} {}",
+                numbers(&jam.trains),
+                self.cause(),
+                judge(world, &self.lookout)
+            );
+            self.say(&text);
+        }
+        self.told = Some((jam.trains.clone(), jam.at));
+        if self.follows
+            && self.session.world.tick.is_multiple_of(HEEDS)
+            && let Some(cure) = jam.cure.filter(|cure| cure.is_due(&self.session.world))
+        {
+            let before = self.session.world.clone();
+            let commands = cure.commands();
+            if commands
+                .into_iter()
+                .all(|command| self.session.apply(command).is_ok())
             {
-                return (Some(world.tick - begun), cured);
+                if let Cure::Sell(id) = cure {
+                    self.manager.part_with(id);
+                }
+                self.say(&format!("FOLLOWED {cure:?}"));
+                self.note(before);
             }
         }
     }
-    (None, cured)
+
+    fn hear(&mut self, event: &Event) {
+        if let Event::Locked { trains } = event {
+            let known = self.lookout.jam();
+            let held_by =
+                |id: &TrainId| self.session.world.trains[id].hold.and_then(|hold| hold.by);
+            let is_told = known.is_some_and(|jam| {
+                let is_in = |id: &TrainId| jam.trains.contains(id);
+                trains
+                    .iter()
+                    .any(|id| is_in(id) || held_by(id).is_some_and(|by| is_in(&by)))
+            });
+            let word = if is_told { "told" } else { "UNTOLD" };
+            self.say(&format!("LOCKED {} {word}", numbers(trains)));
+        }
+        self.lookout.hear(&self.session.world, event);
+    }
 }
 
-/// What a WARN is worth: what comes if nothing is done, and what the advice does at once and later.
-fn judge(world: &World, jam: &Jam, out: &mut Vec<String>) {
-    let months = |ticks: Option<u64>| {
-        ticks.map_or("-".into(), |t| format!("{:.1}", t as f64 / MONTH as f64))
+fn play(seed: u64, own: usize, asks: &Asks) -> Vec<String> {
+    let mut session = Session::new(seed, Scenario::FIRST_PAYING_LINE);
+    let mut charters = vec![session.world.scenario.charter];
+    let drawn = Kind::ALL
+        .iter()
+        .filter_map(|kind| session.world.charter_of(*kind));
+    charters.extend(drawn);
+    let Some(charter) = charters.get(own).copied() else {
+        return Vec::new();
     };
-    let idle = left(world, &jam.trains, None, 31).0;
-    let begun = std::time::Instant::now();
-    let cure = done(world.curing(jam));
-    let took = begun.elapsed().as_secs_f64();
-    let mut text = format!(
-        "      IDLE {} CURE {cure:?} found in {took:.2}",
-        months(idle)
-    );
-    if let Some(cure) = cure {
-        for later in [0, 100, 400, 1200] {
-            let (locks, at) = left(world, &jam.trains, Some((cure, later)), 30);
-            text += &format!(" | {later}: done {} locks {}", months(at), months(locks));
+    session.world.take_charter(charter);
+    let mut manager = Manager::default();
+    manager.ways = Some(surveys::ways(&session, &Plan::ALLROUND));
+    let mut player = Player {
+        before: session.world.clone(),
+        session,
+        manager,
+        lookout: Lookout::default(),
+        head: format!("{seed} {own}"),
+        count: 0,
+        last: Vec::new(),
+        told: None,
+        known: None,
+        follows: asks.follows,
+        out: Vec::new(),
+    };
+    let mut met = None;
+    while player.session.world.outcome.is_playing() && player.session.world.months_left() > 0 {
+        if player.session.world.tick.is_multiple_of(200) {
+            let before = player.session.world.clone();
+            player.manager.manage(&mut player.session);
+            player.note(before);
+        }
+        // Less than a slow machine gets done at the highest speed.
+        for _ in 0..3 {
+            player.lookout.go_on(&player.session.world);
+        }
+        player.listen();
+        let world = &player.session.world;
+        if asks.hands && own == 0 && world.tick == 36 * MONTH {
+            let told = hands(world, &player.head);
+            player.out.extend(told);
+        }
+        if let Some(directory) = &asks.keep
+            && world.tick == 48 * MONTH
+        {
+            let text = serde_json::to_string(&player.session.record()).expect("plain data");
+            std::fs::write(format!("{directory}/{seed}-{own}.json"), text).expect("written");
+        }
+        player.session.world.tick();
+        let world = &player.session.world;
+        if met.is_none() && world.cash >= 0 && world.standing().is_met() {
+            met = Some(world.tick.div_ceil(MONTH));
+        }
+        for event in player.session.world.take_events() {
+            player.hear(&event);
         }
     }
-    // The newest of them, sold.
-    if let Some(newest) = jam.trains.iter().max() {
-        let (locks, at) = left(world, &jam.trains, Some((Cure::Sell(*newest), 400)), 30);
-        text += &format!(" | newest: done {} locks {}", months(at), months(locks));
-    }
-    out.push(text);
+    let kind = name_of(&charter);
+    player.say(&format!("GAME {kind} met {met:?}"));
+    player.out
 }
 
-/// Everything a player might do to a running railway, once each on a copy: how often that makes a lock
-/// certain that was not.
-fn fiddle(world: &World, head: &str, out: &mut Vec<String>) {
-    if world.trains.len() < 2 || foresee(world).is_some() {
-        return;
+fn name_of(charter: &railhead_sim::charter::Charter) -> String {
+    let text = format!("{charter:?}");
+    text[..text.find(' ').unwrap_or(text.len())].into()
+}
+
+/// A few of `list`, evenly spread.
+fn some<T>(list: Vec<T>, most: usize) -> Vec<T> {
+    let step = list.len().div_ceil(most).max(1);
+    list.into_iter().step_by(step).collect()
+}
+
+/// Everything a hand might do to a running railway, once each on a copy.
+fn hands(world: &World, head: &str) -> Vec<String> {
+    if looked(Lookout::default(), world).jam().is_some() {
+        return Vec::new();
     }
-    let mut deeds: Vec<(&str, Vec<Command>)> = Vec::new();
-    let some = |mut list: Vec<(&'static str, Vec<Command>)>, most: usize| {
-        let step = (list.len() / most).max(1);
-        let mut index = 0;
-        list.retain(|_| {
-            index += 1;
-            (index - 1) % step == 0
-        });
-        list.truncate(most);
-        list
-    };
     let network = &world.network;
-    let free: Vec<_> = network
+    let free = network
         .segments
         .iter()
-        .filter(|(_, s)| s.station.is_none())
-        .map(|(id, _)| *id)
-        .collect();
-    // Loops, and one of two tracks: with the piece gone every route still has its way.
-    let gone: Vec<_> = free
-        .iter()
-        .filter(|id| {
-            let mut after = world.clone();
-            after.apply(&Command::Remove(**id)).is_ok()
-                && after.trains.values().all(|train| {
-                    after
-                        .survey(&Command::SetRoute {
-                            train: *after
-                                .trains
-                                .iter()
-                                .find(|(_, t)| t.name == train.name)
-                                .unwrap()
-                                .0,
-                            stops: train.route.clone(),
-                        })
-                        .is_ok()
-                })
-        })
-        .map(|id| ("Remove a loop or second track", vec![Command::Remove(*id)]))
-        .collect();
-    deeds.extend(some(gone, 8));
-    let posts = network
-        .signals()
-        .map(|(post, _)| ("RemoveSignal", vec![Command::RemoveSignal(post)]))
-        .collect();
-    deeds.extend(some(posts, 6));
-    use railhead_sim::signal::SignalKind;
-    use railhead_sim::track::Spot;
-    for (label, every, kind) in [
-        ("PlaceSignal one", None, SignalKind::Block),
-        ("PlaceSignal row", Some(300.0), SignalKind::Block),
-        (
-            "PlaceSignal row, junction",
-            Some(300.0),
-            SignalKind::Junction,
-        ),
-    ] {
-        let list = free
-            .iter()
-            .filter(|id| network.segments[id].length() > 120.0)
-            .enumerate()
-            .map(|(index, id)| {
-                let at = Spot {
-                    segment: *id,
-                    along: network.segments[id].length() / 2.0,
-                };
-                (
-                    label,
-                    vec![Command::PlaceSignal {
-                        at,
-                        forward: index % 2 == 0,
-                        kind,
-                        every,
-                    }],
-                )
-            })
-            .collect();
-        deeds.extend(some(list, 5));
-    }
-    let middle = |id: &railhead_sim::track::SegmentId| Spot {
-        segment: *id,
-        along: network.segments[id].length() / 2.0,
+        .filter(|(_, track)| track.station.is_none());
+    let free: Vec<SegmentId> = free.map(|(id, _)| *id).collect();
+    let middle = |id: SegmentId| Spot {
+        segment: id,
+        along: network.segments[&id].length() / 2.0,
     };
-    for (index, label) in ["BuildLoop", "LaySecond", "LaySecond 600 m"]
-        .into_iter()
-        .enumerate()
-    {
-        let list = free
-            .iter()
-            .map(|id| {
-                let (at, left) = (middle(id), id.0 % 2 == 0);
-                (
-                    label,
-                    vec![match index {
-                        0 => Command::BuildLoop { at, left },
-                        1 => Command::LaySecond {
-                            at,
-                            left,
-                            reach: None,
-                            sign: Vec::new(),
-                        },
-                        _ => Command::LaySecond {
-                            at,
-                            left,
-                            reach: Some(600.0),
-                            sign: Vec::new(),
-                        },
-                    }],
-                )
+    let mut deeds: Vec<(&str, Vec<Command>)> = Vec::new();
+    // Loops, and one of two tracks: with the piece gone every route still has its way.
+    let keeps_ways = |id: &SegmentId| {
+        let mut after = world.clone();
+        after.apply(&Command::Remove(*id)).is_ok()
+            && after.trains.iter().all(|(id, train)| {
+                let stops = train.route.clone();
+                after
+                    .survey(&Command::SetRoute { train: *id, stops })
+                    .is_ok()
             })
-            .filter(|(_, c)| world.survey(&c[0]).is_ok())
-            .collect();
-        deeds.extend(some(list, 5));
-    }
-    for (id, train) in &world.trains {
-        let (engine, wagons) = train.make();
-        let kind = wagons[0];
-        if wagons.len() < 8 {
+    };
+    let spare = some(free.iter().copied().filter(keeps_ways).collect(), 8);
+    deeds.extend(spare.into_iter().map(|id| {
+        (
+            "take up a loop or a second track",
+            vec![Command::Remove(id)],
+        )
+    }));
+    let posts = some(network.signals().map(|(post, _)| post).collect(), 6);
+    deeds.extend(
+        posts
+            .into_iter()
+            .map(|post| ("take a signal away", vec![Command::RemoveSignal(post)])),
+    );
+    for id in some(free.clone(), 6) {
+        let at = middle(id);
+        let forward = id.0 % 2 == 0;
+        let signal = |every, kind| Command::PlaceSignal {
+            at,
+            forward,
+            kind,
+            every,
+        };
+        let left = forward;
+        deeds.extend([
+            ("place a signal", vec![signal(None, SignalKind::Block)]),
+            (
+                "place a row of signals",
+                vec![signal(Some(300.0), SignalKind::Junction)],
+            ),
+            ("lay a loop", vec![Command::BuildLoop { at, left }]),
+        ]);
+        for (label, reach) in [("double a line", None), ("double 600 m of it", Some(600.0))] {
+            let sign = Vec::new();
             deeds.push((
-                "Refit longer",
-                vec![Command::Refit {
-                    train: *id,
-                    engine,
-                    wagons: vec![kind; 8],
+                label,
+                vec![Command::LaySecond {
+                    at,
+                    left,
+                    reach,
+                    sign,
                 }],
             ));
         }
-        deeds.push((
-            "Refit shorter",
-            vec![Command::Refit {
-                train: *id,
-                engine,
-                wagons: vec![kind; 2],
-            }],
-        ));
-        let mut stops = train.route.clone();
-        stops.iter_mut().for_each(|stop| stop.full_load ^= true);
-        deeds.push((
-            "SetRoute full load changed",
-            vec![Command::SetRoute { train: *id, stops }],
-        ));
-        for (_, other) in &world.trains {
-            if other.route != train.route
-                && other
-                    .route
-                    .iter()
-                    .all(|a| train.route.iter().all(|b| a.station != b.station))
-            {
-                let deed = vec![Command::SetRoute {
-                    train: *id,
-                    stops: other.route.clone(),
-                }];
-                if world.survey(&deed[0]).is_ok() {
-                    deeds.push(("SetRoute of another line", deed));
-                    break;
-                }
-            }
-        }
-        deeds.push(("TurnBack", vec![Command::TurnBack(*id)]));
-        deeds.push(("SellTrain", vec![Command::SellTrain(*id)]));
-        deeds.push((
-            "SetRunning off",
-            vec![Command::SetRunning {
-                train: *id,
-                running: false,
-            }],
-        ));
-        if let Some(first) = train.route.first() {
+    }
+    for (id, train) in &world.trains {
+        let (train, (engine, wagons)) = (*id, train.make());
+        let route = &world.trains[id].route;
+        let refit = |count| Command::Refit {
+            train,
+            engine,
+            wagons: vec![wagons[0]; count],
+        };
+        deeds.extend([
+            ("make a train longer", vec![refit(MAX_WAGONS)]),
+            ("make a train shorter", vec![refit(2)]),
+            ("turn a train back", vec![Command::TurnBack(train)]),
+            ("sell a train", vec![Command::SellTrain(train)]),
+            (
+                "stop a train",
+                vec![Command::SetRunning {
+                    train,
+                    running: false,
+                }],
+            ),
+        ]);
+        let calls = |station| route.iter().any(|stop| stop.station == station);
+        let mut others = world.trains.values().map(|other| &other.route);
+        if let Some(other) = others.find(|other| !other.iter().any(|stop| calls(stop.station))) {
             deeds.push((
-                "BuyTrain like it",
-                vec![
-                    Command::BuyTrain {
-                        station: first.station,
-                        engine,
-                        wagons: wagons.to_vec(),
-                    },
-                    Command::SetRoute {
-                        train: TrainId(0),
-                        stops: train.route.clone(),
-                    },
-                ],
+                "send a train to another line",
+                vec![Command::SetRoute {
+                    train,
+                    stops: other.clone(),
+                }],
             ));
         }
+        if let Some(first) = route.first() {
+            let buy = Command::BuyTrain {
+                station: first.station,
+                engine,
+                wagons: wagons.to_vec(),
+            };
+            let goes = Command::SetRoute {
+                train: TrainId(0),
+                stops: route.clone(),
+            };
+            deeds.push(("buy a train", vec![buy, goes]));
+        }
     }
-    let mut counts: std::collections::BTreeMap<&str, [usize; 3]> = Default::default();
+    let mut counts: BTreeMap<&str, [usize; 2]> = BTreeMap::new();
+    let mut out = Vec::new();
     for (label, commands) in deeds {
+        let mut lookout = looked(Lookout::default(), world);
         let mut after = world.clone();
-        after.cash = 100_000_000_00;
-        let mut is_done = true;
-        for command in commands {
+        after.cash = 10_000_000 * POUND;
+        let is_done = commands.into_iter().all(|command| {
+            let newest = after.trains.last_key_value().map(|(id, _)| *id);
             let command = match command {
                 Command::SetRoute {
                     train: TrainId(0),
                     stops,
                 } => Command::SetRoute {
-                    train: *after.trains.last_key_value().unwrap().0,
+                    train: newest.expect("one was bought"),
                     stops,
                 },
                 other => other,
             };
-            is_done &= after.apply(&command).is_ok();
-            if !is_done {
-                break;
-            }
-        }
+            after.apply(&command).is_ok()
+        });
         let count = counts.entry(label).or_default();
         if !is_done {
-            count[2] += 1;
+            count[1] += 1;
             continue;
         }
         count[0] += 1;
-        if let Some(jam) = foresee(&after) {
-            count[1] += 1;
+        lookout = looked(lookout, &after);
+        if let Some(jam) = lookout.jam() {
+            let lead = months(jam.at - after.tick);
             out.push(format!(
-                "{head} FIDDLED {label}: {} after {:.1}",
-                jam.trains.len(),
-                (jam.at - after.tick) as f64 / MONTH as f64
+                "{head} HAND {label}: {} in {lead:.2} {}",
+                numbers(&jam.trains),
+                judge(&after, &lookout)
             ));
         }
     }
-    for (label, [done, locks, refused]) in counts {
+    for (label, [done, refused]) in counts {
         out.push(format!(
-            "{head} DEEDS {label}; done {done} locks {locks} refused {refused}"
+            "{head} HANDS {label}: done {done} refused {refused}"
         ));
     }
+    out
 }
 
-fn name(command: &Command) -> String {
-    let text = format!("{command:?}");
-    let end = text.find([' ', '(', '{']).unwrap_or(text.len());
-    text[..end].to_string()
-}
-
-fn show(jam: &Option<Jam>) -> String {
-    jam.as_ref().map_or("-".into(), |jam| {
-        let ids: Vec<String> = jam.trains.iter().map(|id| id.0.to_string()).collect();
-        let cure = match jam.cure {
-            Some(Cure::TurnBack(id)) => format!("turn {}", id.0),
-            Some(Cure::Sell(id)) => format!("sell {}", id.0),
-            None => "no cure".into(),
-        };
-        format!(
-            "[{}] at {:.2} {cure}",
-            ids.join(","),
-            jam.at as f64 / MONTH as f64
-        )
-    })
-}
-
-fn about(world: &World, id: TrainId) -> String {
-    let Some(train) = world.trains.get(&id) else {
-        return format!("{} gone", id.0);
-    };
-    let route: Vec<&str> = train
-        .route
-        .iter()
-        .map(|s| {
-            world
-                .stations
-                .get(&s.station)
-                .map_or("?", |s| s.name.as_str())
-        })
-        .collect();
-    format!(
-        "{}:{:?}x{} {} {:?} {:?}",
-        id.0,
-        train.engine,
-        train.wagons.len(),
-        route.join("-"),
-        train.standing_at().map(|s| s.0),
-        train.hold.map(|h| h.why)
-    )
-}
-
-fn play(seed: u64, own: usize, plan: Plan, fiddles: bool, out: &mut Vec<String>) {
-    let mut session = Session::new(seed, Scenario::FIRST_PAYING_LINE);
-    let mut charters = vec![session.world.scenario.charter];
-    charters.extend(
-        Kind::ALL
-            .iter()
-            .filter_map(|kind| session.world.charter_of(*kind)),
-    );
-    let Some(charter) = charters.get(own).copied() else {
-        return;
-    };
-    session.world.take_charter(charter);
-    let mut manager = Manager::with(plan);
-    manager.ways = Some(surveys::ways(&session, &Plan::ALLROUND));
-    let head = format!("{seed} {own} {}", plan.name);
-    let mut known: Option<Jam> = None;
-    let (mut groups, mut commands, mut spent, mut most) = (0, 0, 0.0, 0.0f64);
-    let (mut count, mut looked) = (0, 0);
-    while session.world.outcome.is_playing() && session.world.months_left() > 0 {
-        if session.world.tick.is_multiple_of(200) {
-            let before = session.clone();
-            manager.manage(&mut session);
-            let record = session.record().commands;
-            if record.len() > count {
-                let fresh = &record[count..];
-                count = record.len();
-                groups += 1;
-                commands += fresh.len();
-                let begun = std::time::Instant::now();
-                let now = foresee(&session.world);
-                looked = session.world.tick;
-                let took = begun.elapsed().as_secs_f64();
-                spent += took;
-                most = most.max(took);
-                let month = session.world.tick as f64 / MONTH as f64;
-                let names: Vec<String> = fresh.iter().map(|(_, c)| name(c)).collect();
-                match (&known, &now) {
-                    (None, Some(jam)) => {
-                        // Which of them did it.
-                        let mut world = before.world.clone();
-                        let mut cause = "?".to_string();
-                        for (_, command) in fresh {
-                            world.apply(command).expect("it was done");
-                            if foresee(&world).is_some() {
-                                cause = format!("{command:?}");
-                                cause.truncate(160);
-                                break;
-                            }
-                        }
-                        out.push(format!(
-                            "{head} WARN month {month:.1} {} by {} of {} | {cause}",
-                            show(&now),
-                            name_of(&cause),
-                            names.join(",")
-                        ));
-                        for id in &jam.trains {
-                            out.push(format!("      {}", about(&session.world, *id)));
-                        }
-                        out.push(format!("      {}", manager.describe()));
-                        judge(&session.world, jam, out);
-                    }
-                    (Some(_), None) => out.push(format!(
-                        "{head} GONE month {month:.1} by {}",
-                        names.join(",")
-                    )),
-                    (Some(was), Some(jam)) if was.trains != jam.trains => {
-                        out.push(format!(
-                            "{head} OTHER month {month:.1} {} by {}",
-                            show(&now),
-                            names.join(",")
-                        ));
-                    }
-                    _ => {}
-                }
-                known = now;
-            }
-        }
-        if known.is_none() && session.world.tick >= looked + 20 * MONTH {
-            known = foresee(&session.world);
-            looked = session.world.tick;
-            if let Some(jam) = &known {
-                out.push(format!(
-                    "{head} LATER month {:.1} {}",
-                    session.world.tick as f64 / MONTH as f64,
-                    show(&known)
-                ));
-                judge(&session.world, jam, out);
-            }
-        }
-        if fiddles && session.world.tick == 36 * MONTH {
-            fiddle(&session.world, &head, out);
-        }
-        session.world.tick();
-        let month = session.world.tick as f64 / MONTH as f64;
-        let mut has_locked = false;
-        for event in session.world.take_events() {
-            if let Event::Locked { trains } = event {
-                has_locked = true;
-                let is_told = known
-                    .as_ref()
-                    .is_some_and(|jam| trains.iter().any(|id| jam.trains.contains(id)));
-                out.push(format!(
-                    "{head} LOCKED month {month:.1} {:?} told {is_told}",
-                    trains.iter().map(|id| id.0).collect::<Vec<_>>()
-                ));
-            }
-        }
-        if has_locked {
-            let before = known.take();
-            known = foresee(&session.world);
-            looked = session.world.tick;
-            if known.is_some()
-                && known.as_ref().map(|jam| &jam.trains) != before.as_ref().map(|jam| &jam.trains)
-            {
-                out.push(format!("{head} NEXT month {month:.1} {}", show(&known)));
-            }
-        }
+/// How long a look ahead at the game read takes, and the longest bit of it.
+fn cost() {
+    let text = std::io::read_to_string(std::io::stdin()).expect("a game");
+    let record: Record = serde_json::from_str(&text).expect("a game");
+    let session = Session::resume(record).expect("of this version");
+    let world = &session.world;
+    let mut lookout = Lookout::default();
+    lookout.look(world);
+    let (mut all, mut most, mut bits) = (0.0, 0.0f64, 0);
+    let mut is_on = true;
+    while is_on {
+        let begun = Instant::now();
+        is_on = lookout.go_on(world);
+        let took = begun.elapsed().as_secs_f64() * 1_000.0;
+        (all, most, bits) = (all + took, most.max(took), bits + 1);
     }
-    out.push(format!("{head} GAME {:?} month {} groups {groups} commands {commands} looks {spent:.1}s most {most:.2}s", session.world.outcome, session.world.tick / MONTH));
+    let found = if lookout.jam().is_some() {
+        "locks"
+    } else {
+        "goes"
+    };
+    println!(
+        "{} trains {found} {all:.0} ms in {bits} bits, longest {most:.1} ms",
+        world.trains.len()
+    );
 }
 
-fn name_of(cause: &str) -> String {
-    let end = cause.find([' ', '(', '{']).unwrap_or(cause.len());
-    cause[..end].to_string()
+struct Asks {
+    follows: bool,
+    hands: bool,
+    keep: Option<String>,
 }
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().is_some_and(|word| word == "cost") {
+        return cost();
+    }
     let number = |index: usize, missing: u64| {
-        arguments
-            .get(index)
-            .map_or(missing, |t: &String| t.parse().expect("a number"))
+        let text = arguments.get(index);
+        text.map_or(missing, |text| text.parse().expect("a number"))
     };
     let (first, last, threads) = (number(0, 1), number(1, 20), number(2, 4));
-    let named = |plan: &Plan| arguments.iter().any(|word| word == plan.name);
-    let plans: Vec<Plan> = Plan::ALL.into_iter().filter(named).collect();
-    let plans = if plans.is_empty() {
-        vec![Plan::ALLROUND]
-    } else {
-        plans
+    let place = |word: &str| arguments.iter().position(|other| other == word);
+    let asks = Asks {
+        follows: place("follows").is_some(),
+        hands: place("hands").is_some(),
+        keep: place("keep").and_then(|index| arguments.get(index + 1).cloned()),
     };
-    let fiddles = arguments.iter().any(|word| word == "fiddles");
-    let games: Vec<(u64, usize, Plan)> = (first..=last)
+    let games: Vec<(u64, usize)> = (first..=last)
         .flat_map(|seed| (0..3).map(move |own| (seed, own)))
-        .flat_map(|(seed, own)| {
-            plans
-                .iter()
-                .map(move |plan| (seed, own, *plan))
-                .collect::<Vec<_>>()
-        })
         .collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -523,12 +527,12 @@ fn main() {
             scope.spawn(|| {
                 loop {
                     let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((seed, own, plan)) = games.get(index) else {
+                    let Some((seed, own)) = games.get(index) else {
                         return;
                     };
-                    let mut out = Vec::new();
-                    play(*seed, *own, *plan, fiddles && *own == 0, &mut out);
-                    println!("{}", out.join("\n"));
+                    for line in play(*seed, *own, &asks) {
+                        println!("{line}");
+                    }
                 }
             });
         }

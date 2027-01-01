@@ -9,6 +9,7 @@ use railhead_sim::cargo::Wagon;
 use railhead_sim::command::Command;
 use railhead_sim::foresee::{Cure, Jam, Lookout};
 use railhead_sim::replay::{Record, Session};
+use railhead_sim::signal::SignalKind;
 use railhead_sim::train::Engine;
 use railhead_sim::world::{Event, MONTH, World};
 
@@ -31,7 +32,8 @@ fn locks(session: &mut Session, months: u64) -> bool {
 }
 
 fn take(session: &mut Session, cure: Cure) {
-    while session.apply(cure.command()).is_err() {
+    let command = cure.commands().remove(0);
+    while !cure.is_due(&session.world) || session.apply(command.clone()).is_err() {
         session.world.tick();
     }
 }
@@ -55,8 +57,8 @@ fn an_old_game_that_would_lock_is_told_what_helps() {
     assert!(!locks(&mut helped, 12));
 }
 
-#[test]
-fn trains_whose_loop_is_taken_up_are_foreseen_to_lock() {
+/// A line with a loop in the middle and two trains that pass each other there.
+fn two_trains() -> Session {
     let mut session = chain(level());
     let ends = straight_line(&mut session);
     let near = session.world.network.nearest(DVec2::new(-300.0, 0.0), 3.0);
@@ -71,6 +73,17 @@ fn trains_whose_loop_is_taken_up_are_foreseen_to_lock() {
         }
         stops.reverse();
     }
+    session
+}
+
+fn look(lookout: &mut Lookout, world: &World) {
+    lookout.look(world);
+    while lookout.go_on(world) {}
+}
+
+#[test]
+fn trains_whose_loop_is_taken_up_are_foreseen_to_lock() {
+    let mut session = two_trains();
     assert_eq!(foresee(&session.world), None);
 
     let network = &session.world.network;
@@ -87,4 +100,82 @@ fn trains_whose_loop_is_taken_up_are_foreseen_to_lock() {
     assert!(matches!(cure, Cure::Sell(_)), "{cure:?}");
     take(&mut session, cure);
     assert!(!locks(&mut session, 12));
+}
+
+#[test]
+fn a_signal_that_closes_the_way_is_to_be_taken_away() {
+    let mut session = two_trains();
+    let mut lookout = Lookout::default();
+    look(&mut lookout, &session.world);
+    assert_eq!(lookout.jam(), None);
+
+    let near = session.world.network.nearest(DVec2::new(600.0, 0.0), 3.0);
+    session
+        .apply(Command::PlaceSignal {
+            at: near.expect("track there"),
+            forward: true,
+            kind: SignalKind::Block,
+            every: None,
+        })
+        .unwrap();
+    look(&mut lookout, &session.world);
+    let jam = lookout.jam().expect("one way is closed").clone();
+    let Some(Cure::Unsign(posts)) = &jam.cure else {
+        panic!("{jam:?}");
+    };
+    assert_eq!(posts.len(), 1);
+    take(&mut session, jam.cure.clone().unwrap());
+    look(&mut lookout, &session.world);
+    assert_eq!(lookout.jam(), None);
+    assert!(!locks(&mut session, 12));
+}
+
+/// Nobody listens: what was said stays said, and once the trains stand it is said what gets them out.
+#[test]
+fn no_lock_comes_without_a_word_and_what_helps_is_said_after_it_too() {
+    let mut session = two_trains();
+    let mut lookout = Lookout::default();
+    look(&mut lookout, &session.world);
+    let network = &session.world.network;
+    let beside = network.segments.iter().find(|(_, track)| {
+        let middle = track.path.at(track.length() / 2.0).0;
+        track.station.is_none() && middle.y.abs() > 5.0
+    });
+    let beside = *beside.expect("a loop").0;
+    while session.apply(Command::Remove(beside)).is_err() {
+        session.world.tick();
+    }
+    look(&mut lookout, &session.world);
+    let at = lookout.jam().expect("they cannot pass").at;
+    session.world.take_events();
+    loop {
+        session.world.tick();
+        lookout.go_on(&session.world);
+        let events = session.world.take_events();
+        if let Some(event) = events.iter().find(|e| matches!(e, Event::Locked { .. })) {
+            assert_eq!(session.world.tick, at, "when it was said they would");
+            lookout.hear(&session.world, event);
+            break;
+        }
+        assert!(session.world.tick < at);
+    }
+    while lookout.go_on(&session.world) {}
+    let jam = lookout.jam().expect("they are locked in").clone();
+    assert!(jam.trains.iter().any(|id| session.world.trains[id].locked));
+    take(&mut session, jam.cure.expect("something helps"));
+    assert!(!locks(&mut session, 12));
+}
+
+/// What was foreseen reaches so far; with nothing done it is looked on before that is over.
+#[test]
+fn it_looks_on_when_nothing_is_done() {
+    let mut session = two_trains();
+    let mut lookout = Lookout::default();
+    look(&mut lookout, &session.world);
+    for _ in 0..15 * MONTH {
+        assert!(!lookout.is_looking());
+        session.world.tick();
+    }
+    lookout.go_on(&session.world);
+    assert!(lookout.is_looking());
 }

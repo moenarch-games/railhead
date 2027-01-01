@@ -1,104 +1,158 @@
-//! Whether the trains there are will lock each other in if nobody does anything about it, found out by
-//! running a copy of the world on. No train that would close the line is sold any more, but games from
-//! before that have some, and one can still take up a loop.
+//! Whether the trains there are will lock each other in if nobody does anything about it, and what
+//! helps, found out by running copies of the world on. No train that closes the line at once is sold,
+//! but one more may also lock the others in after months, and so may signals, another route, a second
+//! track or a loop that is taken up: [`Lookout`] looks anew whenever something was done.
+
+use std::collections::BTreeSet;
 
 use crate::autoplay::MONTHS;
 use crate::command::Command;
 use crate::errand::{Errand, pause};
+use crate::signal::Post;
 use crate::survey::{Money, POUND};
 use crate::track::TrainId;
 use crate::world::{Event, MONTH, World};
 
 /// How many ticks pass between two pauses, and between two tries to sell a train.
 const LOOKS: u64 = 50;
+/// How long trains may take to come loose once something was done for them.
+const LOOSENS: u64 = MONTH / 4;
 /// What the company on paper can spend, and the years it has.
 const PLENTY: Money = 1_000_000 * POUND;
 const YEARS: u32 = 1_000;
 
-/// Trains that will lock each other in.
+/// Trains that will lock each other in, or have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Jam {
     pub trains: Vec<TrainId>,
-    /// The tick at which they will.
+    /// The tick at which they will, or at which they were found to have.
     pub at: u64,
-    /// What keeps them from it, once it is known.
+    /// What gets them out of it, once it is known.
     pub cure: Option<Cure>,
     /// They and those they wait for.
     around: Vec<TrainId>,
 }
 
-/// What is to be done about one train so that the others can go on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What is to be done so that the trains can go on.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cure {
-    /// It goes back to the station behind it.
+    /// Signals that were placed since all was well are taken away.
+    Unsign(Vec<Post>),
+    /// A train goes back to the station behind it.
     TurnBack(TrainId),
+    /// It does once they have locked each other in. That happens once, and not again.
+    TurnBackThen(TrainId),
     /// It is sold, at the station where it stands or the next it comes to.
     Sell(TrainId),
 }
 
 impl Cure {
+    /// The train it is about, if it is about one.
     #[must_use]
-    pub fn train(self) -> TrainId {
+    pub fn train(&self) -> Option<TrainId> {
         match self {
-            Self::TurnBack(id) | Self::Sell(id) => id,
+            Self::Unsign(_) => None,
+            Self::TurnBack(id) | Self::TurnBackThen(id) | Self::Sell(id) => Some(*id),
         }
     }
 
     #[must_use]
-    pub fn command(self) -> Command {
+    pub fn commands(&self) -> Vec<Command> {
         match self {
-            Self::TurnBack(id) => Command::TurnBack(id),
-            Self::Sell(id) => Command::SellTrain(id),
+            Self::Unsign(posts) => posts.iter().copied().map(Command::RemoveSignal).collect(),
+            Self::TurnBack(id) | Self::TurnBackThen(id) => vec![Command::TurnBack(*id)],
+            Self::Sell(id) => vec![Command::SellTrain(*id)],
         }
+    }
+
+    /// Whether it is time for it.
+    #[must_use]
+    pub fn is_due(&self, world: &World) -> bool {
+        match self {
+            Self::TurnBackThen(id) => world.trains.get(id).is_some_and(|train| train.locked),
+            _ => true,
+        }
+    }
+
+    /// Does it if it can be done now.
+    fn is_done(&self, world: &mut World) -> bool {
+        self.is_due(world)
+            && self
+                .commands()
+                .iter()
+                .all(|command| world.apply(command).is_ok())
     }
 }
 
 impl World {
-    /// The next trains to lock each other in within [`MONTHS`] if the company is left as it is, a bit
-    /// at a time. What helps them is another search: [`Self::curing`].
+    /// The next trains to lock each other in within [`MONTHS`] if the company is left as it is, or
+    /// those that have already, a bit at a time. What helps them is another search: [`Self::curing`].
     #[must_use]
     pub fn foreseeing(&self) -> Errand<Option<Jam>> {
         let world = self.clone();
         Errand::new(async move { world.next_jam(None, &[]).await })
     }
 
-    /// What is to be done so that the trains of `jam` do not lock.
+    /// What is to be done for the trains of `jam`. `signals` were placed since all was well.
     #[must_use]
-    pub fn curing(&self, jam: &Jam) -> Errand<Option<Cure>> {
+    pub fn curing(&self, jam: &Jam, signals: Vec<Post>) -> Errand<Option<Cure>> {
         let (world, around) = (self.clone(), jam.around.clone());
-        Errand::new(async move { world.cure(&around).await })
+        Errand::new(async move { world.cure(&around, signals).await })
     }
 
-    async fn cure(&self, around: &[TrainId]) -> Option<Cure> {
-        // To turn one back costs nothing. A train that can be sold here and now is told before others.
+    async fn cure(&self, around: &[TrainId], signals: Vec<Post>) -> Option<Cure> {
         let there = || around.iter().filter(|id| self.trains.contains_key(id));
         let is_here = |id: &TrainId| self.trains[id].standing_at().is_some();
+        // What costs nothing first. A train that can be sold here and now is told before others.
+        let unsign = (!signals.is_empty()).then_some(Cure::Unsign(signals));
+        let turns = there().map(|id| Cure::TurnBack(*id));
+        let turns = turns.filter(|cure| self.plan(&cure.commands()[0]).is_ok());
+        let is_locked = there().any(|id| self.trains[id].locked);
+        let then = there().filter(|_| !is_locked);
         let sells = |here: bool| {
             let those = there().filter(move |id| is_here(id) == here);
             those.map(|id| Cure::Sell(*id))
         };
-        let turns = there().map(|id| Cure::TurnBack(*id));
-        let turns = turns.filter(|cure| self.plan(&cure.command()).is_ok());
-        let cures: Vec<Cure> = turns.chain(sells(true)).chain(sells(false)).collect();
+        let cures: Vec<Cure> = turns
+            .chain(then.map(|id| Cure::TurnBackThen(*id)))
+            .chain(unsign)
+            .chain(sells(true))
+            .chain(sells(false))
+            .collect();
         for cure in cures {
             // Others that lock elsewhere are another matter.
-            if self.next_jam(Some(cure), around).await.is_none() {
+            if self.next_jam(Some(&cure), around).await.is_none() {
                 return Some(cure);
             }
         }
         None
     }
 
-    /// Runs on until trains lock, one of `whose` among them if it names any.
-    async fn next_jam(&self, cure: Option<Cure>, whose: &[TrainId]) -> Option<Jam> {
+    /// Runs on until trains lock, one of `whose` among them if it names any, although `cure` was done
+    /// as soon as it could be.
+    async fn next_jam(&self, cure: Option<&Cure>, whose: &[TrainId]) -> Option<Jam> {
         let mut world = self.clone();
         world.scenario.years = YEARS;
         world.cash = PLENTY;
         world.events.clear();
         let mut cure = cure;
+        // When it was done, or when it was time for it.
+        let mut cured = self.tick;
+        let is_theirs = |id: &TrainId| whose.is_empty() || whose.contains(id);
         while world.tick < self.tick + MONTHS as u64 * MONTH {
             if (world.tick - self.tick).is_multiple_of(LOOKS) {
-                cure = cure.filter(|cure| world.apply(&cure.command()).is_err());
+                if cure.is_some_and(|cure| cure.is_done(&mut world)) {
+                    cure = None;
+                    cured = world.tick;
+                }
+                // Those that are locked as it begins are not told of again.
+                if whose.is_empty() || world.tick >= cured + LOOSENS {
+                    let stuck = world.trains.iter().filter(|(_, train)| train.locked);
+                    let stuck: Vec<TrainId> = stuck.map(|(id, _)| *id).collect();
+                    if stuck.iter().any(is_theirs) {
+                        return Some(world.jam_of(stuck));
+                    }
+                }
                 pause().await;
             }
             world.tick();
@@ -106,21 +160,27 @@ impl World {
                 let Event::Locked { trains } = event else {
                     continue;
                 };
-                if !whose.is_empty() && !trains.iter().any(|id| whose.contains(id)) {
-                    continue;
+                if matches!(cure, Some(Cure::TurnBackThen(id)) if trains.contains(id)) {
+                    cured = world.tick;
+                } else if trains.iter().any(is_theirs) {
+                    return Some(world.jam_of(trains));
                 }
-                let mut around = trains.clone();
-                let holds = trains.iter().filter_map(|id| world.trains[id].hold?.by);
-                around.extend(holds.filter(|id| !trains.contains(id)));
-                return Some(Jam {
-                    trains,
-                    at: world.tick,
-                    cure: None,
-                    around,
-                });
             }
         }
-        None
+        // What could never be done is no help.
+        cure.map(|_| world.jam_of(whose.to_vec()))
+    }
+
+    fn jam_of(&self, trains: Vec<TrainId>) -> Jam {
+        let mut around = trains.clone();
+        let holds = trains.iter().filter_map(|id| self.trains.get(id)?.hold?.by);
+        around.extend(holds.filter(|id| !trains.contains(id)));
+        Jam {
+            trains,
+            at: self.tick,
+            cure: None,
+            around,
+        }
     }
 }
 
@@ -138,6 +198,8 @@ pub struct Lookout {
     help: Option<Errand<Option<Cure>>>,
     /// The tick from which it last looked.
     from: u64,
+    /// The signals there were when all was well.
+    signals: Option<BTreeSet<Post>>,
 }
 
 impl Lookout {
@@ -167,6 +229,8 @@ impl Lookout {
         self.ahead = (on_their_way.count() > 0).then(|| world.foreseeing());
         if self.ahead.is_none() {
             self.known = None;
+            let signals = world.network.signals();
+            self.signals = Some(signals.map(|(post, _)| post).collect());
         }
     }
 
@@ -185,7 +249,15 @@ impl Lookout {
         if let Some(work) = &mut self.ahead {
             if let Some(found) = work.go_on() {
                 self.ahead = None;
-                self.help = found.as_ref().map(|jam| world.curing(jam));
+                let signals = || world.network.signals().map(|(post, _)| post);
+                if found.is_none() {
+                    self.signals = Some(signals().collect());
+                }
+                self.help = found.as_ref().map(|jam| {
+                    let before = self.signals.as_ref();
+                    let is_new = |post: &Post| before.is_some_and(|all| !all.contains(post));
+                    world.curing(jam, signals().filter(is_new).collect())
+                });
                 self.known = found;
             }
         } else if let Some(work) = &mut self.help {

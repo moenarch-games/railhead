@@ -552,18 +552,8 @@ impl Game {
                 let text = format!("{} {why}", name(train));
                 self.tell(&text, BRASS);
             }
-            Event::Locked { trains } => {
-                let who = match names(world, trains).as_slice() {
-                    [one] => format!("{one} cannot go on"),
-                    [first @ .., last] => {
-                        format!("{} and {last} lock each other in", first.join(", "))
-                    }
-                    [] => return,
-                };
-                let text = format!("{who}. Choose one to turn it back or lift it off.");
-                self.sounds.push("news");
-                self.tell(&text, RED);
-            }
+            // What is said of it stands over the tools until it is seen to.
+            Event::Locked { .. } => self.sounds.push("news"),
             Event::InDebt { months_left } => {
                 let text =
                     format!("The company is in debt: {months_left} months left to get out of it.");
@@ -1484,33 +1474,60 @@ fn names<'a>(world: &'a World, trains: &[TrainId]) -> Vec<&'a str> {
     known.map(|train| train.name.as_str()).collect()
 }
 
-/// Which trains will lock each other in and when, and what is to be done about it.
+/// Which trains will lock each other in and when, or have already, and what is to be done about it.
 pub fn warning(game: &Game, jam: &Jam) -> [String; 2] {
     let world = &game.session.world;
-    let who = match names(world, &jam.trains).as_slice() {
+    let (who, are_many) = match names(world, &jam.trains).as_slice() {
         [first @ .., last] if !first.is_empty() => {
-            format!("{} and {last} will lock each other in", first.join(", "))
+            (format!("{} and {last}", first.join(", ")), true)
         }
-        one => format!("{} will be locked in", one.join("")),
+        one => (one.join(""), false),
     };
+    let is_locked = jam
+        .trains
+        .iter()
+        .any(|id| world.trains.get(id).is_some_and(|t| t.locked));
     let when = match jam.at.saturating_sub(world.tick).div_ceil(MONTH) {
         0 | 1 => "within a month".into(),
         months => format!("within {months} months"),
     };
-    let known = jam
-        .cure
-        .filter(|cure| world.trains.contains_key(&cure.train()));
-    let name = |id: TrainId| &world.trains[&id].name;
-    let cure = match known {
-        Some(Cure::TurnBack(id)) => format!("Turn {} back to let the others by.", name(id)),
-        Some(Cure::Sell(id)) if world.trains[&id].standing_at().is_some() => {
-            format!("Sell {}: it stands in their way.", name(id))
-        }
-        Some(Cure::Sell(id)) => format!("Sell {} at the next station.", name(id)),
-        None if game.lookout.seeks_help() => "Looking for what helps ...".into(),
-        None => "Sell some of them, or lay a loop or a second track.".into(),
+    let what = match (is_locked, are_many) {
+        (true, true) => format!("{who} have locked each other in."),
+        (true, false) => format!("{who} is locked in."),
+        (false, true) => format!("{who} will lock each other in {when}."),
+        (false, false) => format!("{who} will be locked in {when}."),
     };
-    [format!("{who} {when}."), cure]
+    let train = jam.cure.as_ref().and_then(Cure::train);
+    let train = train.and_then(|id| world.trains.get(&id));
+    let cure = match (&jam.cure, train) {
+        (Some(Cure::Unsign(posts)), _) if posts.len() == 1 => {
+            "The new signal closes their way: take it away, or let another face it.".into()
+        }
+        (Some(Cure::Unsign(_)), _) => {
+            "The new signals close their way: take them away, or let others face them.".into()
+        }
+        (Some(Cure::TurnBack(_)), Some(train)) => {
+            format!("Turn {} back to let the others by.", train.name)
+        }
+        (Some(Cure::TurnBackThen(_)), Some(train)) => {
+            format!("Once they stand, turn {} back: that is enough.", train.name)
+        }
+        (Some(Cure::Sell(_)), Some(train)) if train.locked => {
+            format!("Lift {} off, or give the line more room.", train.name)
+        }
+        (Some(Cure::Sell(_)), Some(train)) if train.standing_at().is_some() => {
+            format!("Sell {}, or give the line more room.", train.name)
+        }
+        (Some(Cure::Sell(_)), Some(train)) => {
+            format!(
+                "Sell {} at the next station, or give the line more room.",
+                train.name
+            )
+        }
+        _ if game.lookout.seeks_help() => "Looking for what helps ...".into(),
+        _ => "Undo what was done last, sell some of them, or lay a loop.".into(),
+    };
+    [what, cure]
 }
 
 #[cfg(test)]
@@ -1589,9 +1606,13 @@ mod tests {
         }
         assert_eq!(game.lookout.jam(), Some(&jam));
         let cure = jam.cure.expect("something helps");
-        game.show_train(cure.train());
-        assert_eq!(game.chosen, Some(Chosen::Train(cure.train())));
-        assert!(game.give(cure.command()));
+        let train = cure.train().expect("one of them");
+        game.show_train(train);
+        assert_eq!(game.chosen, Some(Chosen::Train(train)));
+        while !cure.is_due(&game.session.world) {
+            game.session.world.tick();
+        }
+        assert!(game.give(cure.commands().remove(0)));
         look(&mut game);
         assert_eq!(game.lookout.jam(), None);
     }

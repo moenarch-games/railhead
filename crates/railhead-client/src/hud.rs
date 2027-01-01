@@ -1312,12 +1312,10 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
         ui.text(area.row(LINE), &line, 15.0, color, Align::Left);
     }
     let mut order = None;
-    let cure = game.lookout.jam().and_then(|jam| jam.cure);
     if waits {
         area.row(6.0);
         let mut row = area.row(30.0);
-        let is_cure = cure == Some(Cure::TurnBack(id));
-        if ui.button(row.column(110.0), "Turn back", train.locked || is_cure) {
+        if ui.button(row.column(110.0), "Turn back", train.locked) {
             order = Some(Command::TurnBack(id));
         }
         row.column(6.0);
@@ -1372,13 +1370,12 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
         ui.disabled(row.column(84.0), "Start");
     }
     row.column(6.0);
-    let is_cure = cure == Some(Cure::Sell(id));
     let mut leaves = game.leaving.contains(&id);
     if standing {
-        if ui.button(row.column(100.0), "Sell", is_cure) {
+        if ui.button(row.column(100.0), "Sell", false) {
             order = Some(Command::SellTrain(id));
         }
-    } else if ui.button(row.column(100.0), "Sell at stop", leaves || is_cure) {
+    } else if ui.button(row.column(100.0), "Sell at stop", leaves) {
         // It is sold once it stands in a station, unless one thinks better of it.
         leaves ^= true;
     }
@@ -1603,21 +1600,20 @@ fn first_steps(ui: &mut Ui, game: &Game, options: &mut Options) {
     }
 }
 
-/// Trains that will lock each other in: it stands over the tools, clear of them and of the panels, for
+/// Trains that will lock each other in, or have: it stands over the tools, clear of them and of the panels, for
 /// as long as nothing is done about it. Returns the height it begins at.
 fn warning(ui: &mut Ui, game: &mut Game, above: f32) -> f32 {
     const WIDEST: f32 = 560.0;
     let Some(jam) = game.lookout.jam() else {
         return above;
     };
-    // Once they are locked the game says what to do.
     let trains = &game.session.world.trains;
-    let mut whose = jam.trains.iter().filter_map(|id| trains.get(id));
-    if whose.any(|train| train.locked) {
-        return above;
-    }
-    let train = jam.cure.map(|cure| cure.train());
+    let train = jam.cure.as_ref().and_then(Cure::train);
     let train = train.filter(|id| trains.contains_key(id));
+    let unsigns = match &jam.cure {
+        Some(cure @ Cure::Unsign(_)) => cure.commands(),
+        _ => Vec::new(),
+    };
     let [who, cure] = game::warning(game, jam);
     let mut lines: Vec<(String, u32)> = Vec::new();
     lines.extend(
@@ -1626,7 +1622,11 @@ fn warning(ui: &mut Ui, game: &mut Game, above: f32) -> f32 {
             .map(|line| (line, PAPER)),
     );
     lines.push((cure, BRASS));
-    let button = train.map(|id| format!("Show {}", trains[&id].name));
+    let button = match unsigns.len() {
+        0 => train.map(|id| format!("Show {}", trains[&id].name)),
+        1 => Some("Take it away".into()),
+        _ => Some("Take them away".into()),
+    };
     let room = button
         .as_ref()
         .map_or(0.0, |label| ui.width(label, 15.0) + 30.0);
@@ -1658,8 +1658,13 @@ fn warning(ui: &mut Ui, game: &mut Game, above: f32) -> f32 {
         }
         ui.text(row, &line, 15.0, color, Align::Left);
     }
-    if let Some(id) = train.filter(|_| is_shown) {
-        game.show_train(id);
+    if is_shown {
+        for command in unsigns {
+            game.give(command);
+        }
+        if let Some(id) = train {
+            game.show_train(id);
+        }
     }
     area.at.y
 }
