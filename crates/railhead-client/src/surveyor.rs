@@ -246,7 +246,7 @@ impl Game {
                 };
                 self.sounds.push("built");
                 self.enquiry = None;
-                self.foresee_again();
+                self.lookout.look(&self.session.world);
                 self.take_tool(Tool::Look);
                 self.tell(&text, GREEN);
             }

@@ -123,3 +123,81 @@ impl World {
         None
     }
 }
+
+/// After how many ticks with nothing done it is looked ahead again: a lock is then known of for more
+/// than a year before it comes.
+const AGAIN: u64 = 15 * MONTH;
+
+/// Looks ahead for as long as a game is played: anew whenever something was done, and now and then
+/// when nothing was, so that no lock comes without a word.
+#[derive(Debug, Default)]
+pub struct Lookout {
+    known: Option<Jam>,
+    /// What it is at: first whether trains lock, then what helps them.
+    ahead: Option<Errand<Option<Jam>>>,
+    help: Option<Errand<Option<Cure>>>,
+    /// The tick from which it last looked.
+    from: u64,
+}
+
+impl Lookout {
+    /// The trains that will lock each other in next, as far as it knows.
+    #[must_use]
+    pub fn jam(&self) -> Option<&Jam> {
+        self.known.as_ref()
+    }
+
+    #[must_use]
+    pub fn is_looking(&self) -> bool {
+        self.ahead.is_some() || self.help.is_some()
+    }
+
+    /// Whether it knows that trains will lock, but not yet what helps.
+    #[must_use]
+    pub fn seeks_help(&self) -> bool {
+        self.help.is_some()
+    }
+
+    /// Something was done: it looks anew. What it knew holds until it has.
+    pub fn look(&mut self, world: &World) {
+        self.help = None;
+        self.from = world.tick;
+        let on_their_way = world.trains.values().filter(|train| train.running);
+        // One alone finds its way closed at most, and that is said when it does.
+        self.ahead = (on_their_way.count() > 0).then(|| world.foreseeing());
+        if self.ahead.is_none() {
+            self.known = None;
+        }
+    }
+
+    /// Something happened by itself that changes what comes, or came as it was foreseen.
+    pub fn hear(&mut self, world: &World, event: &Event) {
+        if matches!(
+            event,
+            Event::Locked { .. } | Event::Laid { .. } | Event::NotLaid { .. }
+        ) {
+            self.look(world);
+        }
+    }
+
+    /// Looks a bit further. Whether there is more to look at.
+    pub fn go_on(&mut self, world: &World) -> bool {
+        if let Some(work) = &mut self.ahead {
+            if let Some(found) = work.go_on() {
+                self.ahead = None;
+                self.help = found.as_ref().map(|jam| world.curing(jam));
+                self.known = found;
+            }
+        } else if let Some(work) = &mut self.help {
+            if let Some(cure) = work.go_on() {
+                self.help = None;
+                if let Some(jam) = &mut self.known {
+                    jam.cure = cure;
+                }
+            }
+        } else if world.tick >= self.from + AGAIN {
+            self.look(world);
+        }
+        self.is_looking()
+    }
+}

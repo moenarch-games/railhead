@@ -7,18 +7,17 @@ use glam::DVec2;
 use railhead_sim::autoplay::add_train;
 use railhead_sim::cargo::Wagon;
 use railhead_sim::command::Command;
-use railhead_sim::foresee::{Cure, Jam};
+use railhead_sim::foresee::{Cure, Jam, Lookout};
 use railhead_sim::replay::{Record, Session};
 use railhead_sim::train::Engine;
 use railhead_sim::world::{Event, MONTH, World};
 
+/// What a look ahead finds, with what helps.
 fn foresee(world: &World) -> Option<Jam> {
-    let mut work = world.foreseeing();
-    loop {
-        if let Some(found) = work.go_on() {
-            return found;
-        }
-    }
+    let mut lookout = Lookout::default();
+    lookout.look(world);
+    while lookout.go_on(world) {}
+    lookout.jam().cloned()
 }
 
 /// Runs on, and whether trains lock.
@@ -32,11 +31,7 @@ fn locks(session: &mut Session, months: u64) -> bool {
 }
 
 fn take(session: &mut Session, cure: Cure) {
-    let command = match cure {
-        Cure::TurnBack(id) => Command::TurnBack(id),
-        Cure::Sell(id) => Command::SellTrain(id),
-    };
-    while session.apply(command.clone()).is_err() {
+    while session.apply(cure.command()).is_err() {
         session.world.tick();
     }
 }
