@@ -33,6 +33,10 @@ const NEAR: f64 = 15.0;
 const FACED: f64 = 45.0;
 /// How far earthworks can reach from the track.
 pub const WORKS: f64 = HALF_FORMATION + 12.0 * BANK + 2.0 * STEP;
+/// How far beyond its formation a track keeps the ground to itself: enough that no scrap of a field is
+/// left between two tracks. And so far away nothing is built.
+const VERGE: f64 = 3.2;
+const OPEN: f64 = 6.0;
 /// Metres a crop's picture covers.
 const SOWN: f32 = 10.0;
 /// How deep the map's cut edge shows.
@@ -108,6 +112,8 @@ struct Sample {
     bare: f32,
     /// How near it lies to a track or a platform: one on the formation, nothing a few metres off.
     near: f32,
+    /// How many metres it is to what is built, a track's verge or its earthworks: nothing or less on it.
+    room: f32,
 }
 
 /// What the nearest track makes of the ground at a sample.
@@ -213,6 +219,7 @@ fn relief(
                 wall,
             } = near;
             let mut height = ground;
+            let mut room = OPEN;
             if distance <= WORKS {
                 let bank = (distance - HALF_FORMATION).max(0.0) / BANK;
                 // Behind a wall the ground begins at its top; where the wall runs out, at its foot.
@@ -224,9 +231,18 @@ fn relief(
                     wall + (distance - begins) / BANK
                 };
                 height = ground.clamp(bed - bank, bed + cut);
+                // By how much the ground lies clear of being banked up or dug away, as metres to the side.
+                let clear = (bed + cut - ground).min(ground - bed + bank) * BANK;
+                room = clear
+                    .min(distance - HALF_FORMATION - VERGE)
+                    .clamp(-OPEN, OPEN);
             }
             for mouth in mouths {
-                height = behind(mouth, at, height);
+                let own = behind(mouth, at, height);
+                if (own - height).abs() > 0.1 {
+                    room = -OPEN;
+                }
+                height = own;
             }
             Sample {
                 height: height as f32,
@@ -237,6 +253,7 @@ fn relief(
                         HALF_FORMATION as f32 + 3.0,
                         distance.min(1e6) as f32,
                     ),
+                room: room as f32,
             }
         })
         .collect()
@@ -345,8 +362,8 @@ struct Corner {
     normal: Vec3,
     color: Vec4,
     cover: Cover,
-    /// Whether something is built here, so that nothing grows.
-    is_built: bool,
+    /// How many metres it is to what is built, where nothing grows (`Sample::room`).
+    room: f32,
 }
 
 impl Corner {
@@ -363,7 +380,7 @@ impl Corner {
             cover: std::array::from_fn(|index| {
                 self.cover[index] + (other.cover[index] - self.cover[index]) * share
             }),
-            is_built: self.is_built || other.is_built,
+            room: self.room + (other.room - self.room) * share,
         }
     }
 }
@@ -435,7 +452,7 @@ pub fn chunk(scenery: &Scenery, segments: &[Bed], (column, row): (usize, usize))
             normal,
             color,
             cover,
-            is_built: sample.bare > 0.08 || sample.near > 0.02,
+            room: sample.room,
         });
         corners.len() as u32 - 1
     };
@@ -443,6 +460,7 @@ pub fn chunk(scenery: &Scenery, segments: &[Bed], (column, row): (usize, usize))
         height,
         bare: 0.0,
         near: 0.0,
+        room: OPEN as f32,
     };
     let mut indices = Vec::new();
     let mut quad = |a: u32, b: u32, c: u32, d: u32| {
@@ -684,11 +702,11 @@ impl Patch {
 }
 
 /// The parts of `polygon` where `side` is positive and where it is not.
-fn cut(polygon: &[Corner], side: impl Fn(DVec2) -> f64) -> [Vec<Corner>; 2] {
+fn cut(polygon: &[Corner], side: impl Fn(&Corner) -> f64) -> [Vec<Corner>; 2] {
     let mut parts = [Vec::new(), Vec::new()];
     for (index, here) in polygon.iter().enumerate() {
         let next = &polygon[(index + 1) % polygon.len()];
-        let (a, b) = (side(here.flat()), side(next.flat()));
+        let (a, b) = (side(here), side(next));
         parts[usize::from(a <= 0.0)].push(*here);
         if (a > 0.0) != (b > 0.0) {
             let between = here.towards(next, (a / (a - b)) as f32);
@@ -718,7 +736,7 @@ fn carve(corners: &[Corner], indices: &[u32], fields: &[&Field]) -> Chunk {
             .iter()
             .filter(|field| field.holds(middle, HEADLAND - CELL))
         {
-            if ends.iter().any(|end| end.is_built) {
+            if ends.iter().all(|end| end.room <= 0.0) {
                 break;
             }
             let place = crops
@@ -729,7 +747,8 @@ fn carve(corners: &[Corner], indices: &[u32], fields: &[&Field]) -> Chunk {
                 crops.len() - 1
             });
             let crop = &mut crops[place].1;
-            if ends.iter().all(|end| field.holds(end.flat(), HEADLAND)) {
+            let grows = |end: &Corner| end.room > 0.0 && field.holds(end.flat(), HEADLAND);
+            if ends.iter().all(grows) {
                 for index in triangle {
                     crop.corner(corners, *index, Some(field));
                 }
@@ -744,16 +763,22 @@ fn carve(corners: &[Corner], indices: &[u32], fields: &[&Field]) -> Chunk {
             let mut rest = Vec::new();
             let mut is_met = false;
             for mut inside in whole {
+                let [free, built] = cut(&inside, |corner| corner.room.into());
+                if !built.is_empty() {
+                    rest.push(built);
+                }
+                inside = free;
                 for (axis, sign) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)] {
-                    let [within, beyond] =
-                        cut(&inside, |at| half[axis] - sign * field.local(at)[axis]);
+                    if inside.is_empty() {
+                        break;
+                    }
+                    let [within, beyond] = cut(&inside, |corner| {
+                        half[axis] - sign * field.local(corner.flat())[axis]
+                    });
                     if !beyond.is_empty() {
                         rest.push(beyond);
                     }
                     inside = within;
-                    if inside.is_empty() {
-                        break;
-                    }
                 }
                 if !inside.is_empty() {
                     crop.polygon(&inside, Some(field));
@@ -1033,6 +1058,67 @@ mod tests {
         let field = (120.0 - 2.0 * HEADLAND) * (70.0 - 2.0 * HEADLAND);
         assert!((area(crop) - field).abs() < 1.0, "{}", area(crop));
         assert!((area(crop) + area(&ground) - 512.0 * 512.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_field_ends_in_a_line_beside_a_track() {
+        let land = Terrain::from_fn(-50.0, |_| 10.0);
+        let mut world = World::with(1, Scenario::FIRST_PAYING_LINE, land.clone(), Vec::new());
+        let [from, to] = [DVec2::new(60.0, 200.0), DVec2::new(440.0, 290.0)];
+        let lay = Command::LayTrack {
+            from: Anchor::Ground(from),
+            to: Anchor::Ground(to),
+            gradient: 0.005,
+            crossing: Crossing::Level,
+            double: false,
+            course: Course::default(),
+        };
+        world.apply(&lay).expect("the line is laid");
+        let segments: Vec<Bed> = world.network.segments.values().map(|s| (s, None)).collect();
+        let field = Field {
+            middle: DVec2::new(250.0, 245.0),
+            along: DVec2::from_angle(0.5),
+            half: DVec2::new(70.0, 50.0),
+            crop: Crop::Plough,
+        };
+        let farmland = Farmland {
+            fields: vec![field],
+            lanes: Vec::new(),
+        };
+        let scenery = Scenery {
+            land: &land,
+            sites: &[],
+            farmland: &farmland,
+            lanes: &[],
+            shades: &[Vec3::ONE; LAYERS.len()],
+        };
+        let Chunk { crops, .. } = chunk(&scenery, &segments, (4, 4));
+        let mesh = &crops[0].1;
+        let away = |at: Vec3| {
+            let at = DVec2::new(at.x.into(), at.z.into());
+            segments[0].0.path.nearest(at).1
+        };
+        let verge = HALF_FORMATION + VERGE;
+        let nearest = mesh.positions.iter().map(|at| away(*at));
+        let nearest = nearest.fold(f64::INFINITY, f64::min);
+        assert!((nearest - verge).abs() < 0.3, "{nearest} m from the track");
+        // What the track takes is a band as wide as its verge, without steps.
+        let area: f64 = mesh
+            .indices
+            .chunks(3)
+            .map(|corner| {
+                let [a, b, c] = [0, 1, 2].map(|i| mesh.positions[corner[i] as usize].as_dvec3());
+                (b - a).cross(c - a).y / 2.0
+            })
+            .sum();
+        let whole = (140.0 - 2.0 * HEADLAND) * (100.0 - 2.0 * HEADLAND);
+        let slant = (to - from).normalize().dot(DVec2::from_angle(0.5));
+        let band = 2.0 * verge * (140.0 - 2.0 * HEADLAND) / slant;
+        assert!(
+            (whole - area - band).abs() < 0.03 * band,
+            "{} for {band}",
+            whole - area
+        );
     }
 
     #[test]

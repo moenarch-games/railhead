@@ -23,6 +23,7 @@ use railhead_sim::world::{MONTH, World};
 use crate::app::scale_of;
 use crate::camera::Camera;
 use crate::controls::Controls;
+use crate::farmland::{Crop, Farmland, Field};
 use crate::game::{Chosen, Game, Page, Pointer, Tool};
 use crate::gpu::Gpu;
 use crate::hud;
@@ -688,6 +689,26 @@ impl Stage {
                     self.look(at, 105.0, 0.6, 0.55);
                 }
             }
+            "field" => {
+                // Where a track runs deepest through what is sown.
+                let farmland = Farmland::new(&world.land, &world.sites);
+                let sown = farmland.fields.iter().filter(|f| f.crop != Crop::Pasture);
+                let deep =
+                    |field: &Field, at: DVec2| (field.half - field.local(at).abs()).min_element();
+                let crossed = world.network.segments.values().flat_map(|segment| {
+                    let steps = (segment.path.length() / 10.0) as usize;
+                    (0..=steps).map(|step| segment.path.at(step as f64 * 10.0))
+                });
+                let places = sown.flat_map(|field| {
+                    let place = move |(at, way)| (deep(field, at), at, way);
+                    crossed.clone().map(place)
+                });
+                let place = places.max_by(|a, b| a.0.total_cmp(&b.0));
+                match place.filter(|place| place.0 > 0.0) {
+                    Some((_, at, way)) => self.look(at, 170.0, way.x.atan2(-way.y) + 0.8, 0.62),
+                    None => println!("no track runs through a field"),
+                }
+            }
             "train" => {
                 if let Some(train) = world.trains.values().find(|train| train.speed > 5.0) {
                     let (leg, along) = train.locate(&world.network, train.front - 40.0);
@@ -910,7 +931,7 @@ impl Stage {
     }
 }
 
-const PICTURES: [&str; 31] = [
+const PICTURES: [&str; 32] = [
     "overview",
     "town",
     "forest",
@@ -936,6 +957,7 @@ const PICTURES: [&str; 31] = [
     "junction",
     "signals",
     "traffic",
+    "field",
     "level",
     "over",
     // And from here on the lines through the hills.
