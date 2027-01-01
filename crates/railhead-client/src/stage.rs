@@ -973,7 +973,7 @@ impl Stage {
     }
 }
 
-const PICTURES: [&str; 32] = [
+const PICTURES: [&str; 33] = [
     "overview",
     "town",
     "forest",
@@ -1013,7 +1013,7 @@ const PICTURES: [&str; 32] = [
 /// The first of the pictures that show the busy main line.
 const MAIN_LINE: usize = 21;
 /// The first of those of the hills.
-const HILLS: usize = 27;
+const HILLS: usize = 28;
 
 /// Writes the pictures into `directory`, or only those `only` names, with commas between, and the game they show as the
 /// client saves it.
