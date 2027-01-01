@@ -13,7 +13,8 @@ use crate::survey::{Money, POUND};
 use crate::track::TrainId;
 use crate::world::{Event, MONTH, World};
 
-/// How many ticks pass between two pauses, and between two tries to sell a train.
+/// How many ticks pass between two pauses, and between two tries to do something for the trains.
+const BIT: u64 = 10;
 const LOOKS: u64 = 50;
 /// How long trains may take to come loose once something was done for them.
 const LOOSENS: u64 = MONTH / 4;
@@ -153,6 +154,8 @@ impl World {
                         return Some(world.jam_of(stuck));
                     }
                 }
+            }
+            if world.tick.is_multiple_of(BIT) {
                 pause().await;
             }
             world.tick();

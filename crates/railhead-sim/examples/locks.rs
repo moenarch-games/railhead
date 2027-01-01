@@ -269,7 +269,7 @@ fn play(seed: u64, own: usize, asks: &Asks) -> Vec<String> {
             player.note(before);
         }
         // Less than a slow machine gets done at the highest speed.
-        for _ in 0..3 {
+        for _ in 0..15 {
             player.lookout.go_on(&player.session.world);
         }
         player.listen();
