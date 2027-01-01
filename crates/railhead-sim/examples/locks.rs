@@ -76,7 +76,7 @@ fn follow(
         world.cash = world.cash.max(100_000 * POUND);
         world.tick();
         let is_over = done.is_some_and(|done| gone > done + MONTH / 4);
-        let awaits = cure.is_some_and(|cure| !is_over && matches!(cure, Cure::TurnBackThen(_)));
+        let awaits = cure.is_some_and(|cure| !is_over && cure.is_for_then());
         let locks = whose
             .iter()
             .any(|id| world.trains.get(id).is_some_and(|train| train.locked));
@@ -208,7 +208,7 @@ impl Player {
                 .into_iter()
                 .all(|command| self.session.apply(command).is_ok())
             {
-                if let Cure::Sell(id) = cure {
+                if let Cure::Sell(id) | Cure::SellThen(id) = cure {
                     self.manager.part_with(id);
                 }
                 self.say(&format!("FOLLOWED {cure:?}"));

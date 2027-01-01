@@ -48,6 +48,8 @@ pub enum Cure {
     TurnBackThen(TrainId),
     /// It is sold, at the station where it stands or the next it comes to.
     Sell(TrainId),
+    /// It is lifted off once they have locked each other in: none comes to a station before that.
+    SellThen(TrainId),
 }
 
 impl Cure {
@@ -56,9 +58,11 @@ impl Cure {
     pub fn train(&self) -> Option<TrainId> {
         match self {
             Self::Unsign(_) => None,
-            Self::Reroute(id, _) | Self::TurnBack(id) | Self::TurnBackThen(id) | Self::Sell(id) => {
-                Some(*id)
-            }
+            Self::Reroute(id, _)
+            | Self::TurnBack(id)
+            | Self::TurnBackThen(id)
+            | Self::Sell(id)
+            | Self::SellThen(id) => Some(*id),
         }
     }
 
@@ -71,17 +75,21 @@ impl Cure {
                 stops: stops.clone(),
             }],
             Self::TurnBack(id) | Self::TurnBackThen(id) => vec![Command::TurnBack(*id)],
-            Self::Sell(id) => vec![Command::SellTrain(*id)],
+            Self::Sell(id) | Self::SellThen(id) => vec![Command::SellTrain(*id)],
         }
+    }
+
+    /// Whether it waits until they have locked.
+    #[must_use]
+    pub fn is_for_then(&self) -> bool {
+        matches!(self, Self::TurnBackThen(_) | Self::SellThen(_))
     }
 
     /// Whether it is time for it.
     #[must_use]
     pub fn is_due(&self, world: &World) -> bool {
-        match self {
-            Self::TurnBackThen(id) => world.trains.get(id).is_some_and(|train| train.locked),
-            _ => true,
-        }
+        let train = self.train().and_then(|id| world.trains.get(&id));
+        !self.is_for_then() || train.is_some_and(|train| train.locked)
     }
 
     /// Does it if it can be done now.
@@ -118,16 +126,17 @@ impl World {
         let turns = there().map(|id| Cure::TurnBack(*id));
         let turns = turns.filter(|cure| self.plan(&cure.commands()[0]).is_ok());
         let is_locked = there().any(|id| self.trains[id].locked);
-        let then = there().filter(|_| !is_locked);
+        let then = || there().filter(|_| !is_locked);
         let sells = |here: bool| {
             let those = there().filter(move |id| is_here(id) == here);
             those.map(|id| Cure::Sell(*id))
         };
         let cures: Vec<Cure> = turns
-            .chain(then.map(|id| Cure::TurnBackThen(*id)))
+            .chain(then().map(|id| Cure::TurnBackThen(*id)))
             .chain(undoes)
             .chain(sells(true))
             .chain(sells(false))
+            .chain(then().map(|id| Cure::SellThen(*id)))
             .collect();
         for cure in cures {
             // Others that lock elsewhere are another matter.
@@ -172,7 +181,11 @@ impl World {
                 let Event::Locked { trains } = event else {
                     continue;
                 };
-                if matches!(cure, Some(Cure::TurnBackThen(id)) if trains.contains(id)) {
+                let awaits = cure.filter(|cure| cure.is_for_then());
+                if awaits
+                    .and_then(Cure::train)
+                    .is_some_and(|id| trains.contains(&id))
+                {
                     cured = world.tick;
                 } else if trains.iter().any(is_theirs) {
                     return Some(world.jam_of(trains));

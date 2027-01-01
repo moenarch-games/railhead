@@ -1515,7 +1515,10 @@ pub fn warning(game: &Game, jam: &Jam) -> [String; 2] {
         (Some(Cure::TurnBackThen(_)), Some(train)) => {
             format!("Once they stand, turn {} back: that is enough.", train.name)
         }
-        (Some(Cure::Sell(_)), Some(train)) if train.locked => {
+        (Some(Cure::SellThen(_)), Some(train)) if !train.locked => {
+            format!("Once they stand, lift {} off: that is enough.", train.name)
+        }
+        (Some(Cure::Sell(_) | Cure::SellThen(_)), Some(train)) if train.locked => {
             format!("Lift {} off, or give the line more room.", train.name)
         }
         (Some(Cure::Sell(_)), Some(train)) if train.standing_at().is_some() => {
