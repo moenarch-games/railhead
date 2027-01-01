@@ -179,3 +179,29 @@ fn it_looks_on_when_nothing_is_done() {
     lookout.go_on(&session.world);
     assert!(lookout.is_looking());
 }
+
+#[test]
+fn a_train_sent_where_it_cannot_go_gets_its_route_back() {
+    let mut session = two_trains();
+    // Another line, which no track joins to the first.
+    let other = line_at(&mut session, 400.0).map(stop);
+    let mut lookout = Lookout::default();
+    look(&mut lookout, &session.world);
+    assert_eq!(lookout.jam(), None);
+    let on_the_line = |session: &Session| {
+        let mut trains = session.world.trains.iter();
+        let found = trains.find(|(_, train)| train.standing_at().is_none());
+        found.map(|(id, train)| (*id, train.route.clone()))
+    };
+    while on_the_line(&session).is_none() {
+        session.world.tick();
+    }
+    let (train, had) = on_the_line(&session).unwrap();
+    let stops = other.to_vec();
+    session.apply(Command::SetRoute { train, stops }).unwrap();
+    look(&mut lookout, &session.world);
+    let jam = lookout.jam().expect("it stands in the other's way").clone();
+    assert_eq!(jam.cure, Some(Cure::Reroute(train, had)));
+    take(&mut session, jam.cure.unwrap());
+    assert!(!locks(&mut session, 12));
+}

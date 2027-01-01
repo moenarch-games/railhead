@@ -3,7 +3,7 @@
 //! but one more may also lock the others in after months, and so may signals, another route, a second
 //! track or a loop that is taken up: [`Lookout`] looks anew whenever something was done.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::autoplay::MONTHS;
 use crate::command::Command;
@@ -11,6 +11,7 @@ use crate::errand::{Errand, pause};
 use crate::signal::Post;
 use crate::survey::{Money, POUND};
 use crate::track::TrainId;
+use crate::train::Stop;
 use crate::world::{Event, MONTH, World};
 
 /// How many ticks pass between two pauses, and between two tries to do something for the trains.
@@ -39,6 +40,8 @@ pub struct Jam {
 pub enum Cure {
     /// Signals that were placed since all was well are taken away.
     Unsign(Vec<Post>),
+    /// A train gets back the route it had when all was well.
+    Reroute(TrainId, Vec<Stop>),
     /// A train goes back to the station behind it.
     TurnBack(TrainId),
     /// It does once they have locked each other in. That happens once, and not again.
@@ -53,7 +56,9 @@ impl Cure {
     pub fn train(&self) -> Option<TrainId> {
         match self {
             Self::Unsign(_) => None,
-            Self::TurnBack(id) | Self::TurnBackThen(id) | Self::Sell(id) => Some(*id),
+            Self::Reroute(id, _) | Self::TurnBack(id) | Self::TurnBackThen(id) | Self::Sell(id) => {
+                Some(*id)
+            }
         }
     }
 
@@ -61,6 +66,10 @@ impl Cure {
     pub fn commands(&self) -> Vec<Command> {
         match self {
             Self::Unsign(posts) => posts.iter().copied().map(Command::RemoveSignal).collect(),
+            Self::Reroute(id, stops) => vec![Command::SetRoute {
+                train: *id,
+                stops: stops.clone(),
+            }],
             Self::TurnBack(id) | Self::TurnBackThen(id) => vec![Command::TurnBack(*id)],
             Self::Sell(id) => vec![Command::SellTrain(*id)],
         }
@@ -94,18 +103,18 @@ impl World {
         Errand::new(async move { world.next_jam(None, &[]).await })
     }
 
-    /// What is to be done for the trains of `jam`. `signals` were placed since all was well.
+    /// What is to be done for the trains of `jam`, if it is not one of `undoes`, which take back what
+    /// was done of late.
     #[must_use]
-    pub fn curing(&self, jam: &Jam, signals: Vec<Post>) -> Errand<Option<Cure>> {
+    pub fn curing(&self, jam: &Jam, undoes: Vec<Cure>) -> Errand<Option<Cure>> {
         let (world, around) = (self.clone(), jam.around.clone());
-        Errand::new(async move { world.cure(&around, signals).await })
+        Errand::new(async move { world.cure(&around, undoes).await })
     }
 
-    async fn cure(&self, around: &[TrainId], signals: Vec<Post>) -> Option<Cure> {
+    async fn cure(&self, around: &[TrainId], undoes: Vec<Cure>) -> Option<Cure> {
         let there = || around.iter().filter(|id| self.trains.contains_key(id));
         let is_here = |id: &TrainId| self.trains[id].standing_at().is_some();
         // What costs nothing first. A train that can be sold here and now is told before others.
-        let unsign = (!signals.is_empty()).then_some(Cure::Unsign(signals));
         let turns = there().map(|id| Cure::TurnBack(*id));
         let turns = turns.filter(|cure| self.plan(&cure.commands()[0]).is_ok());
         let is_locked = there().any(|id| self.trains[id].locked);
@@ -116,7 +125,7 @@ impl World {
         };
         let cures: Vec<Cure> = turns
             .chain(then.map(|id| Cure::TurnBackThen(*id)))
-            .chain(unsign)
+            .chain(undoes)
             .chain(sells(true))
             .chain(sells(false))
             .collect();
@@ -201,8 +210,45 @@ pub struct Lookout {
     help: Option<Errand<Option<Cure>>>,
     /// The tick from which it last looked.
     from: u64,
-    /// The signals there were when all was well.
-    signals: Option<BTreeSet<Post>>,
+    /// The signals and the routes there were when all was well.
+    well: Option<Well>,
+}
+
+/// What can be had back for nothing.
+#[derive(Debug)]
+struct Well {
+    signals: BTreeSet<Post>,
+    routes: BTreeMap<TrainId, Vec<Stop>>,
+}
+
+impl Well {
+    fn of(world: &World) -> Self {
+        let trains = world.trains.iter();
+        Self {
+            signals: world.network.signals().map(|(post, _)| post).collect(),
+            routes: trains
+                .map(|(id, train)| (*id, train.route.clone()))
+                .collect(),
+        }
+    }
+
+    /// What brings them back, each by itself.
+    fn undoes(&self, world: &World) -> Vec<Cure> {
+        let signals = world.network.signals().map(|(post, _)| post);
+        let new: Vec<Post> = signals
+            .filter(|post| !self.signals.contains(post))
+            .collect();
+        let unsign = (!new.is_empty()).then_some(Cure::Unsign(new));
+        let routes = self.routes.iter().filter(|(id, had)| {
+            let is_other = world
+                .trains
+                .get(id)
+                .is_some_and(|train| train.route != **had);
+            is_other && had.len() > 1
+        });
+        let reroutes = routes.map(|(id, had)| Cure::Reroute(*id, had.clone()));
+        unsign.into_iter().chain(reroutes).collect()
+    }
 }
 
 impl Lookout {
@@ -232,8 +278,7 @@ impl Lookout {
         self.ahead = (on_their_way.count() > 0).then(|| world.foreseeing());
         if self.ahead.is_none() {
             self.known = None;
-            let signals = world.network.signals();
-            self.signals = Some(signals.map(|(post, _)| post).collect());
+            self.well = Some(Well::of(world));
         }
     }
 
@@ -252,15 +297,13 @@ impl Lookout {
         if let Some(work) = &mut self.ahead {
             if let Some(found) = work.go_on() {
                 self.ahead = None;
-                let signals = || world.network.signals().map(|(post, _)| post);
                 if found.is_none() {
-                    self.signals = Some(signals().collect());
+                    self.well = Some(Well::of(world));
                 }
-                self.help = found.as_ref().map(|jam| {
-                    let before = self.signals.as_ref();
-                    let is_new = |post: &Post| before.is_some_and(|all| !all.contains(post));
-                    world.curing(jam, signals().filter(is_new).collect())
-                });
+                let undoes = || self.well.as_ref().map(|well| well.undoes(world));
+                self.help = found
+                    .as_ref()
+                    .map(|jam| world.curing(jam, undoes().unwrap_or_default()));
                 self.known = found;
             }
         } else if let Some(work) = &mut self.help {

@@ -1610,8 +1610,8 @@ fn warning(ui: &mut Ui, game: &mut Game, above: f32) -> f32 {
     let trains = &game.session.world.trains;
     let train = jam.cure.as_ref().and_then(Cure::train);
     let train = train.filter(|id| trains.contains_key(id));
-    let unsigns = match &jam.cure {
-        Some(cure @ Cure::Unsign(_)) => cure.commands(),
+    let undoes = match &jam.cure {
+        Some(cure @ (Cure::Unsign(_) | Cure::Reroute(..))) => cure.commands(),
         _ => Vec::new(),
     };
     let [who, cure] = game::warning(game, jam);
@@ -1622,7 +1622,8 @@ fn warning(ui: &mut Ui, game: &mut Game, above: f32) -> f32 {
             .map(|line| (line, PAPER)),
     );
     lines.push((cure, BRASS));
-    let button = match unsigns.len() {
+    let button = match undoes.len() {
+        _ if matches!(jam.cure, Some(Cure::Reroute(..))) => Some("Give it back".into()),
         0 => train.map(|id| format!("Show {}", trains[&id].name)),
         1 => Some("Take it away".into()),
         _ => Some("Take them away".into()),
@@ -1659,7 +1660,7 @@ fn warning(ui: &mut Ui, game: &mut Game, above: f32) -> f32 {
         ui.text(row, &line, 15.0, color, Align::Left);
     }
     if is_shown {
-        for command in unsigns {
+        for command in undoes {
             game.give(command);
         }
         if let Some(id) = train {

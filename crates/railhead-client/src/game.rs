@@ -1506,6 +1506,9 @@ pub fn warning(game: &Game, jam: &Jam) -> [String; 2] {
         (Some(Cure::Unsign(_)), _) => {
             "The new signals close their way: take them away, or let others face them.".into()
         }
+        (Some(Cure::Reroute(..)), Some(train)) => {
+            format!("Give {} the route back that it had.", train.name)
+        }
         (Some(Cure::TurnBack(_)), Some(train)) => {
             format!("Turn {} back to let the others by.", train.name)
         }
