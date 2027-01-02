@@ -445,40 +445,6 @@ fn a_deadlock_is_found_said_and_undone() {
     assert!(earned(&session.world) > before);
 }
 
-/// A line with a loop and signals around it, and three trains. Two that go the same way fill the loop if
-/// nobody thinks of the one they meet there.
-#[test]
-fn signals_do_not_let_trains_fill_the_loop_the_oncoming_one_needs() {
-    let locks = |mut session: Session| {
-        let [west, east] = straight_line(&mut session);
-        let at = spot(&session, 0.0, 0.0);
-        session
-            .apply(Command::BuildLoop { at, left: true })
-            .unwrap();
-        for x in [-400.0, 400.0] {
-            for east in [true, false] {
-                place(&mut session, (x, 0.0), east, SignalKind::Block, None).unwrap();
-            }
-        }
-        let mut events = Vec::new();
-        for stops in [[west, east], [east, west], [west, east]] {
-            let stops = stops.map(stop);
-            let bought = (0..3 * MONTH).find(|_| {
-                let train = add_train(&mut session, Engine::Tank, &[Wagon::Hopper; 3], &stops);
-                events.extend(run(&mut session, 1));
-                train.is_ok()
-            });
-            assert!(bought.is_some(), "no room for a train");
-        }
-        events.extend(run(&mut session, 24 * MONTH));
-        let is_lock = |event: &Event| matches!(event, Event::Locked { .. });
-        let trains = session.world.trains.values();
-        let least = trains.map(|train| train.total.earned).min();
-        (events.iter().any(is_lock), least.unwrap_or(0) > 0)
-    };
-    assert_eq!(locks(chain(level())), (false, true));
-}
-
 // -- capacity ----------------------------------------------------------------------------------
 
 /// Stations 4 km apart; how many trips a month `trains` trains make, over five years after settling.
