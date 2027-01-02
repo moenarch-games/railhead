@@ -65,7 +65,7 @@ that counts says so when it is paid, and the surveyor (`P`) tells of every way w
    crossover before it; `O` takes the whole line or 600 m.
    Trains that are under way on it are set over to the track for their way and go on; only where one stands between
    the points and a platform somebody has yet to leave, or where the trains would lock each other in on it, is the track
-   ordered, and laid once they have gone on. New track can be laid double from the start. Trains keep left. `C` joins two tracks that lie side by side wherever you want it.
+   ordered, and laid once they have gone on; if that takes more than a month, the game says so. New track can be laid double from the start. Trains keep left. `C` joins two tracks that lie side by side wherever you want it.
 6. **Divide it with signals** (`F`), so that trains follow each other, one to a block. A signal faces one
    way and closes the track to trains from the other, unless another signal faces them. `R` chooses the
    kind: a **block signal** opens when the block behind it is clear, a **junction signal** only when the
