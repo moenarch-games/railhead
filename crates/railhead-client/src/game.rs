@@ -468,7 +468,7 @@ impl Game {
         if self.ordered % (6 * MONTH) == MONTH {
             self.sounds.push("news");
             self.tell(
-                "Still not laid: the second track you ordered. The trains would lock each other in on it, or stand in its way.",
+                "The second track still waits: as the trains stand, it would be in their way.",
                 BRASS,
             );
         }
@@ -1674,10 +1674,14 @@ mod tests {
         assert_eq!(game.session.world.orders.len(), 1);
         game.set_speed(1);
         while game.session.world.tick < 43_200 + MONTH + 20 {
-            assert!(!says(&game, "Still not laid") || game.ordered >= MONTH);
+            assert!(!says(&game, "second track still waits") || game.ordered >= MONTH);
             game.pass(0.5);
         }
-        assert!(says(&game, "Still not laid"), "{:?}", game.notices);
+        assert!(
+            says(&game, "second track still waits"),
+            "{:?}",
+            game.notices
+        );
     }
 
     /// Lets the game look ahead to the end.
