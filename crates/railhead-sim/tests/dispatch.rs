@@ -89,7 +89,7 @@ fn a_second_track_waits_until_it_shuts_no_train_in() {
 #[test]
 fn an_older_game_is_as_it_was_left_and_goes_on_without_a_lock() {
     let record = read(SIX_TRAINS);
-    let Some((mut world, _)) = play(&record, false) else {
+    let Some((world, _)) = play(&record, false) else {
         return;
     };
     let session = Session::resume(record.clone()).expect("the same land");
@@ -99,5 +99,22 @@ fn an_older_game_is_as_it_was_left_and_goes_on_without_a_lock() {
     assert_eq!(saved.once_until, record.ticks);
     let again = Session::resume(saved).expect("it was just saved");
     assert_eq!(again.world.hash(), world.hash());
-    world.take_events();
+}
+
+/// What the dispatcher remembers of its searches saves time and decides nothing: a copy, which begins
+/// without it, goes on the same.
+#[test]
+fn a_copy_goes_on_as_the_game_it_was_made_of() {
+    let Some((mut world, _)) = play(&read(SIX_TRAINS), true) else {
+        return;
+    };
+    let end = world.tick + 2_400;
+    while world.tick < end {
+        let mut copy = world.clone();
+        for _ in 0..300 {
+            world.tick();
+            copy.tick();
+        }
+        assert_eq!(copy.hash(), world.hash(), "at tick {}", world.tick);
+    }
 }

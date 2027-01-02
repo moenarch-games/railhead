@@ -345,44 +345,42 @@ impl World {
                 sign: order.sign.clone(),
             })
         };
-        let waits = |command: &Option<Command>| {
-            let plan = command.as_ref().map(|command| self.plan(command));
-            matches!(plan, Some(Ok(plan)) if !plan.clear.is_empty())
-        };
-        let commands: Vec<Option<Command>> = self.orders.iter().map(command).collect();
-        let Some(index) = commands.iter().position(|command| !waits(command)) else {
+        // The first that waits no longer, with what comes of it.
+        let due = self.orders.iter().enumerate().find_map(|(index, order)| {
+            let planned = command(order).ok_or(Refusal::NoTrackHere);
+            let planned = planned.and_then(|command| Ok((self.plan(&command)?, command)));
+            let waits = matches!(&planned, Ok((plan, _)) if !plan.clear.is_empty());
+            (!waits).then_some((index, planned))
+        });
+        let Some((index, planned)) = due else {
             return;
         };
         let at = self.orders.remove(index).at;
-        let done = match &commands[index] {
-            Some(command) => self.apply(command),
-            None => Err(Refusal::NoTrackHere),
-        };
+        let done = planned.and_then(|(plan, command)| self.carry_out(&command, plan));
         self.events.push(match done {
             Ok(()) => Event::Laid { at },
             Err(why) => Event::NotLaid { at, why },
         });
     }
 
-    /// Lays a second track and the signals along both, or neither.
-    fn lay_signed(
-        &mut self,
-        (at, left, reach): (Spot, bool, Option<f64>),
-        places: &[DVec2],
-    ) -> Result<(), Refusal> {
+    /// Lays a second track as planned and the signals along both, or neither.
+    fn lay_signed(&mut self, plan: Plan, places: &[DVec2]) -> Result<(), Refusal> {
         let mut trial = self.clone();
-        trial.apply(&Command::LaySecond {
-            at,
-            left,
-            reach,
-            sign: Vec::new(),
-        })?;
+        if let Some(works) = plan.works {
+            trial.take_over(*works);
+        }
+        trial.pay(plan.price);
         let signals = trial.signals_along(places).ok_or(Refusal::NoSignals)?;
         for signal in &signals {
             trial.apply(signal)?;
         }
         *self = trial;
         Ok(())
+    }
+
+    fn pay(&mut self, price: Money) {
+        self.cash -= price;
+        self.books.last_mut().expect("a year is open").built += price;
     }
 
     /// Applies `command`.
@@ -392,19 +390,19 @@ impl World {
     /// Why it is refused; the state is then unchanged.
     pub fn apply(&mut self, command: &Command) -> Result<(), Refusal> {
         let plan = self.plan(command)?;
+        self.carry_out(command, plan)
+    }
+
+    /// Does what was planned for `command`.
+    fn carry_out(&mut self, command: &Command, plan: Plan) -> Result<(), Refusal> {
         if !plan.clear.is_empty() {
             self.order(command, plan.price);
             return Ok(());
         }
-        if let Command::LaySecond {
-            at,
-            left,
-            reach,
-            sign,
-        } = command
+        if let Command::LaySecond { sign, .. } = command
             && !sign.is_empty()
         {
-            return self.lay_signed((*at, *left, *reach), sign);
+            return self.lay_signed(plan, sign);
         }
         if let Some(works) = plan.works {
             self.take_over(*works);
@@ -469,8 +467,7 @@ impl World {
             }
             _ => {}
         }
-        self.cash -= plan.price;
-        self.books.last_mut().expect("a year is open").built += plan.price;
+        self.pay(plan.price);
         Ok(())
     }
 }
