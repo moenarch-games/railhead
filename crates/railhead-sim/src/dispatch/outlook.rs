@@ -119,6 +119,13 @@ pub struct Outlook {
     index: BTreeMap<Place, usize>,
     /// Whether two trains at their places can go on for ever, with those that stay where they are.
     pairs: BTreeMap<Vec<usize>, bool>,
+    /// What was asked about already: a position, the trains that move and those it was about, and
+    /// whether these are lost.
+    asked: BTreeMap<(Position, Trains, Trains), bool>,
+    /// The positions from which a way round was found, for the trains that move and those it is about.
+    /// A search that comes to one is done. That never changes an answer, only how soon it is there:
+    /// without it the search would find a way round as well, or give up, and both mean go.
+    good: BTreeMap<(Trains, Trains), BTreeSet<Position>>,
 }
 
 /// Nothing of it is state: a copy works it out anew.
@@ -163,16 +170,16 @@ impl Outlook {
         let mut first = |outlook: &mut Self, those: Trains| {
             ways.iter().position(|legs| {
                 let after = outlook.after(network, seats[train], &now, train, legs);
-                let lasts = outlook.lasts(network, &after, wanted, those, MOST);
-                if lasts == Some(false) && blame.is_none() {
+                let lost = outlook.is_lost(network, &after, wanted, those);
+                if lost && blame.is_none() {
                     blame = outlook.lost_with(network, &after, wanted, those, train);
                 }
-                lasts != Some(false)
+                !lost
             })
         };
         let mut found = first(self, wanted);
         let mut why = Why::Closing;
-        if found.is_none() && self.lasts(network, &now, wanted, wanted, MOST) == Some(false) {
+        if found.is_none() && self.is_lost(network, &now, wanted, wanted) {
             // Trains that are stuck already hold nobody else back.
             let rest = self.salvage(network, &now, wanted);
             found = first(self, rest);
@@ -209,7 +216,7 @@ impl Outlook {
             let seats: Vec<&Seat> = circle.iter().map(|at| &seats[*at]).collect();
             let now: Position = circle.iter().map(|at| all[*at]).collect();
             let wanted = self.wanted(network, &seats, &now);
-            if self.lasts(network, &now, wanted, wanted, MOST) == Some(false) {
+            if self.is_lost(network, &now, wanted, wanted) {
                 let rest = self.salvage(network, &now, wanted);
                 let is_lost = |at: &usize| (wanted & !rest) & bit(*at) != 0;
                 let those = (0..now.len()).filter(is_lost).map(|at| seats[at].train);
@@ -221,13 +228,18 @@ impl Outlook {
 
     /// Forgets what is no longer so.
     fn settle(&mut self, network: &Network) {
-        if self.shape != network.shape || self.places.len() + self.pairs.len() > KEPT {
+        if self.shape != network.shape || self.kept() > KEPT {
             *self = Self {
                 shape: network.shape,
                 number: network.segments.keys().copied().zip(0..).collect(),
                 ..Self::default()
             };
         }
+    }
+
+    fn kept(&self) -> usize {
+        let good = self.good.values().map(BTreeSet::len).sum::<usize>();
+        self.places.len() + self.pairs.len() + self.asked.len() + good
     }
 
     // -- places -----------------------------------------------------------------------------
@@ -668,7 +680,7 @@ impl Outlook {
     /// As many of the trains `wanted` as can go on for ever, where not all can.
     fn salvage(&mut self, network: &Network, now: &Position, wanted: Trains) -> Trains {
         let mut those = wanted;
-        while those != 0 && self.lasts(network, now, wanted, those, MOST) == Some(false) {
+        while those != 0 && self.is_lost(network, now, wanted, those) {
             let mut lost = self.shows_lost(network, now, wanted, those, None);
             if lost == 0 {
                 // The one without which the others can, or else any.
@@ -676,13 +688,24 @@ impl Outlook {
                 let among: Vec<Trains> = among.collect();
                 let one = among.iter().copied().find(|one| {
                     let rest = those & !one;
-                    self.lasts(network, now, wanted, rest, MOST) != Some(false)
+                    !self.is_lost(network, now, wanted, rest)
                 });
                 lost = one.unwrap_or(among[0]);
             }
             those &= !lost;
         }
         those
+    }
+
+    /// Whether it is certain that not all trains `those` can go on for ever from a position.
+    fn is_lost(&mut self, network: &Network, at: &Position, wanted: Trains, those: Trains) -> bool {
+        let question = (at.clone(), wanted, those);
+        if let Some(known) = self.asked.get(&question) {
+            return *known;
+        }
+        let is_lost = self.lasts(network, at, wanted, those, MOST) == Some(false);
+        self.asked.insert(question, is_lost);
+        is_lost
     }
 
     /// Whether the trains `those` can go on for ever from a position, with all `wanted` moving and the
@@ -706,7 +729,35 @@ impl Outlook {
         {
             return Some(false);
         }
-        let mut search = Search::default();
+        let good = self.good.remove(&(wanted, those)).unwrap_or_default();
+        let mut search = Search {
+            good,
+            ..Search::default()
+        };
+        let lasts = self.search(network, &mut search, begin, wanted, those, most);
+        if lasts == Some(true) {
+            let way = search
+                .path
+                .iter()
+                .map(|(at, _)| search.positions[*at].clone());
+            search.good.extend(way);
+        }
+        self.good.insert((wanted, those), search.good);
+        lasts
+    }
+
+    fn search(
+        &mut self,
+        network: &Network,
+        search: &mut Search,
+        begin: &Position,
+        wanted: Trains,
+        those: Trains,
+        most: usize,
+    ) -> Option<bool> {
+        if search.good.contains(begin) {
+            return Some(true);
+        }
         search.come(self, network, begin.clone(), None, 0, wanted);
         while let Some((from, open)) = search.path.last_mut() {
             let from = *from;
@@ -729,6 +780,9 @@ impl Outlook {
                     if search.numbers.len() >= most {
                         return None;
                     }
+                    if search.good.contains(&position) {
+                        return Some(true);
+                    }
                     if self.shows_lost(network, &position, wanted, those, Some(train)) == 0 {
                         search.come(self, network, position, Some(train), round, wanted);
                     } else {
@@ -741,15 +795,19 @@ impl Outlook {
     }
 }
 
+/// A hop that can be tried: the train, its place afterwards and whether it arrives.
+type Open = (usize, usize, bool);
+
 /// A search through the positions: from each to the next until one comes round again.
 #[derive(Default)]
 struct Search {
+    /// From these it is known that a way leads round.
+    good: BTreeSet<Position>,
     positions: Vec<Position>,
     /// Each position seen and its number; none once it is known that it leads nowhere.
     numbers: BTreeMap<Position, Option<usize>>,
-    /// The positions on the way to where it is, and the hops from each that were not tried yet: the
-    /// train, its place afterwards and whether it arrives.
-    path: Vec<(usize, Vec<(usize, usize, bool)>)>,
+    /// The positions on the way to where it is, and the hops from each that were not tried yet.
+    path: Vec<(usize, Vec<Open>)>,
     /// The parts of the way that lead round, each from one position on: the trains that come to a
     /// station in it, and the one that does on the hop into it.
     rounds: Vec<(usize, Trains, Trains)>,

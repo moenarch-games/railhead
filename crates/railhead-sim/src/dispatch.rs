@@ -4,12 +4,17 @@
 //! asks for all the track up to the next place where it can stand: the station it goes to, a
 //! signal, or on track without signals a passing place. It gets all of it or none.
 //!
-//! Two rules decide. Where signals stand, they do: a block is entered only while no other train is
-//! in it, a junction signal also asks for the way out of the block behind it, and nobody is sent
-//! against an oncoming train on a single line. Where none stands, only the track itself has to be
-//! free, and the dispatcher looks whether the trains could still all move on afterwards, so it
-//! does not fill the last free place of a passing loop with a train that the oncoming ones are
-//! waiting for. A platform belongs to neither: that is where the two rules meet.
+//! Two things decide. The first is what the track and the signals allow. Where signals stand, a block
+//! is entered only while no other train is in it, a junction signal also asks for the way out of the
+//! block behind it, and nobody is sent against an oncoming train on a single line. Where none
+//! stands, only the track itself has to be free. A platform belongs to neither: that is where the
+//! two meet.
+//!
+//! The second is the same everywhere: a train goes only where all of them can still go on for ever
+//! afterwards ([`outlook`]). If they could not, it takes another way that is free, and if there is
+//! none it waits. So a clear signal may be passed later than it could be, and never sooner. Games
+//! begun before that looked only whether each train can go on once more, and not at all where
+//! signals stand ([`Foresight`]).
 
 mod outlook;
 
