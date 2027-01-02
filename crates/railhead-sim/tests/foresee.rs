@@ -166,6 +166,29 @@ fn no_lock_comes_without_a_word_and_what_helps_is_said_after_it_too() {
     assert!(!locks(&mut session, 12));
 }
 
+/// Right after one is turned back the others still count as locked, though they come loose.
+#[test]
+fn trains_that_are_about_to_come_loose_are_not_told_of() {
+    let saved = include_str!("saves/718-locks.json");
+    let record: Record = serde_json::from_str(saved).unwrap();
+    let mut session = match Session::resume(record) {
+        Ok(session) => session,
+        Err(why) => return assert!(why.contains("machine"), "{why}"),
+    };
+    assert!(locks(&mut session, 1));
+    let now = session.world.tick;
+    assert_eq!(foresee(&session.world).expect("they are locked").at, now);
+
+    let ids: Vec<_> = session.world.trains.keys().copied().collect();
+    let turned = ids
+        .into_iter()
+        .any(|id| session.apply(Command::TurnBack(id)).is_ok());
+    assert!(turned);
+    assert!(session.world.trains.values().any(|train| train.locked));
+    assert_eq!(foresee(&session.world), None);
+    assert!(!locks(&mut session, 12));
+}
+
 /// What was foreseen reaches so far; with nothing done it is looked on before that is over.
 #[test]
 fn it_looks_on_when_nothing_is_done() {

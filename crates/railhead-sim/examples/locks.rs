@@ -182,7 +182,9 @@ impl Player {
             .as_ref()
             .is_some_and(|(trains, _)| trains.iter().any(|id| jam.trains.contains(id)));
         let world = &self.session.world;
-        if !is_known
+        // The same trains lock once more after one was turned back.
+        let is_next = self.told.as_ref().is_some_and(|(_, at)| *at <= world.tick);
+        if (!is_known || is_next)
             && !jam
                 .trains
                 .iter()
@@ -190,7 +192,8 @@ impl Player {
         {
             let lead = months(jam.at.saturating_sub(known));
             let text = format!(
-                "SAID {} in {lead:.2} by {} {}",
+                "{} {} in {lead:.2} by {} {}",
+                if is_known { "AGAIN" } else { "SAID" },
                 numbers(&jam.trains),
                 self.cause(),
                 judge(world, &self.lookout)
@@ -208,7 +211,7 @@ impl Player {
                 .into_iter()
                 .all(|command| self.session.apply(command).is_ok())
             {
-                if let Cure::Sell(id) | Cure::SellThen(id) = cure {
+                if let Cure::Sell(id) | Cure::SellThen(id) | Cure::SellFirst(id) = cure {
                     self.manager.part_with(id);
                 }
                 self.say(&format!("FOLLOWED {cure:?}"));
@@ -219,7 +222,8 @@ impl Player {
 
     fn hear(&mut self, event: &Event) {
         if let Event::Locked { trains } = event {
-            let known = self.lookout.jam();
+            let known = self.lookout.jam().cloned();
+            let known = known.as_ref();
             let held_by =
                 |id: &TrainId| self.session.world.trains[id].hold.and_then(|hold| hold.by);
             let is_told = known.is_some_and(|jam| {
@@ -239,7 +243,19 @@ impl Player {
                 ));
                 self.told = Some((jam.trains, jam.at));
             }
-            let word = if is_told { "told" } else { "UNTOLD" };
+            // What is known of may have come and gone.
+            let stands = |id: &TrainId| {
+                let train = self.session.world.trains.get(id);
+                train.is_some_and(|train| train.locked) && !trains.contains(id)
+            };
+            let is_stale = known.is_some_and(|jam| {
+                jam.at < self.session.world.tick && !jam.trains.iter().any(stands)
+            });
+            let word = match (is_told, is_stale) {
+                (true, false) => "told",
+                (true, true) => "STALE",
+                _ => "UNTOLD",
+            };
             self.say(&format!("LOCKED {} {word}", numbers(trains)));
         }
         self.lookout.hear(&self.session.world, event);

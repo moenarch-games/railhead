@@ -50,6 +50,8 @@ pub enum Cure {
     Sell(TrainId),
     /// It is lifted off once they have locked each other in: none comes to a station before that.
     SellThen(TrainId),
+    /// It is sold first. That alone is not enough, but of all single sales it gives the most time.
+    SellFirst(TrainId),
 }
 
 impl Cure {
@@ -62,7 +64,8 @@ impl Cure {
             | Self::TurnBack(id)
             | Self::TurnBackThen(id)
             | Self::Sell(id)
-            | Self::SellThen(id) => Some(*id),
+            | Self::SellThen(id)
+            | Self::SellFirst(id) => Some(*id),
         }
     }
 
@@ -75,7 +78,9 @@ impl Cure {
                 stops: stops.clone(),
             }],
             Self::TurnBack(id) | Self::TurnBackThen(id) => vec![Command::TurnBack(*id)],
-            Self::Sell(id) | Self::SellThen(id) => vec![Command::SellTrain(*id)],
+            Self::Sell(id) | Self::SellThen(id) | Self::SellFirst(id) => {
+                vec![Command::SellTrain(*id)]
+            }
         }
     }
 
@@ -115,11 +120,11 @@ impl World {
     /// was done of late.
     #[must_use]
     pub fn curing(&self, jam: &Jam, undoes: Vec<Cure>) -> Errand<Option<Cure>> {
-        let (world, around) = (self.clone(), jam.around.clone());
-        Errand::new(async move { world.cure(&around, undoes).await })
+        let (world, around, at) = (self.clone(), jam.around.clone(), jam.at);
+        Errand::new(async move { world.cure(&around, at, undoes).await })
     }
 
-    async fn cure(&self, around: &[TrainId], undoes: Vec<Cure>) -> Option<Cure> {
+    async fn cure(&self, around: &[TrainId], at: u64, undoes: Vec<Cure>) -> Option<Cure> {
         let there = || around.iter().filter(|id| self.trains.contains_key(id));
         let is_here = |id: &TrainId| self.trains[id].standing_at().is_some();
         // What costs nothing first. A train that can be sold here and now is told before others.
@@ -138,13 +143,20 @@ impl World {
             .chain(sells(false))
             .chain(then().map(|id| Cure::SellThen(*id)))
             .collect();
+        let mut first = None;
+        let mut latest = at;
         for cure in cures {
             // Others that lock elsewhere are another matter.
-            if self.next_jam(Some(&cure), around).await.is_none() {
+            let Some(next) = self.next_jam(Some(&cure), around).await else {
                 return Some(cure);
+            };
+            if let Cure::Sell(id) = cure
+                && next.at > latest
+            {
+                (first, latest) = (Some(Cure::SellFirst(id)), next.at);
             }
         }
-        None
+        first
     }
 
     /// Runs on until trains lock, one of `whose` among them if it names any, although `cure` was done
@@ -164,12 +176,17 @@ impl World {
                     cure = None;
                     cured = world.tick;
                 }
-                // Those that are locked as it begins are not told of again.
-                if whose.is_empty() || world.tick >= cured + LOOSENS {
+                // Of those that are locked as it begins no event tells again. They may be about to come
+                // loose, because one of them was turned back a moment ago.
+                if world.tick >= cured + LOOSENS {
                     let stuck = world.trains.iter().filter(|(_, train)| train.locked);
                     let stuck: Vec<TrainId> = stuck.map(|(id, _)| *id).collect();
                     if stuck.iter().any(is_theirs) {
-                        return Some(world.jam_of(stuck));
+                        let at = self.tick;
+                        return Some(Jam {
+                            at,
+                            ..world.jam_of(stuck)
+                        });
                     }
                 }
             }
@@ -193,7 +210,10 @@ impl World {
             }
         }
         // What could never be done is no help.
-        cure.map(|_| world.jam_of(whose.to_vec()))
+        cure.map(|_| Jam {
+            at: self.tick,
+            ..world.jam_of(whose.to_vec())
+        })
     }
 
     fn jam_of(&self, trains: Vec<TrainId>) -> Jam {
