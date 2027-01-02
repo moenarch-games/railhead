@@ -201,6 +201,8 @@ pub struct Game {
     warned: Vec<TrainId>,
     /// The trains that are to be sold when they next stand in a station.
     pub leaving: Vec<TrainId>,
+    /// For how many ticks a second track has been ordered and not laid.
+    ordered: u64,
     pub floating: Vec<Floating>,
     pub sounds: Vec<&'static str>,
     /// The seed the title page offers.
@@ -256,6 +258,7 @@ impl Game {
             lookout: Lookout::default(),
             warned: Vec::new(),
             leaving: Vec::new(),
+            ordered: 0,
             floating: Vec::new(),
             sounds: Vec::new(),
             seed,
@@ -412,6 +415,7 @@ impl Game {
                 self.hear(&event);
             }
             self.sell_leaving();
+            self.mind_orders();
         }
         self.unsaved += seconds;
         if self.unsaved > SAVE_EVERY {
@@ -452,6 +456,22 @@ impl Game {
         }
         self.chosen = Some(Chosen::Train(id));
         self.route = None;
+    }
+
+    /// Says that a second track that was ordered is still not laid: after a month, and every six more.
+    fn mind_orders(&mut self) {
+        if self.session.world.orders.is_empty() {
+            self.ordered = 0;
+            return;
+        }
+        self.ordered += 1;
+        if self.ordered % (6 * MONTH) == MONTH {
+            self.sounds.push("news");
+            self.tell(
+                "Still not laid: the second track you ordered. The trains would lock each other in on it, or stand in its way.",
+                BRASS,
+            );
+        }
     }
 
     /// Sells the trains that were to go once they stand in a station.
@@ -1613,6 +1633,8 @@ mod tests {
             // The land of some machines differs.
             return;
         }
+        let is_new = |it: &Notice| it.text.contains("New since you saved");
+        assert!(game.notices.iter().any(is_new));
         look(&mut game);
         let jam = game.lookout.jam().expect("it is known").clone();
         let [who, _] = warning(&game, &jam);
@@ -1632,6 +1654,30 @@ mod tests {
         assert!(game.give(cure.commands().remove(0)));
         look(&mut game);
         assert_eq!(game.lookout.jam(), None);
+    }
+
+    /// A game of an older version is told what is new, and a second track that the trains leave no time
+    /// for does not wait in silence.
+    #[test]
+    fn a_second_track_that_waits_for_long_is_spoken_of() {
+        let saved = include_str!("../../railhead-sim/tests/saves/1501-two-lines.json");
+        let mut record: Record = serde_json::from_str(saved).expect("a save");
+        record.ticks = 43_200;
+        let mut game = Game::new(1);
+        game.go_on_with(record);
+        if game.page != Page::Play {
+            // The land of some machines differs.
+            return;
+        }
+        let says = |game: &Game, what: &str| game.notices.iter().any(|it| it.text.contains(what));
+        assert!(!says(&game, "New since you saved"), "it is of today");
+        assert_eq!(game.session.world.orders.len(), 1);
+        game.set_speed(1);
+        while game.session.world.tick < 43_200 + MONTH + 20 {
+            assert!(!says(&game, "Still not laid") || game.ordered >= MONTH);
+            game.pass(0.5);
+        }
+        assert!(says(&game, "Still not laid"), "{:?}", game.notices);
     }
 
     /// Lets the game look ahead to the end.

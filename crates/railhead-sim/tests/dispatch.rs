@@ -7,6 +7,7 @@ use railhead_sim::world::{Event, World};
 
 const SECOND_TRACK: &str = include_str!("saves/1403-second-track.json");
 const SIX_TRAINS: &str = include_str!("saves/1270-six-trains.json");
+const TWO_LINES: &str = include_str!("saves/1501-two-lines.json");
 
 fn read(saved: &str) -> Record {
     serde_json::from_str(saved).expect("a save")
@@ -66,6 +67,16 @@ fn trains_go_on_only_where_all_can_for_ever() {
         trains.map(|train| train.total.earned).sum()
     };
     assert!(earned(&now) > earned(&before));
+}
+
+/// Three trains on a line and four on another that it crosses on the level: the seven together can stand in
+/// more ways than the dispatcher looks at, those of one line cannot.
+#[test]
+fn a_line_that_is_crossed_by_another_is_seen_through() {
+    let Some((_, events)) = play(&read(TWO_LINES), true) else {
+        return;
+    };
+    assert_eq!(locked(&events), Vec::<&Vec<TrainId>>::new());
 }
 
 /// A second track that is laid while a train has passed the points of a station sets it before the
