@@ -546,6 +546,7 @@ impl Game {
                         format!("waits for {other} to come by. A second track lets both run.")
                     }
                     Why::Closing => format!("waits so as not to close the way for {other}."),
+                    Why::Shut => format!("would shut {other} in if it went on, and stays."),
                     Why::NoWay => "finds no track to its next stop.".into(),
                     Why::Barred => "finds its way closed: signals there face one way only.".into(),
                 };

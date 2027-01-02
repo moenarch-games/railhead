@@ -294,7 +294,12 @@ impl World {
         let clear = match changeover::plan(self, &draft.works) {
             Ok(moves) => {
                 draft.works.moves = moves;
-                Vec::new()
+                match command {
+                    Command::LaySecond { sign, .. } => {
+                        changeover::locks_in(self, &draft.works, sign)
+                    }
+                    _ => Vec::new(),
+                }
             }
             Err(blocked) if matches!(command, Command::LaySecond { .. }) => blocked,
             Err(_) => return Err(Refusal::TrainInTheWay),

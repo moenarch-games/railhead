@@ -29,7 +29,7 @@ pub(crate) const BRAKING: f64 = 0.55;
 /// Sideways acceleration a curve may cause.
 const SWAY: f64 = 1.1;
 /// Where a train stops short of the end of a platform.
-const PLATFORM_END: f64 = 7.0;
+pub(crate) const PLATFORM_END: f64 = 7.0;
 
 /// The part of its grip a climb may take for an engine to get going on it.
 pub const SURE: f64 = 0.95;
@@ -207,8 +207,10 @@ pub enum Why {
     Held,
     /// Another train comes the other way on a single line.
     Oncoming,
-    /// Going on would leave other trains no way.
+    /// Going on now would leave other trains no way.
     Closing,
+    /// It could never go on again without leaving others no way.
+    Shut,
     /// No track leads to its next stop.
     NoWay,
     /// Track leads there, but signals close it for this way.
