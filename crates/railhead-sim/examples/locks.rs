@@ -3,8 +3,9 @@
 //! often that is said before it happens, whether it happens if nobody listens, and whether what is
 //! advised helps. The third argument is how many play at once. After it: `follows` has the player do
 //! what is advised; `hands` does everything a hand could do to the railway of the 36th month, once each
-//! on a copy; `before` has the trains let go by the rule of version 11, to compare; `keep DIRECTORY` keeps the games as they are in the 48th month. `locks cost` reads such a
-//! game and tells how long a look ahead takes.
+//! on a copy; `before` has the trains let go by the rule of version 11, to compare; `keep DIRECTORY`
+//! keeps the games as they are in the 48th month. `locks cost` reads such a game and tells how long a
+//! look ahead takes.
 mod surveys;
 
 use std::collections::BTreeMap;

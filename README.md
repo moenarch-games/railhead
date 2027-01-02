@@ -64,14 +64,15 @@ that counts says so when it is paid, and the surveyor (`P`) tells of every way w
    one along it, round its curves and over its bridges, with a platform at each station and a
    crossover before it; `O` takes the whole line or 600 m.
    Trains that are under way on it are set over to the track for their way and go on; only where one stands between
-   the points and a platform somebody has yet to leave is the track ordered, and laid once it has gone on. New track
-   can be laid double from the start. Trains keep left. `C` joins two tracks that lie side by side wherever you want it.
+   the points and a platform somebody has yet to leave, or where the trains would lock each other in on it, is the track
+   ordered, and laid once they have gone on. New track can be laid double from the start. Trains keep left. `C` joins two tracks that lie side by side wherever you want it.
 6. **Divide it with signals** (`F`), so that trains follow each other, one to a block. A signal faces one
    way and closes the track to trains from the other, unless another signal faces them. `R` chooses the
    kind: a **block signal** opens when the block behind it is clear, a **junction signal** only when the
    train can also leave that block, so it never stands across a junction, a crossing or a station. `O`
    sets one signal or a row of them. Click a signal again to take it away. Track without signals goes on
-   working by itself.
+   working by itself. With signals or without, a train goes on only where all trains can still get past each other
+   afterwards. So it sometimes takes the other track of a loop, or stands at a clear signal: a click on it says for whom.
 7. **Cross other lines** by laying track across them, over them on a bridge or on the level (`O`). A
    crossing on the level is cheap, but only one line has it at a time. If both lines have signals there, both
    lie in one block; one without signals goes on working by itself.
@@ -79,8 +80,8 @@ that counts says so when it is paid, and the surveyor (`P`) tells of every way w
    carries month by month, how much of their time its trains wait, and where. A waiting train says at
    which signal it stands and for which train. A train is not sold where it would lock the others in
    at once: wait until one has left the station, or give the line more room. Whatever else you do, a train bought, a
-   route changed, track laid or taken up, a signal placed, the game looks ahead. If trains will **lock each other
-   in** it says so over the tools, which ones and when, and what helps: take the signal away again, give a
+   route changed, track laid or taken up, a signal placed, the game looks ahead. Trains keep out of each other's way where they can, but
+   on a few railways there is none for all of them. If they will **lock each other in** it says so over the tools, which ones and when, and what helps: take the signal away again, give a
    train its route back, turn one back, or sell one. **Show** opens that train. **Sell at stop** in its panel
    sells it when it next stands in a station. The word stays until it is seen to, also when the trains have
    locked; a locked train can be lifted off.
@@ -157,7 +158,8 @@ The title page picks the map: every number is another one, and `?seed=N` in the 
 | Drop what is in hand | `Escape` |
 | Help, sound, shadows | `H` |
 
-The game saves itself: in the browser's storage, or under `~/.config/railhead` on the desktop.
+The game saves itself: in the browser's storage, or under `~/.config/railhead` on the desktop. A game saved by an
+older version is found as it was left and goes on by today's rules; a very old one is refused, with a word why.
 
 A plan compares the tunnel with the way round the hill, and a dashed line marks a train's way under it:
 

@@ -21,7 +21,7 @@ const SETS_OVER: u32 = 9;
 const CIRCLES: u32 = 11;
 /// The first version in which the dispatcher sees to it that all trains can go on for ever, not only
 /// once. An older session goes on by that from where it was saved, too.
-const FOR_EVER: u32 = 12;
+pub const FOR_EVER: u32 = 12;
 
 /// Everything needed to play a session again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
