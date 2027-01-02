@@ -426,3 +426,50 @@ Readings of the owner's words that they have not confirmed; open to correction.
   games begun now, though a train that would lock the others in is not sold (Q53.i30): it came up in 2 of 540 games
   of version 11 (maps 1020 and 1031), and who does not load the game again hears of it only when it has happened.
   *Recommendation:* look ahead after every purchase of a train as well, in a step of its own.
+- **Q62.i33** What happens when something the player does makes it certain that trains will lock each other in?
+  *Interim:* it is done, and said at once. Only a train that closes the line the moment it is bought is refused, as
+  before (Q53.i30). After every purchase, route, track and signal, and after loading, a copy of the game runs 30 months
+  on; if trains lock in it, a box over the tools names them, when, and what helps. This takes up Q61.i31. Nothing more is
+  refused, because signals and track are laid step by step and are often wrong only until the next step is done, because
+  the answer takes up to some seconds, and because a refusal would change what saved games mean. On copies of 200
+  railways of the scripted company (maps 1241 to 1440, month 36) these deeds made a lock certain:
+
+  | What is done | Times | Locks |
+  | --- | --- | --- |
+  | A signal placed somewhere on the line | 910 | 77 % |
+  | A row of signals, one way | 868 | 79 % |
+  | A train sent to another line | 1,241 | 77 % |
+  | A second track laid for 600 m | 220 | 15 % |
+  | A second track for the whole line | 141 | 12 % |
+  | A loop or a second track taken up | 1,144 | 12 % |
+  | A train turned back | 122 | 4 % |
+  | A signal taken away | 520 | 0.6 % |
+  | A train bought that is not refused | 529 | 0.4 % |
+  | A loop laid, a train sold, stopped, made longer or shorter | 5,169 | 0 |
+
+  A signal is placed at random there, which a player does not do. In the games the company played itself, 18 of 539
+  locked, 47 times, and all 47 were said before; every one of the 47 words came true when nobody listened. With the
+  advice taken 4 games locked, 7 times. What made the lock certain was a second track in 10 of 19 cases, a train bought
+  or given a route in 8, new track in one; the other 28 were the same trains once more after one was turned back.
+  Half of the 19 were known less than a month ahead, which is a minute, and the shortest 15 seconds.
+  *Recommendation:* keep.
+- **Q63.i33** What is advised first? *Interim:* what costs nothing: turn a train back, now or once they have locked;
+  take away the signals, or give back the route, that were not there when all was well; only then sell a train, one that
+  stands in a station before others. Each is tried on a copy, and only what helps for 30 months is said. Of 47 words 41
+  carried advice that freed the trains, also when it was taken ten seconds later. In 4 no single step was enough: the
+  train is named whose sale gives the most time, with the word that one alone is not enough. In 2, both on one
+  overfull railway (map 1253), what was advised did not hold; the game looks anew after every deed and says so. A train that was just bought loses 60 % of its price when it is sold
+  again. *Recommendation:* keep. If the loss annoys, pay the full price back for a train sold within a month.
+- **Q64.i33** How far does it look, and how much of each frame may it take? *Interim:* 30 months, anew after 15 in which
+  nothing was done, 4 milliseconds a frame. In games of month 48 a look takes 0.08 seconds of reckoning in the median and
+  0.3 or less in nine of ten; with a lock to solve 0.9 in the median; the worst of 539 took 4.9 seconds, 6.4 as
+  WebAssembly under Node, which is half a minute of frames. WebAssembly takes about half as long again as the desktop. A
+  single step stays under 5 milliseconds as a rule; the longest was 33, and 57 as WebAssembly: one tick in which the
+  dispatcher searches a way. *Recommendation:* keep, and look at the dispatcher's search if it is felt.
+- **Q65.i33** Should the dispatcher not drive trains into a lock at all? *Interim:* it still does. It sees to it that each
+  train can go on once, not that all can go on for ever, and it may prefer a way on which two meet though another is
+  free. To change that changes how every game goes on, so it needs a new version of the saves. *Recommendation:* make it
+  the next step for trains, if the owner finds after playing that the word comes too often.
+- **Q66.i33** What does "Sell at stop" do in a train's panel? *Interim:* a train can be sold only where it stands in a
+  station, so one that is under way can be marked, and goes at its next stop. The mark is not saved with the game.
+  *Recommendation:* keep.

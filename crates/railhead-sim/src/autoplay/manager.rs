@@ -493,14 +493,19 @@ impl Manager {
                 continue;
             }
             if *turned >= TURNED && session.apply(Command::SellTrain(id)).is_ok() {
-                for line in &mut self.lines {
-                    if line.trains.contains(&id) {
-                        line.trains.retain(|other| *other != id);
-                        line.most = line.trains.len().max(1);
-                        line.bears = line.most;
-                    }
-                }
+                self.part_with(id);
                 break;
+            }
+        }
+    }
+
+    /// A train is sold because its line has no room for it: no other is bought in its place.
+    pub fn part_with(&mut self, id: TrainId) {
+        for line in &mut self.lines {
+            if line.trains.contains(&id) {
+                line.trains.retain(|other| *other != id);
+                line.most = line.trains.len().max(1);
+                line.bears = line.most;
             }
         }
     }

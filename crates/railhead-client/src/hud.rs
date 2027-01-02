@@ -8,6 +8,7 @@ use railhead_sim::command::{Command, StationSite};
 use railhead_sim::compare::{Comparison, Way};
 use railhead_sim::crossing::Crossing;
 use railhead_sim::double::Crossover;
+use railhead_sim::foresee::Cure;
 use railhead_sim::places::{Recipe, Site};
 use railhead_sim::scenario::Outcome;
 use railhead_sim::service;
@@ -22,7 +23,7 @@ use railhead_sim::world::{REACH, World};
 use crate::charter;
 use crate::controls::Controls;
 use crate::game::{
-    Chosen, EVERY, GRADIENTS, Game, LIFT_STEP, MONTHS, Page, STRETCH, Settings, Tool, front,
+    self, Chosen, EVERY, GRADIENTS, Game, LIFT_STEP, MONTHS, Page, STRETCH, Settings, Tool, front,
     post_at, pounds,
 };
 use crate::store::Options;
@@ -61,6 +62,7 @@ pub fn draw(ui: &mut Ui, game: &mut Game, controls: &Controls, options: &mut Opt
             } else if options.hints() && game.enquiry.is_none() {
                 first_steps(ui, game, options);
             }
+            above = warning(ui, game, above);
             end(ui, game);
             // The names lie under the panels, but the panels take the pointer first.
             let panels = ui.items.split_off(first);
@@ -1268,7 +1270,10 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
     let height =
         226.0 + LINE * (1.0 + trip.len() as f32) + 134.0 + extra + 30.0 * stops.len().max(1) as f32;
     let (mut area, closed) = side_panel(ui, height, &train.name, &about);
-    let (doing, color) = status(world, train);
+    let (mut doing, color) = status(world, train);
+    if game.leaving.contains(&id) {
+        doing = format!("{doing}, to be sold there");
+    }
     ui.text(area.row(LINE), &doing, 15.0, color, Align::Left);
     let mut speed = format!("{:.0} km/h", train.speed * 3.6);
     if !world.underground(id).is_empty() {
@@ -1365,12 +1370,14 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
         ui.disabled(row.column(84.0), "Start");
     }
     row.column(6.0);
+    let mut leaves = game.leaving.contains(&id);
     if standing {
         if ui.button(row.column(100.0), "Sell", false) {
             order = Some(Command::SellTrain(id));
         }
-    } else {
-        ui.disabled(row.column(100.0), "Sell");
+    } else if ui.button(row.column(100.0), "Sell at stop", leaves) {
+        // It is sold once it stands in a station, unless one thinks better of it.
+        leaves ^= true;
     }
     area.row(8.0);
     // What it has, or is to have, unless something else is looked at.
@@ -1436,6 +1443,10 @@ fn train(ui: &mut Ui, game: &mut Game, id: TrainId) -> bool {
     if let Some(order) = order {
         game.give(order);
     }
+    game.leaving.retain(|other| *other != id);
+    if leaves {
+        game.leaving.push(id);
+    }
     if let Some(follow) = follow {
         game.set_follow(follow);
     }
@@ -1489,10 +1500,16 @@ fn trains(ui: &mut Ui, game: &mut Game) {
     if world.trains.is_empty() {
         return;
     }
+    // Under them stands what is told of them.
+    let below = if game.lookout.jam().is_some() {
+        340.0
+    } else {
+        260.0
+    };
     let shown = world
         .trains
         .len()
-        .min(((ui.size.y - 260.0) / 42.0) as usize);
+        .min(((ui.size.y - below) / 42.0) as usize);
     let width = 268.0;
     let height = 38.0 + 42.0 * shown as f32;
     let panel = Area::new(ui.size.x - width - 12.0, 66.0, width, height);
@@ -1525,16 +1542,7 @@ fn trains(ui: &mut Ui, game: &mut Game) {
         ui.text(row.row(15.0), &doing, 12.0, color, Align::Left);
     }
     if let Some(id) = picked {
-        let train = &world.trains[&id];
-        let (leg, along) = train.locate(&world.network, train.front);
-        let at = world.network.segments[&leg.segment].path.at(along).0;
-        game.camera.wanted = (at, game.camera.wanted.1.min(420.0));
-        game.take_tool(Tool::Look);
-        if game.follow.is_some() {
-            game.set_follow(Some(id));
-        }
-        game.chosen = Some(Chosen::Train(id));
-        game.route = None;
+        game.show_train(id);
     }
 }
 
@@ -1590,6 +1598,95 @@ fn first_steps(ui: &mut Ui, game: &Game, options: &mut Options) {
         let color = if current == Some(index) { PAPER } else { FADED };
         ui.text(row, text, 15.0, color, Align::Left);
     }
+}
+
+/// Trains that will lock each other in, or have: it stands over the tools, clear of them and of the panels, for
+/// as long as nothing is done about it. Returns the height it begins at.
+fn warning(ui: &mut Ui, game: &mut Game, above: f32) -> f32 {
+    const WIDEST: f32 = 560.0;
+    let Some(jam) = game.lookout.jam() else {
+        return above;
+    };
+    let trains = &game.session.world.trains;
+    let train = jam.cure.as_ref().and_then(Cure::train);
+    let train = train.filter(|id| trains.contains_key(id));
+    let undoes = match &jam.cure {
+        Some(cure @ (Cure::Unsign(_) | Cure::Reroute(..))) => cure.commands(),
+        _ => Vec::new(),
+    };
+    let [who, cure] = game::warning(game, jam);
+    let mut lines: Vec<(String, u32)> = Vec::new();
+    lines.extend(
+        wrapped(ui, &who, WIDEST)
+            .into_iter()
+            .map(|line| (line, PAPER)),
+    );
+    lines.push((cure, BRASS));
+    let button = match undoes.len() {
+        _ if matches!(jam.cure, Some(Cure::Reroute(..))) => Some("Give it back".into()),
+        0 => train.map(|id| format!("Show {}", trains[&id].name)),
+        1 => Some("Take it away".into()),
+        _ => Some("Take them away".into()),
+    };
+    let room = button
+        .as_ref()
+        .map_or(0.0, |label| ui.width(label, 15.0) + 30.0);
+    let widest = lines.iter().enumerate().map(|(index, (line, _))| {
+        let beside = if index + 1 == lines.len() { room } else { 0.0 };
+        ui.width(line, 15.0) + beside
+    });
+    let width = widest.fold(0.0, f32::max) + 34.0;
+    let height = 16.0 + 24.0 * lines.len() as f32;
+    let low = above.min(ui.size.y - 64.0) - 8.0;
+    let area = Area::new(ui.size.x - 12.0 - width, low - height, width, height);
+    ui.panel(area);
+    ui.fill(
+        Area::new(area.at.x + 8.0, area.at.y + 10.0, 4.0, height - 20.0),
+        2.0,
+        RED,
+        1.0,
+    );
+    let mut rest = area.inset(8.0);
+    rest.column(12.0);
+    let last = lines.len() - 1;
+    let mut is_shown = false;
+    for (index, (line, color)) in lines.into_iter().enumerate() {
+        let mut row = rest.row(24.0);
+        if index == last
+            && let Some(label) = &button
+        {
+            is_shown = ui.button(row.right(room - 8.0), label, false);
+        }
+        ui.text(row, &line, 15.0, color, Align::Left);
+    }
+    if is_shown {
+        for command in undoes {
+            game.give(command);
+        }
+        if let Some(id) = train {
+            game.show_train(id);
+        }
+    }
+    area.at.y
+}
+
+/// `text` in lines no wider than `most`.
+fn wrapped(ui: &Ui, text: &str, most: f32) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split(' ') {
+        let line = lines.last_mut().expect("there is one");
+        let longer = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if line.is_empty() || ui.width(&longer, 15.0) <= most {
+            *line = longer;
+        } else {
+            lines.push(word.to_string());
+        }
+    }
+    lines
 }
 
 fn notices(ui: &mut Ui, game: &Game, above: f32) {

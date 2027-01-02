@@ -77,10 +77,13 @@ that counts says so when it is paid, and the surveyor (`P`) tells of every way w
    lie in one block; one without signals goes on working by itself.
 8. **Look at the traffic** (`V`): the blocks on the map, red where a train holds one, what each line
    carries month by month, how much of their time its trains wait, and where. A waiting train says at
-   which signal it stands and for which train. When trains have locked each other in, the game says so
-   and offers what gets them out. A train is not sold where it would lock the others in: wait until one has left the
-   station, or give the line more room. In a game begun before that was so, trains may stand so that they
-   will never get past each other: then the game says so when you load it, and which train to turn back or sell.
+   which signal it stands and for which train. A train is not sold where it would lock the others in
+   at once: wait until one has left the station, or give the line more room. Whatever else you do, a train bought, a
+   route changed, track laid or taken up, a signal placed, the game looks ahead. If trains will **lock each other
+   in** it says so over the tools, which ones and when, and what helps: take the signal away again, give a
+   train its route back, turn one back, or sell one. **Show** opens that train. **Sell at stop** in its panel
+   sells it when it next stands in a station. The word stays until it is seen to, also when the trains have
+   locked; a locked train can be lifted off.
 
 9. **Better a line** that has become too full, too slow or too steep for what it now carries. Click its two
    stations with the surveyor (`P`), and what can be done about it is shown beside what it brings now: other

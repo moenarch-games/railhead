@@ -8,8 +8,7 @@ use railhead_sim::command::{Anchor, Command, Course, PLATFORM, Plan, StationSite
 use railhead_sim::compare::Comparison;
 use railhead_sim::crossing::Crossing;
 use railhead_sim::double::Crossover;
-use railhead_sim::errand::Errand;
-use railhead_sim::foresee::{Cure, Jam};
+use railhead_sim::foresee::{Cure, Jam, Lookout};
 use railhead_sim::geometry::{perp, turned};
 use railhead_sim::places::SiteKind;
 use railhead_sim::replay::{Record, Session};
@@ -59,8 +58,8 @@ const ROUND: u32 = 0xd8d2c0;
 /// The tunnels there are, while something is built.
 const UNDER: u32 = 0xc9b58a;
 const PLANNED: u32 = 0x9be07a;
-/// How much of a frame goes into looking ahead, after a game was loaded.
-const FORESEES: Duration = Duration::from_millis(12);
+/// How much of a frame goes into looking ahead whether trains will lock each other in.
+const FORESEES: Duration = Duration::from_millis(4);
 /// Seconds between saves.
 const SAVE_EVERY: f64 = 15.0;
 
@@ -196,9 +195,12 @@ pub struct Game {
     /// The train the camera goes along with.
     pub follow: Option<TrainId>,
     pub notices: Vec<Notice>,
-    /// Whether trains of the game that goes on will lock each other in: looked into, and found.
-    foreseeing: Option<Errand<Option<Jam>>>,
-    foreseen: Option<(Jam, String)>,
+    /// Whether trains will lock each other in.
+    pub lookout: Lookout,
+    /// The trains it was last told of, so that the same news sounds once.
+    warned: Vec<TrainId>,
+    /// The trains that are to be sold when they next stand in a station.
+    pub leaving: Vec<TrainId>,
     pub floating: Vec<Floating>,
     pub sounds: Vec<&'static str>,
     /// The seed the title page offers.
@@ -251,8 +253,9 @@ impl Game {
             enquiry: None,
             follow: None,
             notices: Vec::new(),
-            foreseeing: None,
-            foreseen: None,
+            lookout: Lookout::default(),
+            warned: Vec::new(),
+            leaving: Vec::new(),
             floating: Vec::new(),
             sounds: Vec::new(),
             seed,
@@ -285,7 +288,7 @@ impl Game {
             Ok(session) => {
                 self.show_map(session.world.seed);
                 self.acknowledged = session.world.outcome != Outcome::Open;
-                self.foreseeing = Some(session.world.foreseeing());
+                self.lookout.look(&session.world);
                 self.session = session;
                 self.page = Page::Play;
                 self.speed = 0;
@@ -336,7 +339,7 @@ impl Game {
         match self.session.apply(command) {
             Ok(()) => {
                 self.sounds.push("built");
-                self.foresee_again();
+                self.lookout.look(&self.session.world);
                 if self.session.world.orders.len() > orders {
                     self.tell(
                         "Ordered: laid once the train at the points has gone on.",
@@ -401,8 +404,10 @@ impl Game {
             }
             self.session.world.tick();
             for event in self.session.world.take_events() {
+                self.lookout.hear(&self.session.world, &event);
                 self.hear(&event);
             }
+            self.sell_leaving();
         }
         self.unsaved += seconds;
         if self.unsaved > SAVE_EVERY {
@@ -412,51 +417,50 @@ impl Game {
         f64::from(ticks) / f64::from(TICKS_PER_SECOND)
     }
 
-    /// Looks a bit further ahead whether trains will lock each other in, and says so for as long as
-    /// nothing is done about it.
+    /// Looks a bit further ahead whether trains will lock each other in.
     fn foresee(&mut self) {
-        if let Some(mut work) = self.foreseeing.take() {
-            let begun = Instant::now();
-            let mut found = work.go_on();
-            while found.is_none() && begun.elapsed() < FORESEES {
-                found = work.go_on();
+        let begun = Instant::now();
+        while self.lookout.go_on(&self.session.world) && begun.elapsed() < FORESEES {}
+        let Some(jam) = self.lookout.jam() else {
+            if !self.lookout.is_looking() {
+                self.warned.clear();
             }
-            match found {
-                None => self.foreseeing = Some(work),
-                Some(found) => {
-                    let told = self.foreseen.take();
-                    self.foreseen = found.map(|jam| {
-                        let text = warning(&self.session.world, &jam);
-                        (jam, text)
-                    });
-                    if let Some((_, text)) = told {
-                        self.notices.retain(|notice| notice.text != text);
-                    }
-                    if let Some((jam, _)) = &self.foreseen {
-                        self.sounds.push("news");
-                        // Its panel has the button for it.
-                        let cure = jam.cure.map(|cure| Chosen::Train(cure.train()));
-                        self.chosen = cure.or(self.chosen);
-                    }
-                }
-            }
-        }
-        let Some((jam, text)) = self.foreseen.take() else {
             return;
         };
-        let trains = &self.session.world.trains;
-        let mut whose = jam.trains.iter().filter_map(|id| trains.get(id));
-        // Once they are locked the game says what to do.
-        if !whose.any(|train| train.locked) {
-            self.tell(&text, RED);
-            self.foreseen = Some((jam, text));
+        if !jam.trains.iter().any(|id| self.warned.contains(id)) {
+            self.sounds.push("news");
         }
+        self.warned.clone_from(&jam.trains);
     }
 
-    /// Something was done that may help trains that will lock each other in.
-    pub(crate) fn foresee_again(&mut self) {
-        if self.foreseen.is_some() || self.foreseeing.is_some() {
-            self.foreseeing = Some(self.session.world.foreseeing());
+    /// Opens the panel of a train and goes there.
+    pub fn show_train(&mut self, id: TrainId) {
+        let Some(train) = self.session.world.trains.get(&id) else {
+            return;
+        };
+        let (leg, along) = train.locate(&self.session.world.network, train.front);
+        let segment = &self.session.world.network.segments[&leg.segment];
+        let at = segment.path.at(along).0;
+        self.camera.wanted = (at, self.camera.wanted.1.min(420.0));
+        self.take_tool(Tool::Look);
+        if self.follow.is_some() {
+            self.set_follow(Some(id));
+        }
+        self.chosen = Some(Chosen::Train(id));
+        self.route = None;
+    }
+
+    /// Sells the trains that were to go once they stand in a station.
+    fn sell_leaving(&mut self) {
+        let trains = &self.session.world.trains;
+        self.leaving.retain(|id| trains.contains_key(id));
+        let stands = |id: &TrainId| trains[id].standing_at().is_some();
+        if let Some(index) = self.leaving.iter().position(stands) {
+            let id = self.leaving.remove(index);
+            let name = trains[&id].name.clone();
+            if self.give(Command::SellTrain(id)) {
+                self.tell(&format!("{name} is sold."), GREEN);
+            }
         }
     }
 
@@ -548,18 +552,8 @@ impl Game {
                 let text = format!("{} {why}", name(train));
                 self.tell(&text, BRASS);
             }
-            Event::Locked { trains } => {
-                let who = match names(world, trains).as_slice() {
-                    [one] => format!("{one} cannot go on"),
-                    [first @ .., last] => {
-                        format!("{} and {last} lock each other in", first.join(", "))
-                    }
-                    [] => return,
-                };
-                let text = format!("{who}. Choose one to turn it back or lift it off.");
-                self.sounds.push("news");
-                self.tell(&text, RED);
-            }
+            // What is said of it stands over the tools until it is seen to.
+            Event::Locked { .. } => self.sounds.push("news"),
             Event::InDebt { months_left } => {
                 let text =
                     format!("The company is in debt: {months_left} months left to get out of it.");
@@ -1480,28 +1474,72 @@ fn names<'a>(world: &'a World, trains: &[TrainId]) -> Vec<&'a str> {
     known.map(|train| train.name.as_str()).collect()
 }
 
-/// What is to be done about trains that will lock each other in.
-fn warning(world: &World, jam: &Jam) -> String {
-    let who = match names(world, &jam.trains).as_slice() {
+/// Which trains will lock each other in and when, or have already, and what is to be done about it.
+pub fn warning(game: &Game, jam: &Jam) -> [String; 2] {
+    let world = &game.session.world;
+    let (who, are_many) = match names(world, &jam.trains).as_slice() {
         [first @ .., last] if !first.is_empty() => {
-            format!("{} and {last} will lock each other in", first.join(", "))
+            (format!("{} and {last}", first.join(", ")), true)
         }
-        one => format!("{} will be locked in", one.join("")),
+        one => (one.join(""), false),
     };
-    let when = match jam.after.div_ceil(MONTH) {
+    let is_locked = jam
+        .trains
+        .iter()
+        .any(|id| world.trains.get(id).is_some_and(|t| t.locked));
+    let when = match jam.at.saturating_sub(world.tick).div_ceil(MONTH) {
         0 | 1 => "within a month".into(),
         months => format!("within {months} months"),
     };
-    let name = |id: TrainId| &world.trains[&id].name;
-    let cure = match jam.cure {
-        Some(Cure::TurnBack(id)) => format!("Turn {} back to let the others by.", name(id)),
-        Some(Cure::Sell(id)) if world.trains[&id].standing_at().is_some() => {
-            format!("Sell {}: it stands in their way.", name(id))
-        }
-        Some(Cure::Sell(id)) => format!("Sell {} at the next station.", name(id)),
-        None => "Sell some of them, or lay a loop or a second track.".into(),
+    let what = match (is_locked, are_many) {
+        (true, true) => format!("{who} have locked each other in."),
+        (true, false) => format!("{who} is locked in."),
+        (false, true) => format!("{who} will lock each other in {when}."),
+        (false, false) => format!("{who} will be locked in {when}."),
     };
-    format!("{who} {when}. {cure}")
+    let train = jam.cure.as_ref().and_then(Cure::train);
+    let train = train.and_then(|id| world.trains.get(&id));
+    let cure = match (&jam.cure, train) {
+        (Some(Cure::Unsign(posts)), _) if posts.len() == 1 => {
+            "The new signal closes their way: take it away, or let another face it.".into()
+        }
+        (Some(Cure::Unsign(_)), _) => {
+            "The new signals close their way: take them away, or let others face them.".into()
+        }
+        (Some(Cure::Reroute(..)), Some(train)) => {
+            format!("Give {} the route back that it had.", train.name)
+        }
+        (Some(Cure::TurnBack(_)), Some(train)) => {
+            format!("Turn {} back to let the others by.", train.name)
+        }
+        (Some(Cure::TurnBackThen(_)), Some(train)) => {
+            format!("Once they stand, turn {} back: that is enough.", train.name)
+        }
+        (Some(Cure::SellThen(_)), Some(train)) if !train.locked => {
+            format!("Once they stand, lift {} off: that is enough.", train.name)
+        }
+        (Some(Cure::SellFirst(_)), Some(train)) if train.locked => {
+            format!("Lift {} off first: one alone is not enough.", train.name)
+        }
+        (Some(Cure::SellFirst(_)), Some(train)) => {
+            format!("Sell {} first: one alone is not enough.", train.name)
+        }
+        (Some(Cure::Sell(_) | Cure::SellThen(_)), Some(train)) if train.locked => {
+            format!("Lift {} off, or give the line more room.", train.name)
+        }
+        (Some(Cure::Sell(_)), Some(train)) if train.standing_at().is_some() => {
+            format!("Sell {}, or give the line more room.", train.name)
+        }
+        (Some(Cure::Sell(_)), Some(train)) => {
+            format!(
+                "Sell {} at the next station, or give the line more room.",
+                train.name
+            )
+        }
+        _ if game.lookout.seeks_help() => "Looking for what helps ...".into(),
+        _ => "Undo what was done last, sell some of them, or lay a loop.".into(),
+    };
+    [what, cure]
 }
 
 #[cfg(test)]
@@ -1570,31 +1608,33 @@ mod tests {
             // The land of some machines differs.
             return;
         }
-        let look = |game: &mut Game| {
-            while game.foreseeing.is_some() {
-                game.pass(0.016);
-            }
-        };
-        let warns = |game: &Game| {
-            let mut notices = game.notices.iter();
-            notices.any(|notice| notice.text.contains("will lock each other in"))
-        };
         look(&mut game);
-        assert!(warns(&game), "{:?}", game.notices);
-        // It stays for as long as nothing is done, however long the others are shown.
+        let jam = game.lookout.jam().expect("it is known").clone();
+        let [who, _] = warning(&game, &jam);
+        assert!(who.contains("will lock each other in"), "{who}");
+        // It stays for as long as nothing is done.
         for _ in 0..30 {
             game.pass(1.0);
         }
-        assert!(warns(&game), "{:?}", game.notices);
-        let (jam, _) = game.foreseen.clone().expect("it is known");
+        assert_eq!(game.lookout.jam(), Some(&jam));
         let cure = jam.cure.expect("something helps");
-        assert_eq!(game.chosen, Some(Chosen::Train(cure.train())));
-        assert!(game.give(match cure {
-            Cure::TurnBack(id) => Command::TurnBack(id),
-            Cure::Sell(id) => Command::SellTrain(id),
-        }));
+        let train = cure.train().expect("one of them");
+        game.show_train(train);
+        assert_eq!(game.chosen, Some(Chosen::Train(train)));
+        while !cure.is_due(&game.session.world) {
+            game.session.world.tick();
+        }
+        assert!(game.give(cure.commands().remove(0)));
         look(&mut game);
-        assert!(!warns(&game), "{:?}", game.notices);
+        assert_eq!(game.lookout.jam(), None);
+    }
+
+    /// Lets the game look ahead to the end.
+    fn look(game: &mut Game) {
+        game.pass(0.0);
+        while game.lookout.is_looking() {
+            game.pass(0.0);
+        }
     }
 
     #[test]

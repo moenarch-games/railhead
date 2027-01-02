@@ -9,10 +9,12 @@ use railhead_sim::cargo::Wagon;
 use railhead_sim::charter::{Kind, Tally};
 use railhead_sim::command::{Anchor, Command, Course, StationSite};
 use railhead_sim::crossing::Crossing;
+use railhead_sim::foresee::Lookout;
 use railhead_sim::geometry::turned;
 use railhead_sim::places::SiteKind;
 use railhead_sim::replay::Session;
 use railhead_sim::scenario::Scenario;
+use railhead_sim::signal::SignalKind;
 use railhead_sim::survey::{POUND, Refusal, Survey};
 use railhead_sim::track::{Spot, StationId};
 use railhead_sim::traffic::Bore;
@@ -442,6 +444,45 @@ impl Stage {
             Err(refusal) => println!("the tunnel is not doubled: {refusal}"),
             Ok(()) => wait_for_orders(session),
         }
+    }
+
+    /// Does the first thing to the line that makes its trains lock each other in, and shows the train
+    /// that is told to go.
+    fn lock_in(&mut self) {
+        let world = &self.game.session.world;
+        let open = world.network.segments.iter();
+        let open = open.filter(|(_, track)| track.station.is_none());
+        let deeds = open.flat_map(|(id, track)| {
+            let signal = |forward| Command::PlaceSignal {
+                at: Spot {
+                    segment: *id,
+                    along: track.length() / 2.0,
+                },
+                forward,
+                kind: SignalKind::Block,
+                every: None,
+            };
+            [Command::Remove(*id), signal(true), signal(false)]
+        });
+        let found = deeds.into_iter().find_map(|deed| {
+            let mut after = world.clone();
+            after.apply(&deed).ok()?;
+            let mut lookout = Lookout::default();
+            lookout.look(&after);
+            while lookout.go_on(&after) {}
+            let jam = lookout.jam()?;
+            let is_told = jam.trains.len() > 1 && jam.at > after.tick + MONTH / 2;
+            let train = jam.cure.as_ref()?.train()?;
+            is_told.then_some((deed, train, lookout))
+        });
+        let Some((deed, train, lookout)) = found else {
+            println!("nothing locks the trains in");
+            return;
+        };
+        self.game.give(deed);
+        self.game.lookout = lookout;
+        self.game.show_train(train);
+        self.game.camera.wanted.1 = 900.0;
     }
 
     /// The tunnel nearest to `at`.
@@ -893,6 +934,7 @@ impl Stage {
                     }
                 }
             }
+            "locks" => self.lock_in(),
             "compare" => match self.hill {
                 Some(hill) => self.plan_along(&hill),
                 None => println!("no hill worth a tunnel"),
@@ -931,7 +973,7 @@ impl Stage {
     }
 }
 
-const PICTURES: [&str; 32] = [
+const PICTURES: [&str; 33] = [
     "overview",
     "town",
     "forest",
@@ -949,6 +991,7 @@ const PICTURES: [&str; 32] = [
     "build",
     "survey",
     "remedy",
+    "locks",
     "charter",
     "title",
     "charters",
@@ -968,9 +1011,9 @@ const PICTURES: [&str; 32] = [
     "cutting",
 ];
 /// The first of the pictures that show the busy main line.
-const MAIN_LINE: usize = 20;
+const MAIN_LINE: usize = 21;
 /// The first of those of the hills.
-const HILLS: usize = 26;
+const HILLS: usize = 28;
 
 /// Writes the pictures into `directory`, or only those `only` names, with commas between, and the game they show as the
 /// client saves it.
