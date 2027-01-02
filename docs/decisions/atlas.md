@@ -62,6 +62,12 @@ What works today is described in the [README](../../README.md).
   bloat the repo. We should let the models be in household or create special kits and push them to moenarch-games,
   if we are dealing with shared assets." Asked whether kits that only one game uses, Railhead's named among
   them, should move into that game, the owner answered "Yes". That supersedes I2; asset-tooling stays the tool.
+- **D18.i35** (owner, 2027-01-02): The dispatcher avoids locks. The owner had been asked: "Railhead: the game now warns
+  before trains lock each other in (all 47 locks on 200 fresh maps were announced), but the dispatcher still drives
+  trains into a lock. Stopping that changes how every game goes on and needs a new save version. What next for
+  Railhead?" The answer: "Dispatcher avoids locks", which read: "Start a worker now: the dispatcher no longer sends
+  trains into a lock; old saves get a new version." That answers Q65.i33. How it avoids them and what an old save does
+  were not asked: Q67.i35 to Q72.i35.
 
 ## Interpretations
 
@@ -470,6 +476,74 @@ Readings of the owner's words that they have not confirmed; open to correction.
   train can go on once, not that all can go on for ever, and it may prefer a way on which two meet though another is
   free. To change that changes how every game goes on, so it needs a new version of the saves. *Recommendation:* make it
   the next step for trains, if the owner finds after playing that the word comes too often.
+  *Answered by D18.i35.*
 - **Q66.i33** What does "Sell at stop" do in a train's panel? *Interim:* a train can be sold only where it stands in a
   station, so one that is under way can be marked, and goes at its next stop. The mark is not saved with the game.
+  *Recommendation:* keep.
+- **Q67.i35** How does the dispatcher avoid a lock? *Interim:* before a train goes, it looks whether all trains it can
+  meet could still go on for ever afterwards, each coming to its stations again and again. If not, the train takes
+  another way that is free, up to 10 km longer, and if there is none it waits. Nothing is asked of the player. On the
+  maps 1641 to 1840, read once with the final rules, 542 games of the scripted company for its three charters, played
+  by the rule before and by this one:
+
+  | | Before | Now |
+  | --- | --- | --- |
+  | Games in which trains lock | 13 | 1 |
+  | Locks | 50 | 16 |
+  | Locks not said before | 0 | 0 |
+  | Words that did not come true | 0 | 0 |
+  | Dividend met, mean month | 87 %, 47.8 | 88.5 %, 47.3 |
+  | Pit met, mean month | 79 %, 52.7 | 79 %, 52.5 |
+  | Towns met, mean month | 73 %, 54.0 | 75 %, 53.5 |
+  | Units carried in a game | 7,176 | 7,242 |
+  | Time trains wait | 15.6 % | 15.4 % |
+
+  A charter not met counts as month 72. Nobody who met a charter before misses it now, and six more meet it. The mean
+  month is 0.4 earlier (standard error 0.1). Most of that comes from games in which no train locked before, probably
+  because a train now takes another free way where it used to wait. *Recommendation:* keep.
+- **Q68.i35** May a train stand at a clear signal? *Interim:* yes, where going on would lock the trains in later. What
+  signals mean is the same: a closed one is never passed. A click on the train says for whom it waits. Before, the
+  dispatcher did not look ahead at all where signals stand. *Recommendation:* keep; if it puzzles, show such a train
+  in a colour of its own in the traffic view.
+- **Q69.i35** What about a second track that would lock the trains in? *Interim:* it is ordered and laid when that is
+  over, as it was already for a train in its way. This was the most frequent cause: 16 of 27 games with a lock on the
+  maps 1041 to 1440. Of 60 moments at which a line with three trains (seed 1140) can be doubled, 26 led to a lock
+  before and none does now; 32 times the track had to wait, up to 52 seconds. Where the trains never leave it a moment
+  it stays ordered, and the game says so after a month and every six more. *Recommendation:* keep, and let an order be
+  taken back when it is next worked on.
+- **Q70.i35** Which locks are left? *Interim:* those for which there is no way out. In the games of the company on 800
+  maps (1041 to 1840) there were two, on the maps 1362 and 1774: a second train is bought for a line on which two can
+  never pass each other, and both are lost while each still stands in its station. What a player does can still make a
+  lock certain. On copies of 100 railways (maps 1641 to 1740, month 36):
+
+  | What is done | Times | Locks |
+  | --- | --- | --- |
+  | A signal placed somewhere on the line | 456 | 76 % |
+  | A row of signals, one way | 433 | 78 % |
+  | A train sent to another line | 610 | 73 % |
+  | A loop or a second track taken up | 596 | 11 % |
+  | A train turned back | 64 | 1.6 % |
+  | A train stopped | 754 | 0.1 % |
+  | A second track laid, for 600 m or the whole line | 193 | 0 |
+  | A train bought that is not refused | 297 | 0 |
+  | A loop laid, a signal taken away, a train sold, made longer or shorter | 1,940 | 0 |
+
+  In a sample of 103 such cases every one was lost at the moment of the deed, whatever the trains did then. All were
+  said at once. Signals are placed at random there, which a player does not do. A train that could go on, but only by
+  shutting others in for good, stays where it is and counts as locked in, so that it is spoken of too.
+  *Recommendation:* keep.
+- **Q71.i35** What becomes of older saves? *Interim:* nothing is lost, which is how D15.i24 is read here though it was
+  asked about charters. A save of version 7 to 11 is played by the rule of its time up to where it was saved, so the
+  company is found as it was left, and goes on by the new rule. One of version 7 or 8 that has a second track may
+  still be refused, with a word why (Q45.i21). All 356 saves of version 11 that were tried gave the same state. On
+  loading the player is told: "New since you saved: a train waits where it would lock others in." Trains that are
+  locked in already stay so, with the word and the advice of Q62.i33. An older game cannot read a new save.
+  *Recommendation:* keep. The old rules have to stay in the code for as long as such saves are to be read.
+- **Q72.i35** How far does the dispatcher look, and what may it cost? *Interim:* at 2,000 positions of the trains that
+  can meet, then at those of each line by themselves. If it still does not know, it lets the train go, so that nobody
+  waits for nothing. That could let a lock through; in these games it did not. The longest tick of a game is 33 ms at
+  worst and 5 ms in nine of ten games (27 and 3 before), and 999 of 1,000 ticks take less than 3.3 ms in all but one
+  game of a hundred (0.9). That is on a machine that plays four games at once; the four slowest of them played again
+  alone have no tick over 11 ms up to month 48, and 14 as WebAssembly under Node. A look ahead takes 0.08 seconds of
+  reckoning in the median, 0.3 in nine of ten games and 2.1 at worst; on the maps 1441 to 1640 one took 8.8.
   *Recommendation:* keep.

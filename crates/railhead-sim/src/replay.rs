@@ -9,7 +9,7 @@ use crate::survey::Refusal;
 use crate::world::World;
 
 /// Raised whenever the same commands no longer give the same session.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 /// The oldest version whose commands still give the same session. Its companies had no charter but a
 /// profit to make.
 pub const OLDEST: u32 = 7;
@@ -19,6 +19,9 @@ const SETS_OVER: u32 = 9;
 /// The first version in which the dispatcher thinks of the trains that can meet alone. A session of an
 /// older one was played by the old rule up to where it was saved, and goes on by the new one.
 const CIRCLES: u32 = 11;
+/// The first version in which the dispatcher sees to it that all trains can go on for ever, not only
+/// once. An older session goes on by that from where it was saved, too.
+pub const FOR_EVER: u32 = 12;
 
 /// Everything needed to play a session again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -34,6 +37,9 @@ pub struct Record {
     /// The tick up to which it was played by the dispatcher's older rule.
     #[serde(default, skip_serializing_if = "is_never")]
     pub older_until: u64,
+    /// The tick up to which the dispatcher looked only whether each train can go on once.
+    #[serde(default, skip_serializing_if = "is_never")]
+    pub once_until: u64,
     /// Every command that was accepted and the tick it was given at.
     pub commands: Vec<(u64, Command)>,
 }
@@ -85,6 +91,7 @@ impl Session {
             scenario: self.world.scenario,
             ticks: self.world.tick,
             older_until: self.world.older_until,
+            once_until: self.world.once_until,
             commands: self.commands.clone(),
         }
     }
@@ -108,6 +115,11 @@ impl Session {
             record.ticks
         } else {
             record.older_until
+        };
+        session.world.once_until = if record.version < FOR_EVER {
+            record.ticks
+        } else {
+            record.once_until
         };
         let is_older = record.version < SETS_OVER;
         for (tick, command) in record.commands {

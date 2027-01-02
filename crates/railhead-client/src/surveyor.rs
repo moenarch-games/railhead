@@ -238,7 +238,7 @@ impl Game {
             Ok(()) => {
                 let text = match &way.gain {
                     Some(gain) if self.session.world.orders.len() > orders => format!(
-                        "Ordered: laid once the train at the points has gone on. It then suits {}.",
+                        "Ordered: laid once it is in no train's way. It then suits {}.",
                         suits(gain)
                     ),
                     Some(gain) => format!("Done. It now suits {}.", suits(gain)),

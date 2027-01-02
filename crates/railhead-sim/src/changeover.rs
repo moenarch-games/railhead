@@ -3,8 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use glam::DVec2;
+
 use crate::build::Works;
 use crate::command::Command;
+use crate::dispatch::Foresight;
 use crate::track::{Diamond, Leg, Network, NodeId, SegmentId, TrainId};
 use crate::train::Train;
 use crate::world::World;
@@ -77,6 +80,27 @@ pub fn plan(world: &World, works: &Works) -> Result<Vec<Move>, Blocked> {
     } else {
         Err(blocked)
     }
+}
+
+/// The trains that can go on for ever now and no longer could if `works` were done at once and signals
+/// placed along the places in `sign`: they would be set over where another can no longer get past them.
+pub fn locks_in(world: &World, works: &Works, sign: &[DVec2]) -> Blocked {
+    if world.trains.len() < 2 || world.foresight() != Foresight::Ever {
+        return Blocked::new();
+    }
+    let mut after = world.clone();
+    after.take_over(works.clone());
+    for signal in after.signals_along(sign).unwrap_or_default() {
+        if after.apply(&signal).is_err() {
+            break;
+        }
+    }
+    let mut lost = after.lost();
+    if !lost.is_empty() {
+        let before = world.lost();
+        lost.retain(|id| !before.contains(id));
+    }
+    lost
 }
 
 /// Whether `command` gives another railway or other trains than before version 9 of the game

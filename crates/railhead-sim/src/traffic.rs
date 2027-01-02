@@ -2,11 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use crate::dispatch::{self, Answer, Holders};
+use crate::dispatch::{Answer, Holders};
 use crate::signal::Post;
 use crate::survey::Money;
 use crate::track::{SegmentId, TrainId};
-use crate::train::{Hold, TICKS_PER_SECOND, Why};
+use crate::train::{Hold, TICKS_PER_SECOND, Train, Why};
 use crate::tunnel::Tunnel;
 use crate::world::{Event, World};
 
@@ -196,10 +196,17 @@ pub(crate) fn watch(world: &mut World) -> Vec<Event> {
     vec![Event::Locked { trains: news }]
 }
 
-/// The trains on the line that could not go on even if all trains but those that wait were gone.
-fn locked(world: &World) -> BTreeSet<TrainId> {
-    let waiting = world.trains.iter().filter(|(_, train)| train.waits());
-    let mut stuck: Vec<TrainId> = waiting.map(|(id, _)| *id).collect();
+/// The trains on the line that could not go on even if all trains but those that wait were gone, and
+/// those that wait for good so that others can.
+fn locked(world: &mut World) -> BTreeSet<TrainId> {
+    let waiting = || world.trains.iter().filter(|(_, train)| train.waits());
+    // Those that the dispatcher keeps back for good, for the sake of others.
+    let is_shut = |train: &Train| train.hold.is_some_and(|hold| hold.why == Why::Shut);
+    let shut: Vec<TrainId> = waiting()
+        .filter(|(_, train)| is_shut(train))
+        .map(|(id, _)| *id)
+        .collect();
+    let mut stuck: Vec<TrainId> = waiting().map(|(id, _)| *id).collect();
     loop {
         let seats: Vec<_> = stuck
             .iter()
@@ -214,7 +221,7 @@ fn locked(world: &World) -> BTreeSet<TrainId> {
             .collect();
         // Whoever can go on will, and then lets others by.
         let goes = (0..seats.len()).find(|index| {
-            let answer = dispatch::ask(&world.network, &seats, *index, &holders, world.foresight());
+            let answer = world.ask(&seats, *index, &holders);
             matches!(answer, Answer::Go(_))
         });
         match goes {
@@ -228,7 +235,7 @@ fn locked(world: &World) -> BTreeSet<TrainId> {
         let no_way = |hold: Hold| matches!(hold.why, Why::NoWay | Why::Barred);
         train.standing_at().is_none() || !train.hold.is_some_and(no_way)
     };
-    stuck.into_iter().filter(has_route).collect()
+    stuck.into_iter().filter(has_route).chain(shut).collect()
 }
 
 pub(crate) fn close_month(world: &mut World) {

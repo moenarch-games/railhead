@@ -91,6 +91,7 @@ pub fn status(world: &World, train: &Train) -> (String, u32) {
             Why::Held => format!("Waits {seconds} s{at} for {other}"),
             Why::Oncoming => format!("Waits {seconds} s{at}, {other} comes"),
             Why::Closing => format!("Waits {seconds} s{at} to let {other} out"),
+            Why::Shut => format!("Waits {seconds} s{at}, would shut {other} in"),
             Why::NoWay => format!("No track leads to {next}"),
             Why::Barred => format!("Signals close the way to {next}"),
         };

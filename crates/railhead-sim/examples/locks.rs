@@ -3,8 +3,9 @@
 //! often that is said before it happens, whether it happens if nobody listens, and whether what is
 //! advised helps. The third argument is how many play at once. After it: `follows` has the player do
 //! what is advised; `hands` does everything a hand could do to the railway of the 36th month, once each
-//! on a copy; `keep DIRECTORY` keeps the games as they are in the 48th month. `locks cost` reads such a
-//! game and tells how long a look ahead takes.
+//! on a copy; `before` has the trains let go by the rule of version 11, to compare; `keep DIRECTORY`
+//! keeps the games as they are in the 48th month. `locks cost` reads such a game and tells how long a
+//! look ahead takes.
 mod surveys;
 
 use std::collections::BTreeMap;
@@ -262,8 +263,68 @@ impl Player {
     }
 }
 
+/// What a game's trains carried and how long they waited, and how long its ticks took.
+#[derive(Default)]
+struct Flow {
+    carried: u32,
+    waited: u32,
+    out: u32,
+    /// The longest any train waited for track, in ticks.
+    longest: u64,
+    /// The ticks in which a second track was ordered and not laid yet.
+    ordered: u64,
+    /// In milliseconds.
+    took: Vec<f32>,
+}
+
+impl Flow {
+    fn tick(&mut self, world: &mut World) {
+        let begun = Instant::now();
+        world.tick();
+        self.took.push(begun.elapsed().as_secs_f32() * 1_000.0);
+        let waiting = world.trains.values().filter(|train| train.waits());
+        let waits = waiting.map(|train| world.tick - train.held_since);
+        self.longest = self.longest.max(waits.max().unwrap_or(0));
+        self.ordered += u64::from(!world.orders.is_empty());
+        if world.tick.is_multiple_of(MONTH) {
+            let month = world.months[0];
+            self.carried += month.carried;
+            self.waited += month.waited;
+            self.out += month.out;
+        }
+    }
+
+    fn tell(&mut self) -> String {
+        self.took.sort_by(f32::total_cmp);
+        let at = |share: f64| self.took[((self.took.len() - 1) as f64 * share) as usize];
+        format!(
+            "carried {} waited {:.1} % longest {:.1} ordered {:.1} ticks {:.1} s, 999 of 1000 under {:.1} ms, longest {:.1} ms",
+            self.carried,
+            100.0 * f64::from(self.waited) / f64::from(self.out.max(1)),
+            months(self.longest),
+            months(self.ordered),
+            self.took.iter().sum::<f32>() / 1_000.0,
+            at(0.999),
+            at(1.0),
+        )
+    }
+}
+
+/// A new game, in which trains are let go by the rule of version 11 if it is to be as it was before.
+fn begin(seed: u64, before: bool) -> Session {
+    let session = Session::new(seed, Scenario::FIRST_PAYING_LINE);
+    if !before {
+        return session;
+    }
+    let record = Record {
+        once_until: u64::MAX,
+        ..session.record()
+    };
+    Session::resume(record).expect("a new game")
+}
+
 fn play(seed: u64, own: usize, asks: &Asks) -> Vec<String> {
-    let mut session = Session::new(seed, Scenario::FIRST_PAYING_LINE);
+    let mut session = begin(seed, asks.before);
     let mut charters = vec![session.world.scenario.charter];
     let drawn = Kind::ALL
         .iter()
@@ -289,6 +350,7 @@ fn play(seed: u64, own: usize, asks: &Asks) -> Vec<String> {
         out: Vec::new(),
     };
     let mut met = None;
+    let mut flow = Flow::default();
     while player.session.world.outcome.is_playing() && player.session.world.months_left() > 0 {
         if player.session.world.tick.is_multiple_of(200) {
             let before = player.session.world.clone();
@@ -311,7 +373,7 @@ fn play(seed: u64, own: usize, asks: &Asks) -> Vec<String> {
             let text = serde_json::to_string(&player.session.record()).expect("plain data");
             std::fs::write(format!("{directory}/{seed}-{own}.json"), text).expect("written");
         }
-        player.session.world.tick();
+        flow.tick(&mut player.session.world);
         let world = &player.session.world;
         if met.is_none() && world.cash >= 0 && world.standing().is_met() {
             met = Some(world.tick.div_ceil(MONTH));
@@ -321,7 +383,7 @@ fn play(seed: u64, own: usize, asks: &Asks) -> Vec<String> {
         }
     }
     let kind = name_of(&charter);
-    player.say(&format!("GAME {kind} met {met:?}"));
+    player.say(&format!("GAME {kind} met {met:?} {}", flow.tell()));
     player.out
 }
 
@@ -524,6 +586,7 @@ fn cost() {
 }
 
 struct Asks {
+    before: bool,
     follows: bool,
     hands: bool,
     keep: Option<String>,
@@ -541,6 +604,7 @@ fn main() {
     let (first, last, threads) = (number(0, 1), number(1, 20), number(2, 4));
     let place = |word: &str| arguments.iter().position(|other| other == word);
     let asks = Asks {
+        before: place("before").is_some(),
         follows: place("follows").is_some(),
         hands: place("hands").is_some(),
         keep: place("keep").and_then(|index| arguments.get(index + 1).cloned()),

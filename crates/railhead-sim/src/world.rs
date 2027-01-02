@@ -9,7 +9,7 @@ use crate::cargo::{Cargo, PerCargo, Wagon};
 use crate::changeover::Move;
 use crate::charter::{Charter, Delivery, Standing, Tally};
 use crate::command::Order;
-use crate::dispatch::{self, Answer, Foresight, Holders, Seat};
+use crate::dispatch::{self, Answer, Foresight, Holders, Outlook, Seat};
 use crate::hash::Hasher;
 use crate::places::{Site, SiteKind, settle};
 use crate::scenario::{FIRST_YEAR, Outcome, PATIENCE, Scenario};
@@ -160,9 +160,12 @@ pub struct World {
     pub waits: [BTreeMap<NodeId, u32>; 2],
     /// Second tracks that wait for a train to make way.
     pub orders: Vec<Order>,
-    /// The tick up to which trains were let go by the rule of older versions, in a game that was begun
-    /// then.
+    /// The ticks up to which trains were let go by the rules of older versions, in a game that was begun
+    /// then: with every train in mind, and with a look at whether each can go on once.
     pub(crate) older_until: u64,
+    pub(crate) once_until: u64,
+    /// What the dispatcher has worked out about the railway.
+    outlook: Outlook,
     /// The places on which one more line draws than there is, which is only ever so on paper
     /// (`autoplay::manager::trial`).
     pub(crate) crowded: Vec<usize>,
@@ -206,6 +209,8 @@ impl World {
             orders: Vec::new(),
             waits: Default::default(),
             older_until: 0,
+            once_until: 0,
+            outlook: Outlook::default(),
             crowded: Vec::new(),
             months_in_debt: 0,
             steam: BTreeMap::new(),
@@ -228,8 +233,10 @@ impl World {
     pub(crate) fn foresight(&self) -> Foresight {
         if self.tick <= self.older_until {
             Foresight::All
-        } else {
+        } else if self.tick <= self.once_until {
             Foresight::Circle
+        } else {
+            Foresight::Ever
         }
     }
 
@@ -734,7 +741,7 @@ impl World {
             for (id, train) in self.trains.iter().chain([(&id, &*train)]) {
                 holders.extend(train.trail.iter().map(|leg| (leg.segment, (*id, *leg))));
             }
-            match dispatch::ask(&self.network, &seats, 0, &holders, self.foresight()) {
+            match self.ask(&seats, 0, &holders) {
                 Answer::Go(legs) => {
                     if let Doing::Standing { station, .. } = train.doing {
                         train.doing = Doing::Travelling;
@@ -768,10 +775,32 @@ impl World {
         }
     }
 
+    /// What the dispatcher says to the train at `index` of `seats`.
+    pub(crate) fn ask(&mut self, seats: &[Seat], index: usize, holders: &Holders) -> Answer {
+        let foresight = self.foresight();
+        if foresight != Foresight::Ever {
+            return dispatch::ask(&self.network, seats, index, holders, foresight);
+        }
+        // In one order, whoever asks, so that what was worked out for one answers the next.
+        let id = seats[index].train;
+        let mut seats = seats.to_vec();
+        seats.sort_by_key(|seat| seat.train);
+        let index = seats.iter().position(|seat| seat.train == id);
+        let index = index.expect("its seat is among them");
+        self.outlook.ask(&self.network, &seats, index, holders)
+    }
+
+    /// The trains that cannot go on for ever, as far as it is known.
+    pub(crate) fn lost(&self) -> Vec<TrainId> {
+        let seats = self.trains.iter().map(|(id, train)| self.seat(train, *id));
+        Outlook::default().lost(&self.network, &seats.collect::<Vec<_>>())
+    }
+
     pub(crate) fn seat(&self, train: &Train, id: TrainId) -> Seat {
         Seat {
             train: id,
             at: *train.trail.last().expect("a train stands on track"),
+            trail: train.trail.clone(),
             length: train.length(),
             stops: train.route.iter().map(|stop| stop.station).collect(),
             next: train.next,
