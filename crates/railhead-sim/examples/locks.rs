@@ -228,6 +228,17 @@ impl Player {
                     .iter()
                     .any(|id| is_in(id) || held_by(id).is_some_and(|by| is_in(&by)))
             });
+            // It was said that they would, but not yet what helps.
+            let jam = known.filter(|_| is_told && self.told.is_none()).cloned();
+            if let Some(jam) = jam {
+                let known = self.known.unwrap_or(self.session.world.tick);
+                let (who, lead) = (numbers(&jam.trains), months(jam.at.saturating_sub(known)));
+                let cause = self.cause();
+                self.say(&format!(
+                    "SAID {who} in {lead:.2} by {cause} idle locks cure Late"
+                ));
+                self.told = Some((jam.trains, jam.at));
+            }
             let word = if is_told { "told" } else { "UNTOLD" };
             self.say(&format!("LOCKED {} {word}", numbers(trains)));
         }
