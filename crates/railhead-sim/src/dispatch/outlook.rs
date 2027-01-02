@@ -741,15 +741,17 @@ impl Outlook {
     }
 }
 
+/// A hop that can be tried: the train, its place afterwards and whether it arrives.
+type Open = (usize, usize, bool);
+
 /// A search through the positions: from each to the next until one comes round again.
 #[derive(Default)]
 struct Search {
     positions: Vec<Position>,
     /// Each position seen and its number; none once it is known that it leads nowhere.
     numbers: BTreeMap<Position, Option<usize>>,
-    /// The positions on the way to where it is, and the hops from each that were not tried yet: the
-    /// train, its place afterwards and whether it arrives.
-    path: Vec<(usize, Vec<(usize, usize, bool)>)>,
+    /// The positions on the way to where it is, and the hops from each that were not tried yet.
+    path: Vec<(usize, Vec<Open>)>,
     /// The parts of the way that lead round, each from one position on: the trains that come to a
     /// station in it, and the one that does on the hop into it.
     rounds: Vec<(usize, Trains, Trains)>,
