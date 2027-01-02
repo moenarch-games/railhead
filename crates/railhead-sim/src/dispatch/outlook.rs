@@ -672,9 +672,17 @@ impl Outlook {
         train: usize,
     ) -> Option<usize> {
         let lost = self.shows_lost(network, at, wanted, those, None);
-        let others = (0..at.len()).filter(|other| *other != train);
-        let mut others = others.filter(|other| lost == 0 || lost & bit(*other) != 0);
-        others.find(|other| those & bit(*other) != 0)
+        let others = (0..at.len()).filter(|other| *other != train && those & bit(*other) != 0);
+        let others: Vec<usize> = others
+            .filter(|other| lost == 0 || lost & bit(*other) != 0)
+            .collect();
+        let here = self.range(network, at[train]);
+        // Rather one of its own line than one of a line that only crosses it.
+        let near = others.iter().copied().find(|other| {
+            let there = self.range(network, at[*other]);
+            here[0].meets(&there[0])
+        });
+        near.or(others.first().copied())
     }
 
     /// As many of the trains `wanted` as can go on for ever, where not all can.
@@ -703,9 +711,53 @@ impl Outlook {
         if let Some(known) = self.asked.get(&question) {
             return *known;
         }
-        let is_lost = self.lasts(network, at, wanted, those, MOST) == Some(false);
+        let lasts = self.lasts(network, at, wanted, those, MOST);
+        // Lines that only cross make many positions together, and few each.
+        let is_lost = lasts.map_or_else(
+            || self.is_line_lost(network, at, wanted, those),
+            |lasts| !lasts,
+        );
         self.asked.insert(question, is_lost);
         is_lost
+    }
+
+    /// Whether the trains of one line, which may come to stand on the same track, could not go on for
+    /// ever even if those of the other lines were gone.
+    fn is_line_lost(
+        &mut self,
+        network: &Network,
+        at: &Position,
+        wanted: Trains,
+        those: Trains,
+    ) -> bool {
+        let stands: Vec<_> = at.iter().map(|at| self.range(network, *at)).collect();
+        let mut left: BTreeSet<usize> = (0..at.len()).filter(|i| wanted & bit(*i) != 0).collect();
+        while let Some(one) = left.pop_first() {
+            let mut line = vec![one];
+            let mut looked = 0;
+            while looked < line.len() {
+                let shares = |other: &usize| stands[line[looked]][0].meets(&stands[*other][0]);
+                let more: Vec<usize> = left.iter().copied().filter(shares).collect();
+                left.retain(|other| !more.contains(other));
+                line.extend(more);
+                looked += 1;
+            }
+            if left.is_empty() && line.len() as u32 == wanted.count_ones() {
+                return false;
+            }
+            line.sort_unstable();
+            let stay = (0..at.len()).filter(|train| wanted & bit(*train) == 0);
+            let here: Position = line.iter().copied().chain(stay).map(|i| at[i]).collect();
+            let of_line = |trains: Trains| {
+                let bits = line.iter().enumerate();
+                bits.filter(|(_, train)| trains & bit(**train) != 0)
+                    .fold(0, |all, (index, _)| all | bit(index))
+            };
+            if self.is_lost(network, &here, of_line(wanted), of_line(those)) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether the trains `those` can go on for ever from a position, with all `wanted` moving and the
