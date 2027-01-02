@@ -11,7 +11,7 @@ use railhead_sim::double::Crossover;
 use railhead_sim::foresee::{Cure, Jam, Lookout};
 use railhead_sim::geometry::{perp, turned};
 use railhead_sim::places::SiteKind;
-use railhead_sim::replay::{Record, Session};
+use railhead_sim::replay::{FOR_EVER, Record, Session};
 use railhead_sim::savings::Savings;
 use railhead_sim::scenario::{Outcome, Scenario};
 use railhead_sim::signal::{Post, SignalKind};
@@ -284,6 +284,7 @@ impl Game {
     }
 
     fn go_on_with(&mut self, record: Record) {
+        let is_older = record.version < FOR_EVER;
         match Session::resume(record) {
             Ok(session) => {
                 self.show_map(session.world.seed);
@@ -293,6 +294,12 @@ impl Game {
                 self.page = Page::Play;
                 self.speed = 0;
                 self.tell("Your company as you left it. The game is paused.", PAPER);
+                if is_older {
+                    self.tell(
+                        "New since you saved: a train waits where it would lock others in.",
+                        PAPER,
+                    );
+                }
             }
             Err(why) => {
                 self.has_save = false;
@@ -341,10 +348,7 @@ impl Game {
                 self.sounds.push("built");
                 self.lookout.look(&self.session.world);
                 if self.session.world.orders.len() > orders {
-                    self.tell(
-                        "Ordered: laid once the train at the points has gone on.",
-                        BRASS,
-                    );
+                    self.tell("Ordered: laid once it is in no train's way.", BRASS);
                 }
                 self.unsaved += SAVE_EVERY / 4.0;
                 true
