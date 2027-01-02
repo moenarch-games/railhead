@@ -1,0 +1,54 @@
+name: Measure
+on:
+  push:
+    branches: [railhead-dispatch-measure]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - id: parts
+        run: |
+          . ./measure.env
+          echo "parts=$(seq $FIRST $STEP $LAST | jq -cs .)" >> "$GITHUB_OUTPUT"
+          cargo build --release --locked -p railhead-sim --example locks
+          mkdir tool && cp target/release/examples/locks tool/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tool
+          path: tool
+          retention-days: 1
+  run:
+    needs: build
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        first: ${{ fromJSON(needs.build.outputs.parts) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: tool
+          path: tool
+      - run: |
+          . ./measure.env
+          chmod +x tool/locks; mkdir -p out/games target
+          last=$(( ${{ matrix.first }} + STEP - 1 )); [ $last -gt $LAST ] && last=$LAST
+          time tool/locks ${{ matrix.first }} $last 4 $MORE > out/${{ matrix.first }}-now.txt
+          for g in out/games/*.json; do echo "$(basename $g .json) $(tool/locks cost < $g)"; done > out/cost-${{ matrix.first }}.log
+          [ -z "$THEN" ] || time tool/locks ${{ matrix.first }} $last 4 $THEN > out/${{ matrix.first }}-before.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: out-${{ matrix.first }}
+          path: out
+          retention-days: 7
